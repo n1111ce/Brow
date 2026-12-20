@@ -39,6 +39,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as BrowApp
     private val repo = app.repository
+    val adBlockRuleStore = app.adBlockRuleStore
     val vpnManager = app.vpnManager
     val geckoEngine = app.geckoEngine
     val downloadManager = app.downloadManager
@@ -53,6 +54,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val downloads: StateFlow<List<DownloadTask>> = downloadManager.downloads
     val ublockState = geckoEngine.ublockState
     val adguardState = geckoEngine.adguardState
+    val learnedAdDomains: StateFlow<Set<String>> = adBlockRuleStore.blockedDomains
+    val blockPopups: StateFlow<Boolean> = adBlockRuleStore.blockPopups
 
     private val _adBlockEnabled = MutableStateFlow(true)
     val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
@@ -170,6 +173,20 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Notify user subtly when an ad popup/learned domain is blocked
+        viewModelScope.launch {
+            geckoEngine.popupBlockedFlow.collect { domain ->
+                Toast.makeText(app, "Blocked ad popup: $domain", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        // Keep GeckoView WebExtensions (uBlock Origin & AdGuard) synced with the active tab
+        viewModelScope.launch {
+            activeTabId.collect { id ->
+                geckoEngine.setActiveTab(id)
+            }
+        }
+
         // Silent OTA check on startup
         checkForUpdates(silent = true)
     }
@@ -206,6 +223,30 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAdguard(enabled: Boolean) {
         geckoEngine.setAddonEnabled(com.brow.browser.engine.GeckoEngineManager.ADGUARD_ID, enabled)
+    }
+
+    fun toggleBlockPopups(enabled: Boolean) {
+        adBlockRuleStore.setBlockPopups(enabled)
+    }
+
+    fun clearLearnedAdDomains() {
+        adBlockRuleStore.clearAll()
+        geckoEngine.syncCustomBlockedDomains()
+        Toast.makeText(app, "Cleared learned ad domains", Toast.LENGTH_SHORT).show()
+    }
+
+    fun markActiveTabAsAd() {
+        val active = getActiveTab() ?: return
+        val domainsToBlock = buildList {
+            if (active.siteDomain.isNotBlank()) add(active.siteDomain)
+            val initDomain = BrowRepository.extractDomain(active.initialUrl)
+            if (initDomain.isNotBlank()) add(initDomain)
+        }
+        val added = adBlockRuleStore.addBlockedDomains(domainsToBlock)
+        geckoEngine.syncCustomBlockedDomains()
+        closeTab(active.id)
+        val summary = if (added.isNotEmpty()) added.joinToString(", ") else active.siteDomain
+        Toast.makeText(app, "Blocked ad: $summary", Toast.LENGTH_LONG).show()
     }
 
     fun toggleKillSwitch(enabled: Boolean) {

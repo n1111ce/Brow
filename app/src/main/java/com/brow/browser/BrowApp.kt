@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Build
 import android.os.Process
+import com.brow.browser.data.AdBlockRuleStore
 import com.brow.browser.data.BrowDatabase
 import com.brow.browser.data.BrowRepository
 import com.brow.browser.download.MediaDownloadManager
@@ -22,6 +23,7 @@ class BrowApp : Application() {
     val repository: BrowRepository by lazy {
         BrowRepository(BrowDatabase.getInstance(this).savedSiteDao())
     }
+    val adBlockRuleStore: AdBlockRuleStore by lazy { AdBlockRuleStore(this) }
     val vpnManager: WarpVpnManager by lazy { WarpVpnManager(this) }
     val downloadManager: MediaDownloadManager by lazy {
         MediaDownloadManager(this) { geckoEngine }
@@ -30,6 +32,7 @@ class BrowApp : Application() {
     val geckoEngine: GeckoEngineManager by lazy {
         GeckoEngineManager(
             context = this,
+            adBlockRuleStore = adBlockRuleStore,
             isKillSwitchBlocking = { vpnManager.isBlockingTraffic() },
             onBlockedByKillSwitch = { url -> _killSwitchBlockedUrl.tryEmit(url) }
         )

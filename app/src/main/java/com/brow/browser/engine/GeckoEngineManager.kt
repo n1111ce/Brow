@@ -3,7 +3,9 @@ package com.brow.browser.engine
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import com.brow.browser.data.AdBlockRuleStore
 import com.brow.browser.data.AddonUiState
+import com.brow.browser.data.BrowRepository
 import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.MediaKind
 import kotlinx.coroutines.CompletableDeferred
@@ -15,6 +17,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
@@ -31,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 class GeckoEngineManager(
     context: Context,
+    private val adBlockRuleStore: AdBlockRuleStore,
     private val isKillSwitchBlocking: () -> Boolean,
     private val onBlockedByKillSwitch: (String) -> Unit
 ) {
@@ -39,9 +43,11 @@ class GeckoEngineManager(
     val runtime: GeckoRuntime
 
     private val sessions = ConcurrentHashMap<String, GeckoSession>()
+    private val sessionCurrentUrls = ConcurrentHashMap<String, String>()
     private val installedAddons = ConcurrentHashMap<String, WebExtension>()
     private val pendingFetches = ConcurrentHashMap<String, CompletableDeferred<Result<String>>>()
     private var nativePort: WebExtension.Port? = null
+    private var activeTabIdForExtensions: String? = null
 
     private var adBlockEnabled: Boolean = true
     private var killSwitchActive: Boolean = false
@@ -55,6 +61,9 @@ class GeckoEngineManager(
 
     private val _debugSnapshotFlow = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val debugSnapshotFlow: SharedFlow<String> = _debugSnapshotFlow.asSharedFlow()
+
+    private val _popupBlockedFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val popupBlockedFlow: SharedFlow<String> = _popupBlockedFlow.asSharedFlow()
 
     private val _ublockState = MutableStateFlow(
         AddonUiState(
@@ -82,9 +91,13 @@ class GeckoEngineManager(
             .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
             .build()
 
+        // CRITICAL: extensionsProcessEnabled(true) + extensionsWebAPIEnabled(true)
+        // are required in GeckoView 135 for uBlock Origin & AdGuard to actually run!
         val settings = GeckoRuntimeSettings.Builder()
             .contentBlocking(cbSettings)
             .javaScriptEnabled(true)
+            .extensionsProcessEnabled(true)
+            .extensionsWebAPIEnabled(true)
             .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_DARK)
             .automaticFontSizeAdjustment(false)
             .fontInflation(false)
@@ -92,6 +105,7 @@ class GeckoEngineManager(
             .build()
 
         runtime = GeckoRuntime.create(appContext, settings)
+        runtime.webExtensionController.enableExtensionProcessSpawning()
         setupExtensionPromptDelegate()
         installCoreExtension()
         refreshInstalledAddons()
@@ -210,13 +224,29 @@ class GeckoEngineManager(
                 { ext ->
                     if (ext != null) {
                         installedAddons[addonId] = ext
-                        stateFlow.value = AddonUiState(
-                            id = addonId,
-                            name = displayName,
-                            isInstalled = true,
-                            isEnabled = true,
-                            isBusy = false,
-                            statusText = "Active (Firefox extension)"
+                        runtime.webExtensionController.setAllowedInPrivateBrowsing(ext, true)
+                        runtime.webExtensionController.enable(ext, WebExtensionController.EnableSource.USER).accept(
+                            { enabledExt ->
+                                if (enabledExt != null) installedAddons[addonId] = enabledExt
+                                stateFlow.value = AddonUiState(
+                                    id = addonId,
+                                    name = displayName,
+                                    isInstalled = true,
+                                    isEnabled = true,
+                                    isBusy = false,
+                                    statusText = "Active (Firefox extension)"
+                                )
+                            },
+                            { _ ->
+                                stateFlow.value = AddonUiState(
+                                    id = addonId,
+                                    name = displayName,
+                                    isInstalled = true,
+                                    isEnabled = true,
+                                    isBusy = false,
+                                    statusText = "Active (Firefox extension)"
+                                )
+                            }
                         )
                     } else {
                         stateFlow.update {
@@ -417,14 +447,42 @@ class GeckoEngineManager(
         }
     }
 
+    fun syncCustomBlockedDomains() {
+        pushConfigToExtension()
+    }
+
+    fun setActiveTab(tabId: String?) {
+        val prevId = activeTabIdForExtensions
+        if (prevId != null && prevId != tabId) {
+            sessions[prevId]?.let { prevSession ->
+                try {
+                    runtime.webExtensionController.setTabActive(prevSession, false)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        activeTabIdForExtensions = tabId
+        if (tabId != null) {
+            sessions[tabId]?.let { curSession ->
+                try {
+                    runtime.webExtensionController.setTabActive(curSession, true)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     private fun pushConfigToExtension() {
         val port = nativePort ?: return
         try {
+            val customArray = JSONArray()
+            adBlockRuleStore.blockedDomains.value.forEach { customArray.put(it) }
             val payload = JSONObject().apply {
                 put("type", "config")
                 put("adBlockEnabled", adBlockEnabled)
                 put("killSwitchActive", killSwitchActive)
                 put("vpnConnected", vpnConnected)
+                put("customBlockedDomains", customArray)
             }
             port.postMessage(payload)
         } catch (_: Exception) {
@@ -461,6 +519,7 @@ class GeckoEngineManager(
                 hasUserGesture: Boolean
             ) {
                 if (!url.isNullOrBlank() && url != "about:blank") {
+                    sessionCurrentUrls[tabId] = url
                     onLocationChange(url)
                 }
             }
@@ -478,9 +537,17 @@ class GeckoEngineManager(
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
                 val uri = request.uri
-                if ((uri.startsWith("http://") || uri.startsWith("https://")) && isKillSwitchBlocking()) {
-                    onBlockedByKillSwitch(uri)
-                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                if (uri.startsWith("http://") || uri.startsWith("https://")) {
+                    if (isKillSwitchBlocking()) {
+                        onBlockedByKillSwitch(uri)
+                        return GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+                    // Block user-trained ad domains before they can even start loading
+                    if (adBlockRuleStore.isUrlBlocked(uri)) {
+                        _adBlockedCount.update { it + 1 }
+                        _popupBlockedFlow.tryEmit(BrowRepository.extractDomain(uri))
+                        return GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
                 }
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             }
@@ -489,6 +556,30 @@ class GeckoEngineManager(
                 session: GeckoSession,
                 uri: String
             ): GeckoResult<GeckoSession> {
+                if (uri.startsWith("http://") || uri.startsWith("https://")) {
+                    val targetDomain = BrowRepository.extractDomain(uri)
+                    val currentUrl = sessionCurrentUrls[tabId] ?: ""
+                    val currentDomain = if (currentUrl.isNotBlank()) BrowRepository.extractDomain(currentUrl) else ""
+
+                    // Always block learned ad domains
+                    if (adBlockRuleStore.isUrlBlocked(uri)) {
+                        _adBlockedCount.update { it + 1 }
+                        _popupBlockedFlow.tryEmit(targetDomain)
+                        return GeckoResult.fromValue(null)
+                    }
+
+                    // Block unwanted cross-domain popups/popunders spawned by page clicks
+                    if (
+                        adBlockRuleStore.blockPopups.value &&
+                        currentDomain.isNotBlank() &&
+                        targetDomain != currentDomain &&
+                        !targetDomain.endsWith(".$currentDomain")
+                    ) {
+                        _adBlockedCount.update { it + 1 }
+                        _popupBlockedFlow.tryEmit(targetDomain)
+                        return GeckoResult.fromValue(null)
+                    }
+                }
                 onNewTabRequest(uri)
                 return GeckoResult.fromValue(null)
             }
@@ -542,13 +633,24 @@ class GeckoEngineManager(
         session.open(runtime)
         session.setActive(true)
         sessions[tabId] = session
+        setActiveTab(tabId)
         return session
     }
 
     fun getSession(tabId: String): GeckoSession? = sessions[tabId]
 
     fun closeSession(tabId: String) {
-        sessions.remove(tabId)?.close()
+        sessionCurrentUrls.remove(tabId)
+        sessions.remove(tabId)?.let { session ->
+            try {
+                runtime.webExtensionController.setTabActive(session, false)
+            } catch (_: Exception) {
+            }
+            session.close()
+        }
+        if (activeTabIdForExtensions == tabId) {
+            activeTabIdForExtensions = null
+        }
     }
 
     companion object {

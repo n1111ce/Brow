@@ -89,6 +89,7 @@ data class DownloadTask(
 data class TabItem(
     val id: String,
     val url: String,
+    val initialUrl: String = url,
     val title: String,
     val siteDomain: String,
     val isLoading: Boolean = false,

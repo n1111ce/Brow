@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
@@ -99,6 +100,8 @@ fun BrowRootScreen(
     val adBlockEnabled by viewModel.adBlockEnabled.collectAsState()
     val ublockState by viewModel.ublockState.collectAsState()
     val adguardState by viewModel.adguardState.collectAsState()
+    val blockPopups by viewModel.blockPopups.collectAsState()
+    val learnedAdDomains by viewModel.learnedAdDomains.collectAsState()
     val detectedMedia by viewModel.detectedMedia.collectAsState()
     val downloads by viewModel.downloads.collectAsState()
     val hlsVariantsMap by viewModel.hlsVariantsMap.collectAsState()
@@ -301,8 +304,15 @@ fun BrowRootScreen(
                     }
                 )
             } else {
-                // Save Star (gray outline when unsaved, orange filled when saved) & Reload
+                // Mark as Ad (1-tap closes & permanently blocks this ad domain), Save Star, Reload
                 if (!showDashboard && activeTab != null) {
+                    ToolbarIcon(
+                        icon = Icons.Default.Block,
+                        tooltip = "Mark page as Ad (permanently block & close tab)",
+                        tint = AccentRed.copy(alpha = 0.85f),
+                        iconSize = 19.dp,
+                        onClick = { viewModel.markActiveTabAsAd() }
+                    )
                     ToolbarIcon(
                         icon = if (isCurrentPageSaved) Icons.Default.Star else Icons.Outlined.StarBorder,
                         tooltip = if (isCurrentPageSaved) "Saved (tap to remove)" else "Save link to Site",
@@ -526,6 +536,8 @@ fun BrowRootScreen(
             adBlockedCount = adBlockedCount,
             ublockState = ublockState,
             adguardState = adguardState,
+            blockPopups = blockPopups,
+            learnedAdDomainsCount = learnedAdDomains.size,
             updateInfo = updateInfo,
             otaProgress = otaProgress,
             otaStatusMessage = otaStatusMessage,
@@ -537,6 +549,8 @@ fun BrowRootScreen(
             onToggleAdBlock = { viewModel.toggleAdBlock(it) },
             onToggleUblock = { viewModel.toggleUblock(it) },
             onToggleAdguard = { viewModel.toggleAdguard(it) },
+            onToggleBlockPopups = { viewModel.toggleBlockPopups(it) },
+            onClearLearnedAdDomains = { viewModel.clearLearnedAdDomains() },
             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
             onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
             onDebugSite = {

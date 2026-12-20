@@ -2,11 +2,10 @@
 
 let port = null;
 let adBlockEnabled = true;
-// Kotlin NavigationDelegate + VpnKillSwitchGate already enforce the strict kill switch.
-// Default safe here so requests/CSS are never blocked before nativePort syncs!
 let killSwitchActive = false;
 let vpnConnected = true;
 let blockedCount = 0;
+let customBlockedDomains = [];
 
 // Track captured request headers for media downloads (Referer, Cookie, User-Agent, Origin)
 const recentHeaders = new Map();
@@ -21,6 +20,9 @@ function connectNative() {
         if (typeof msg.adBlockEnabled === "boolean") adBlockEnabled = msg.adBlockEnabled;
         if (typeof msg.killSwitchActive === "boolean") killSwitchActive = msg.killSwitchActive;
         if (typeof msg.vpnConnected === "boolean") vpnConnected = msg.vpnConnected;
+        if (Array.isArray(msg.customBlockedDomains)) {
+          customBlockedDomains = msg.customBlockedDomains.map((d) => String(d).toLowerCase());
+        }
       } else if (msg.type === "resetMedia") {
         seenMedia.clear();
       } else if (msg.type === "debugSite") {
@@ -218,13 +220,22 @@ const AD_URL_PATTERNS = [
 ];
 
 function isAdRequest(urlStr, resourceType) {
-  if (!adBlockEnabled) return false;
-  if (resourceType === "main_frame" || resourceType === "stylesheet" || resourceType === "font") {
-    return false;
-  }
   try {
     const u = new URL(urlStr);
     const host = u.hostname.toLowerCase();
+
+    // User-trained ad domains: block ALL requests including main_frame redirects & popups
+    for (let i = 0; i < customBlockedDomains.length; i++) {
+      const d = customBlockedDomains[i];
+      if (host === d || host.endsWith("." + d)) {
+        return true;
+      }
+    }
+
+    if (!adBlockEnabled) return false;
+    if (resourceType === "main_frame" || resourceType === "stylesheet" || resourceType === "font") {
+      return false;
+    }
     for (let i = 0; i < AD_DOMAINS.length; i++) {
       const d = AD_DOMAINS[i];
       if (host === d || host.endsWith("." + d)) {

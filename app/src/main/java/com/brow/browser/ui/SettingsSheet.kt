@@ -61,6 +61,8 @@ fun SettingsSheet(
     adBlockedCount: Int,
     ublockState: AddonUiState,
     adguardState: AddonUiState,
+    blockPopups: Boolean,
+    learnedAdDomainsCount: Int,
     updateInfo: UpdateInfo?,
     otaProgress: Float?,
     otaStatusMessage: String?,
@@ -72,6 +74,8 @@ fun SettingsSheet(
     onToggleAdBlock: (Boolean) -> Unit,
     onToggleUblock: (Boolean) -> Unit,
     onToggleAdguard: (Boolean) -> Unit,
+    onToggleBlockPopups: (Boolean) -> Unit,
+    onClearLearnedAdDomains: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onDebugSite: () -> Unit,
@@ -237,6 +241,51 @@ fun SettingsSheet(
                             checked = adBlockEnabled,
                             onCheckedChange = onToggleAdBlock
                         )
+                    }
+
+                    HorizontalDivider(color = SurfaceSlate)
+
+                    // Cross-Domain Ad Popup Blocker toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Block Ad Popups",
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                "Stop pages from opening cross-domain ad tabs on click",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = blockPopups,
+                            onCheckedChange = onToggleBlockPopups
+                        )
+                    }
+
+                    if (learnedAdDomainsCount > 0) {
+                        HorizontalDivider(color = SurfaceSlate)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Learned Ad Domains: $learnedAdDomainsCount",
+                                color = AccentCyan,
+                                fontSize = 12.sp
+                            )
+                            TextButton(onClick = onClearLearnedAdDomains) {
+                                Text("Clear", color = AccentRed, fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }
