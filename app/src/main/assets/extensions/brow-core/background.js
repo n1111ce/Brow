@@ -2,8 +2,10 @@
 
 let port = null;
 let adBlockEnabled = true;
-let killSwitchActive = true;
-let vpnConnected = false;
+// Kotlin NavigationDelegate + VpnKillSwitchGate already enforce the strict kill switch.
+// Default safe here so requests/CSS are never blocked before nativePort syncs!
+let killSwitchActive = false;
+let vpnConnected = true;
 let blockedCount = 0;
 
 // Track captured request headers for media downloads (Referer, Cookie, User-Agent, Origin)
@@ -144,7 +146,9 @@ const AD_URL_PATTERNS = [
 
 function isAdRequest(urlStr, resourceType) {
   if (!adBlockEnabled) return false;
-  if (resourceType === "main_frame") return false;
+  if (resourceType === "main_frame" || resourceType === "stylesheet" || resourceType === "font") {
+    return false;
+  }
   try {
     const u = new URL(urlStr);
     const host = u.hostname.toLowerCase();

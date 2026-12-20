@@ -9,7 +9,9 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.rememberScrollState
@@ -44,6 +46,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(0xFF151B26.toInt()),
+            navigationBarStyle = SystemBarStyle.dark(0xFF0B0E14.toInt())
+        )
         super.onCreate(savedInstanceState)
 
         val previousCrashLog = BrowApp.readAndClearCrashLog(this)

@@ -43,6 +43,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val adBlockedCount: StateFlow<Int> = geckoEngine.adBlockedCount
     val detectedMedia: StateFlow<List<DetectedMedia>> = geckoEngine.detectedMedia
     val downloads: StateFlow<List<DownloadTask>> = downloadManager.downloads
+    val ublockState = geckoEngine.ublockState
+    val adguardState = geckoEngine.adguardState
 
     private val _adBlockEnabled = MutableStateFlow(true)
     val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
@@ -128,6 +130,14 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             killSwitch = vpn.killSwitchEnabled,
             vpnUp = vpn.status == VpnStatus.CONNECTED
         )
+    }
+
+    fun toggleUblock(enabled: Boolean) {
+        geckoEngine.setAddonEnabled(com.brow.browser.engine.GeckoEngineManager.UBLOCK_ID, enabled)
+    }
+
+    fun toggleAdguard(enabled: Boolean) {
+        geckoEngine.setAddonEnabled(com.brow.browser.engine.GeckoEngineManager.ADGUARD_ID, enabled)
     }
 
     fun toggleKillSwitch(enabled: Boolean) {

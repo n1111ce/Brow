@@ -77,6 +77,8 @@ fun BrowRootScreen(
     val vpnState by viewModel.vpnState.collectAsState()
     val adBlockedCount by viewModel.adBlockedCount.collectAsState()
     val adBlockEnabled by viewModel.adBlockEnabled.collectAsState()
+    val ublockState by viewModel.ublockState.collectAsState()
+    val adguardState by viewModel.adguardState.collectAsState()
     val detectedMedia by viewModel.detectedMedia.collectAsState()
     val downloads by viewModel.downloads.collectAsState()
     val hlsVariantsMap by viewModel.hlsVariantsMap.collectAsState()
@@ -353,12 +355,14 @@ fun BrowRootScreen(
                             )
                             coverUntilFirstPaint(0xFF0B0E14.toInt())
                             setDynamicToolbarMaxHeight(0)
+                            activeSession.setActive(true)
                             setSession(activeSession)
                         }
                     },
                     update = { view ->
                         if (view.session !== activeSession) {
                             view.releaseSession()
+                            activeSession.setActive(true)
                             view.setSession(activeSession)
                         }
                     },
@@ -397,6 +401,8 @@ fun BrowRootScreen(
             vpnState = vpnState,
             adBlockEnabled = adBlockEnabled,
             adBlockedCount = adBlockedCount,
+            ublockState = ublockState,
+            adguardState = adguardState,
             updateInfo = updateInfo,
             otaProgress = otaProgress,
             otaStatusMessage = otaStatusMessage,
@@ -406,6 +412,8 @@ fun BrowRootScreen(
             onSaveCustomWgConfig = { viewModel.vpnManager.saveCustomWireGuardConfig(it) },
             onResetAutoWarp = { viewModel.vpnManager.resetToAutoWarp() },
             onToggleAdBlock = { viewModel.toggleAdBlock(it) },
+            onToggleUblock = { viewModel.toggleUblock(it) },
+            onToggleAdguard = { viewModel.toggleAdguard(it) },
             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
             onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
             onDismiss = { showSettingsSheet = false }

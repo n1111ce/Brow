@@ -2,6 +2,7 @@ package com.brow.browser.engine
 
 import android.content.Context
 import android.util.Log
+import com.brow.browser.data.AddonUiState
 import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.MediaKind
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,8 @@ import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
+import org.mozilla.geckoview.WebRequestError
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -30,17 +33,36 @@ class GeckoEngineManager(
     val runtime: GeckoRuntime
 
     private val sessions = ConcurrentHashMap<String, GeckoSession>()
+    private val installedAddons = ConcurrentHashMap<String, WebExtension>()
     private var nativePort: WebExtension.Port? = null
 
     private var adBlockEnabled: Boolean = true
-    private var killSwitchActive: Boolean = true
-    private var vpnConnected: Boolean = false
+    private var killSwitchActive: Boolean = false
+    private var vpnConnected: Boolean = true
 
     private val _adBlockedCount = MutableStateFlow(0)
     val adBlockedCount: StateFlow<Int> = _adBlockedCount.asStateFlow()
 
     private val _detectedMedia = MutableStateFlow<List<DetectedMedia>>(emptyList())
     val detectedMedia: StateFlow<List<DetectedMedia>> = _detectedMedia.asStateFlow()
+
+    private val _ublockState = MutableStateFlow(
+        AddonUiState(
+            id = UBLOCK_ID,
+            name = "uBlock Origin",
+            statusText = "Toggle ON to install official Firefox extension"
+        )
+    )
+    val ublockState: StateFlow<AddonUiState> = _ublockState.asStateFlow()
+
+    private val _adguardState = MutableStateFlow(
+        AddonUiState(
+            id = ADGUARD_ID,
+            name = "AdGuard AdBlocker",
+            statusText = "Toggle ON to install official Firefox extension"
+        )
+    )
+    val adguardState: StateFlow<AddonUiState> = _adguardState.asStateFlow()
 
     init {
         val cbSettings = ContentBlocking.Settings.Builder()
@@ -60,13 +82,155 @@ class GeckoEngineManager(
             .build()
 
         runtime = GeckoRuntime.create(appContext, settings)
+        setupExtensionPromptDelegate()
         installCoreExtension()
+        refreshInstalledAddons()
+    }
+
+    private fun setupExtensionPromptDelegate() {
+        runtime.webExtensionController.setPromptDelegate(object : WebExtensionController.PromptDelegate {
+            override fun onInstallPromptRequest(
+                extension: WebExtension,
+                permissions: Array<out String>,
+                origins: Array<out String>
+            ): GeckoResult<WebExtension.PermissionPromptResponse> {
+                return GeckoResult.fromValue(WebExtension.PermissionPromptResponse(true, true))
+            }
+
+            override fun onUpdatePrompt(
+                currentlyInstalled: WebExtension,
+                updatedExtension: WebExtension,
+                newPermissions: Array<out String>,
+                newOrigins: Array<out String>
+            ): GeckoResult<AllowOrDeny> {
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+        })
+    }
+
+    private fun refreshInstalledAddons() {
+        try {
+            runtime.webExtensionController.list().accept(
+                { list ->
+                    list?.forEach { ext ->
+                        val id = ext.id
+                        if (id.equals(UBLOCK_ID, ignoreCase = true) || id.contains("uBlock", ignoreCase = true)) {
+                            installedAddons[UBLOCK_ID] = ext
+                            val enabled = ext.metaData.enabled
+                            _ublockState.value = AddonUiState(
+                                id = UBLOCK_ID,
+                                name = "uBlock Origin",
+                                isInstalled = true,
+                                isEnabled = enabled,
+                                isBusy = false,
+                                statusText = if (enabled) "Active (Firefox extension)" else "Installed • Disabled"
+                            )
+                        } else if (id.equals(ADGUARD_ID, ignoreCase = true) || id.contains("adguard", ignoreCase = true)) {
+                            installedAddons[ADGUARD_ID] = ext
+                            val enabled = ext.metaData.enabled
+                            _adguardState.value = AddonUiState(
+                                id = ADGUARD_ID,
+                                name = "AdGuard AdBlocker",
+                                isInstalled = true,
+                                isEnabled = enabled,
+                                isBusy = false,
+                                statusText = if (enabled) "Active (Firefox extension)" else "Installed • Disabled"
+                            )
+                        }
+                    }
+                },
+                { err ->
+                    Log.e("BrowGecko", "Failed to list installed addons", err)
+                }
+            )
+        } catch (t: Throwable) {
+            Log.e("BrowGecko", "Error listing installed addons", t)
+        }
+    }
+
+    fun setAddonEnabled(addonId: String, enable: Boolean) {
+        val stateFlow = if (addonId == UBLOCK_ID) _ublockState else _adguardState
+        val xpiUrl = if (addonId == UBLOCK_ID) UBLOCK_XPI_URL else ADGUARD_XPI_URL
+        val displayName = if (addonId == UBLOCK_ID) "uBlock Origin" else "AdGuard AdBlocker"
+
+        if (stateFlow.value.isBusy) return
+
+        val existing = installedAddons[addonId]
+        if (existing != null) {
+            stateFlow.update {
+                it.copy(
+                    isBusy = true,
+                    statusText = if (enable) "Enabling $displayName..." else "Disabling $displayName..."
+                )
+            }
+            val op = if (enable) {
+                runtime.webExtensionController.enable(existing, WebExtensionController.EnableSource.USER)
+            } else {
+                runtime.webExtensionController.disable(existing, WebExtensionController.EnableSource.USER)
+            }
+            op.accept(
+                { updated ->
+                    if (updated != null) installedAddons[addonId] = updated
+                    stateFlow.value = AddonUiState(
+                        id = addonId,
+                        name = displayName,
+                        isInstalled = true,
+                        isEnabled = enable,
+                        isBusy = false,
+                        statusText = if (enable) "Active (Firefox extension)" else "Installed • Disabled"
+                    )
+                },
+                { err ->
+                    stateFlow.update {
+                        it.copy(
+                            isBusy = false,
+                            statusText = "Failed: ${err?.message ?: "Try again"}"
+                        )
+                    }
+                }
+            )
+        } else if (enable) {
+            stateFlow.update {
+                it.copy(
+                    isBusy = true,
+                    statusText = "Downloading $displayName from Mozilla..."
+                )
+            }
+            runtime.webExtensionController.install(xpiUrl).accept(
+                { ext ->
+                    if (ext != null) {
+                        installedAddons[addonId] = ext
+                        stateFlow.value = AddonUiState(
+                            id = addonId,
+                            name = displayName,
+                            isInstalled = true,
+                            isEnabled = true,
+                            isBusy = false,
+                            statusText = "Active (Firefox extension)"
+                        )
+                    } else {
+                        stateFlow.update {
+                            it.copy(isBusy = false, statusText = "Install returned empty")
+                        }
+                    }
+                },
+                { err ->
+                    stateFlow.update {
+                        it.copy(
+                            isBusy = false,
+                            isEnabled = false,
+                            statusText = "Install failed (connect VPN/internet first): ${err?.message ?: "Error"}"
+                        )
+                    }
+                }
+            )
+        }
     }
 
     private fun installCoreExtension() {
         try {
             runtime.webExtensionController
-                .installBuiltIn("resource://android/assets/extensions/brow-core/")
+                .ensureBuiltIn("resource://android/assets/extensions/brow-core/", "brow-core@brow.browser")
                 .accept(
                     { extension ->
                         if (extension != null) {
@@ -237,7 +401,7 @@ class GeckoEngineManager(
             override fun onLoadError(
                 session: GeckoSession,
                 uri: String?,
-                error: org.mozilla.geckoview.WebRequestError
+                error: WebRequestError
             ): GeckoResult<String> {
                 onLoadError(uri, "Page failed to load (code ${error.code})")
                 return GeckoResult.fromValue(null)
@@ -268,6 +432,7 @@ class GeckoEngineManager(
         }
 
         session.open(runtime)
+        session.setActive(true)
         sessions[tabId] = session
         return session
     }
@@ -276,5 +441,12 @@ class GeckoEngineManager(
 
     fun closeSession(tabId: String) {
         sessions.remove(tabId)?.close()
+    }
+
+    companion object {
+        const val UBLOCK_ID = "uBlock0@raymondhill.net"
+        const val ADGUARD_ID = "adguardadblocker@adguard.com"
+        const val UBLOCK_XPI_URL = "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
+        const val ADGUARD_XPI_URL = "https://addons.mozilla.org/firefox/downloads/latest/adguard-adblocker/latest.xpi"
     }
 }

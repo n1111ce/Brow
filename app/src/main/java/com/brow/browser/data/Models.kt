@@ -115,3 +115,12 @@ data class UpdateInfo(
     val releaseNotes: String,
     val isUpdateAvailable: Boolean
 )
+
+data class AddonUiState(
+    val id: String,
+    val name: String,
+    val isInstalled: Boolean = false,
+    val isEnabled: Boolean = false,
+    val isBusy: Boolean = false,
+    val statusText: String = "Tap to install & enable"
+)

@@ -16,8 +16,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -34,7 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.size
 import com.brow.browser.BuildConfig
+import com.brow.browser.data.AddonUiState
 import com.brow.browser.data.UpdateInfo
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
@@ -53,6 +57,8 @@ fun SettingsSheet(
     vpnState: VpnUiState,
     adBlockEnabled: Boolean,
     adBlockedCount: Int,
+    ublockState: AddonUiState,
+    adguardState: AddonUiState,
     updateInfo: UpdateInfo?,
     otaProgress: Float?,
     otaStatusMessage: String?,
@@ -62,6 +68,8 @@ fun SettingsSheet(
     onSaveCustomWgConfig: (String) -> Unit,
     onResetAutoWarp: () -> Unit,
     onToggleAdBlock: (Boolean) -> Unit,
+    onToggleUblock: (Boolean) -> Unit,
+    onToggleAdguard: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onDismiss: () -> Unit
@@ -155,31 +163,63 @@ fun SettingsSheet(
                 }
             }
 
-            // 2. Ad Blocker Section
+            // 2. Ad Blockers & Extensions (uBlock Origin + AdGuard + Brow Fast Blocker)
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Built-in Ad & Tracker Blocker", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text(
-                            "$adBlockedCount ads/trackers blocked this session",
-                            color = AccentGreen,
-                            fontSize = 12.sp
+                    Text(
+                        "Ad Blockers & Extensions",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+
+                    // uBlock Origin toggle
+                    AddonToggleRow(
+                        addon = ublockState,
+                        onToggle = onToggleUblock
+                    )
+
+                    HorizontalDivider(color = SurfaceSlate)
+
+                    // AdGuard AdBlocker toggle
+                    AddonToggleRow(
+                        addon = adguardState,
+                        onToggle = onToggleAdguard
+                    )
+
+                    HorizontalDivider(color = SurfaceSlate)
+
+                    // Built-in Brow Fast Blocker toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Brow Fast Blocker",
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                "$adBlockedCount ads/trackers blocked this session",
+                                color = AccentGreen,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = adBlockEnabled,
+                            onCheckedChange = onToggleAdBlock
                         )
                     }
-                    Switch(
-                        checked = adBlockEnabled,
-                        onCheckedChange = onToggleAdBlock
-                    )
                 }
             }
 
@@ -257,5 +297,44 @@ fun SettingsSheet(
                 TextButton(onClick = { showCustomWgDialog = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun AddonToggleRow(
+    addon: AddonUiState,
+    onToggle: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = addon.name,
+                color = TextPrimary,
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp
+            )
+            Text(
+                text = addon.statusText,
+                color = if (addon.isEnabled) AccentGreen else TextSecondary,
+                fontSize = 12.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        if (addon.isBusy) {
+            CircularProgressIndicator(
+                color = AccentOrange,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(24.dp)
+            )
+        } else {
+            Switch(
+                checked = addon.isEnabled,
+                onCheckedChange = onToggle
+            )
+        }
     }
 }
