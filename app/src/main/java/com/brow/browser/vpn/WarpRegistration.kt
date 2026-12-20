@@ -1,0 +1,177 @@
+package com.brow.browser.vpn
+
+import android.content.Context
+import com.wireguard.crypto.KeyPair
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+
+data class WarpProfile(
+    val privateKey: String,
+    val addressV4: String,
+    val addressV6: String,
+    val peerPublicKey: String,
+    val endpoint: String,
+    val customConfig: String? = null
+) {
+    fun toWireGuardIni(packageName: String): String {
+        if (!customConfig.isNullOrBlank()) {
+            return if (customConfig.contains("AllowedApplications", ignoreCase = true)) {
+                customConfig
+            } else {
+                customConfig.replace(
+                    "[Interface]",
+                    "[Interface]\nAllowedApplications = $packageName"
+                )
+            }
+        }
+        val addresses = buildString {
+            append(if (addressV4.contains("/")) addressV4 else "$addressV4/32")
+            if (addressV6.isNotBlank()) {
+                append(", ")
+                append(if (addressV6.contains("/")) addressV6 else "$addressV6/128")
+            }
+        }
+        return """
+            [Interface]
+            PrivateKey = $privateKey
+            Address = $addresses
+            DNS = 1.1.1.1, 1.0.0.1
+            MTU = 1280
+            AllowedApplications = $packageName
+
+            [Peer]
+            PublicKey = $peerPublicKey
+            AllowedIPs = 0.0.0.0/0, ::/0
+            Endpoint = $endpoint
+            PersistentKeepalive = 25
+        """.trimIndent()
+    }
+}
+
+class WarpRegistration(context: Context) {
+
+    private val prefs = context.getSharedPreferences("brow_warp_prefs", Context.MODE_PRIVATE)
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    fun getSavedProfile(): WarpProfile? {
+        val custom = prefs.getString("custom_wg_config", null)
+        if (!custom.isNullOrBlank()) {
+            return WarpProfile(
+                privateKey = "",
+                addressV4 = "",
+                addressV6 = "",
+                peerPublicKey = "",
+                endpoint = "Custom WireGuard",
+                customConfig = custom
+            )
+        }
+        val priv = prefs.getString("priv_key", null) ?: return null
+        val v4 = prefs.getString("addr_v4", null) ?: return null
+        val v6 = prefs.getString("addr_v6", "") ?: ""
+        val peerPub = prefs.getString("peer_pub", DEFAULT_WARP_PUBKEY) ?: DEFAULT_WARP_PUBKEY
+        val endpoint = prefs.getString("endpoint", DEFAULT_WARP_ENDPOINT) ?: DEFAULT_WARP_ENDPOINT
+        return WarpProfile(priv, v4, v6, peerPub, endpoint, null)
+    }
+
+    fun saveCustomConfig(configIni: String) {
+        prefs.edit().putString("custom_wg_config", configIni.trim()).apply()
+    }
+
+    fun clearCustomConfig() {
+        prefs.edit().remove("custom_wg_config").apply()
+    }
+
+    fun resetProfile() {
+        prefs.edit().clear().apply()
+    }
+
+    suspend fun getOrRegisterProfile(): Result<WarpProfile> = withContext(Dispatchers.IO) {
+        getSavedProfile()?.let { return@withContext Result.success(it) }
+
+        try {
+            val keyPair = KeyPair()
+            val privKey = keyPair.privateKey.toBase64()
+            val pubKey = keyPair.publicKey.toBase64()
+
+            val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val bodyJson = JSONObject().apply {
+                put("key", pubKey)
+                put("install_id", "")
+                put("fcm_token", "")
+                put("tos", isoFormat.format(Date()))
+                put("model", "Android")
+                put("type", "Android")
+                put("locale", "en_US")
+            }
+
+            val req = Request.Builder()
+                .url("https://api.cloudflareclient.com/v0a2158/reg")
+                .header("User-Agent", "okhttp/3.12.1")
+                .header("CF-Client-Version", "a-6.11-2223")
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .post(bodyJson.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Cloudflare WARP registration HTTP ${resp.code}")
+                    )
+                }
+                val text = resp.body?.string() ?: throw IllegalStateException("Empty WARP response")
+                val json = JSONObject(text)
+                val cfg = json.getJSONObject("config")
+                val iface = cfg.getJSONObject("interface")
+                val addrs = iface.getJSONObject("addresses")
+                val v4 = addrs.optString("v4", "172.16.0.2")
+                val v6 = addrs.optString("v6", "")
+
+                val peers = cfg.optJSONArray("peers")
+                val peer = peers?.optJSONObject(0)
+                val peerPub = peer?.optString("public_key", DEFAULT_WARP_PUBKEY)
+                    ?.ifBlank { DEFAULT_WARP_PUBKEY } ?: DEFAULT_WARP_PUBKEY
+                val endpointObj = peer?.optJSONObject("endpoint")
+                val endpointHost = endpointObj?.optString("host", DEFAULT_WARP_ENDPOINT)
+                    ?.ifBlank { DEFAULT_WARP_ENDPOINT } ?: DEFAULT_WARP_ENDPOINT
+
+                val resolvedEndpoint = if (endpointHost.contains(":")) {
+                    endpointHost
+                } else {
+                    "$endpointHost:2408"
+                }
+
+                prefs.edit()
+                    .putString("priv_key", privKey)
+                    .putString("addr_v4", v4)
+                    .putString("addr_v6", v6)
+                    .putString("peer_pub", peerPub)
+                    .putString("endpoint", resolvedEndpoint)
+                    .apply()
+
+                Result.success(WarpProfile(privKey, v4, v6, peerPub, resolvedEndpoint))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        const val DEFAULT_WARP_PUBKEY = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
+        const val DEFAULT_WARP_ENDPOINT = "engage.cloudflareclient.com:2408"
+    }
+}

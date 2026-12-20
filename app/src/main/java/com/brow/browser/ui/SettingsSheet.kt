@@ -1,0 +1,261 @@
+package com.brow.browser.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.brow.browser.BuildConfig
+import com.brow.browser.data.UpdateInfo
+import com.brow.browser.data.VpnStatus
+import com.brow.browser.data.VpnUiState
+import com.brow.browser.ui.theme.AccentCyan
+import com.brow.browser.ui.theme.AccentGreen
+import com.brow.browser.ui.theme.AccentOrange
+import com.brow.browser.ui.theme.AccentRed
+import com.brow.browser.ui.theme.SurfaceElevated
+import com.brow.browser.ui.theme.SurfaceSlate
+import com.brow.browser.ui.theme.TextPrimary
+import com.brow.browser.ui.theme.TextSecondary
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsSheet(
+    vpnState: VpnUiState,
+    adBlockEnabled: Boolean,
+    adBlockedCount: Int,
+    updateInfo: UpdateInfo?,
+    otaProgress: Float?,
+    otaStatusMessage: String?,
+    onConnectVpn: () -> Unit,
+    onDisconnectVpn: () -> Unit,
+    onToggleKillSwitch: (Boolean) -> Unit,
+    onSaveCustomWgConfig: (String) -> Unit,
+    onResetAutoWarp: () -> Unit,
+    onToggleAdBlock: (Boolean) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var showCustomWgDialog by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceSlate
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Text(
+                text = "Brow Control Center",
+                color = TextPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            // 1. Built-in Cloudflare WARP VPN Section
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Cloudflare WARP VPN", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val statusColor = when (vpnState.status) {
+                        VpnStatus.CONNECTED -> AccentGreen
+                        VpnStatus.ERROR -> AccentRed
+                        VpnStatus.DISCONNECTED -> TextSecondary
+                        else -> AccentOrange
+                    }
+                    Text(vpnState.statusMessage, color = statusColor, fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (vpnState.status == VpnStatus.CONNECTED) {
+                            Button(
+                                onClick = onDisconnectVpn,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Disconnect") }
+                        } else {
+                            Button(
+                                onClick = onConnectVpn,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Connect WARP") }
+                        }
+                        FilledTonalButton(
+                            onClick = { showCustomWgDialog = true },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Custom WG") }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Strict Kill Switch", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Block all web pages if WARP VPN is not connected",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = vpnState.killSwitchEnabled,
+                            onCheckedChange = onToggleKillSwitch
+                        )
+                    }
+
+                    if (vpnState.isCustomConfig) {
+                        TextButton(onClick = onResetAutoWarp) {
+                            Text("Reset to Auto Cloudflare WARP", color = AccentCyan, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            // 2. Ad Blocker Section
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Built-in Ad & Tracker Blocker", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            "$adBlockedCount ads/trackers blocked this session",
+                            color = AccentGreen,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = adBlockEnabled,
+                        onCheckedChange = onToggleAdBlock
+                    )
+                }
+            }
+
+            // 3. OTA Live Update Section
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("OTA Live Updates", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        text = "Current: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    if (!otaStatusMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(otaStatusMessage, color = AccentCyan, fontSize = 12.sp)
+                    }
+                    if (otaProgress != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { otaProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = AccentOrange
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = onCheckUpdates,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Check Now") }
+                        if (updateInfo?.isUpdateAvailable == true) {
+                            Button(
+                                onClick = onInstallUpdate,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Install v${updateInfo.latestVersionName}") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCustomWgDialog) {
+        var configText by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCustomWgDialog = false },
+            containerColor = SurfaceSlate,
+            title = { Text("Paste WireGuard Config", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = configText,
+                    onValueChange = { configText = it },
+                    label = { Text("[Interface] ... [Peer] ...") },
+                    minLines = 6,
+                    maxLines = 12
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (configText.isNotBlank()) {
+                            onSaveCustomWgConfig(configText)
+                        }
+                        showCustomWgDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomWgDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}

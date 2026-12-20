@@ -1,0 +1,30 @@
+{
+  "manifest_version": 2,
+  "name": "Brow Core Engine",
+  "version": "1.0.0",
+  "description": "Built-in Ad Blocker, Video/HLS Sniffer, and VPN Kill Switch for Brow",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "brow-core@brow.browser"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons",
+    "webRequest",
+    "webRequestBlocking",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_end",
+      "all_frames": true
+    }
+  ]
+}

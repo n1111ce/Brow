@@ -1,0 +1,367 @@
+package com.brow.browser.ui
+
+import android.app.Application
+import android.widget.Toast
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.brow.browser.BrowApp
+import com.brow.browser.data.BrowRepository
+import com.brow.browser.data.DetectedMedia
+import com.brow.browser.data.DownloadTask
+import com.brow.browser.data.SavedLinkEntity
+import com.brow.browser.data.SavedSiteEntity
+import com.brow.browser.data.SiteWithLinks
+import com.brow.browser.data.TabItem
+import com.brow.browser.data.UpdateInfo
+import com.brow.browser.data.VpnStatus
+import com.brow.browser.data.VpnUiState
+import com.brow.browser.download.HlsVariant
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.mozilla.geckoview.GeckoSession
+import java.util.UUID
+
+class BrowViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as BrowApp
+    private val repo = app.repository
+    val vpnManager = app.vpnManager
+    val geckoEngine = app.geckoEngine
+    val downloadManager = app.downloadManager
+    val otaUpdater = app.otaUpdater
+
+    val sitesWithLinks: StateFlow<List<SiteWithLinks>> = repo.sitesWithLinks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val vpnState: StateFlow<VpnUiState> = vpnManager.state
+    val adBlockedCount: StateFlow<Int> = geckoEngine.adBlockedCount
+    val detectedMedia: StateFlow<List<DetectedMedia>> = geckoEngine.detectedMedia
+    val downloads: StateFlow<List<DownloadTask>> = downloadManager.downloads
+
+    private val _adBlockEnabled = MutableStateFlow(true)
+    val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
+
+    private val _tabs = MutableStateFlow<List<TabItem>>(emptyList())
+    val tabs: StateFlow<List<TabItem>> = _tabs.asStateFlow()
+
+    private val _activeTabId = MutableStateFlow<String?>(null)
+    val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
+
+    private val _showDashboard = MutableStateFlow(true)
+    val showDashboard: StateFlow<Boolean> = _showDashboard.asStateFlow()
+
+    private val _pendingBlockedUrl = MutableStateFlow<String?>(null)
+    val pendingBlockedUrl: StateFlow<String?> = _pendingBlockedUrl.asStateFlow()
+
+    private val _updateInfo = MutableStateFlow<UpdateInfo?>(null)
+    val updateInfo: StateFlow<UpdateInfo?> = _updateInfo.asStateFlow()
+
+    private val _otaProgress = MutableStateFlow<Float?>(null)
+    val otaProgress: StateFlow<Float?> = _otaProgress.asStateFlow()
+
+    private val _otaStatusMessage = MutableStateFlow<String?>(null)
+    val otaStatusMessage: StateFlow<String?> = _otaStatusMessage.asStateFlow()
+
+    private val _hlsVariantsMap = MutableStateFlow<Map<String, List<HlsVariant>>>(emptyMap())
+    val hlsVariantsMap: StateFlow<Map<String, List<HlsVariant>>> = _hlsVariantsMap.asStateFlow()
+
+    init {
+        // Sync VPN & AdBlock state to the GeckoView built-in WebExtension
+        viewModelScope.launch {
+            vpnState.collect { vpn ->
+                val isUp = vpn.status == VpnStatus.CONNECTED
+                geckoEngine.updateExtensionConfig(
+                    adBlock = _adBlockEnabled.value,
+                    killSwitch = vpn.killSwitchEnabled,
+                    vpnUp = isUp
+                )
+                // If VPN just connected and a page was waiting behind the kill switch, auto-load it!
+                if (isUp) {
+                    val waiting = _pendingBlockedUrl.value
+                    if (waiting != null) {
+                        _pendingBlockedUrl.value = null
+                        openUrlInActiveOrNewTab(waiting)
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            app.killSwitchBlockedUrl.collect { blockedUrl ->
+                _pendingBlockedUrl.value = blockedUrl
+            }
+        }
+
+        // Silent OTA check on startup
+        checkForUpdates(silent = true)
+    }
+
+    fun getActiveTab(): TabItem? {
+        val id = _activeTabId.value ?: return null
+        return _tabs.value.find { it.id == id }
+    }
+
+    fun getActiveSession(): GeckoSession? {
+        val id = _activeTabId.value ?: return null
+        return geckoEngine.getSession(id)
+    }
+
+    fun showHomeDashboard() {
+        _showDashboard.value = true
+    }
+
+    fun toggleAdBlock(enabled: Boolean) {
+        _adBlockEnabled.value = enabled
+        val vpn = vpnState.value
+        geckoEngine.updateExtensionConfig(
+            adBlock = enabled,
+            killSwitch = vpn.killSwitchEnabled,
+            vpnUp = vpn.status == VpnStatus.CONNECTED
+        )
+    }
+
+    fun toggleKillSwitch(enabled: Boolean) {
+        vpnManager.setKillSwitchEnabled(enabled)
+        if (!enabled) {
+            val waiting = _pendingBlockedUrl.value
+            _pendingBlockedUrl.value = null
+            if (waiting != null) openUrlInActiveOrNewTab(waiting)
+        }
+    }
+
+    fun openUrlInNewTab(rawInput: String) {
+        val url = BrowRepository.normalizeUrl(rawInput)
+        if (vpnManager.isBlockingTraffic()) {
+            _pendingBlockedUrl.value = url
+            _showDashboard.value = false
+            return
+        }
+        val tabId = UUID.randomUUID().toString()
+        val domain = BrowRepository.extractDomain(url)
+        val tab = TabItem(id = tabId, url = url, title = domain, siteDomain = domain, isLoading = true)
+        _tabs.update { it + tab }
+        _activeTabId.value = tabId
+        _showDashboard.value = false
+        val session = ensureSession(tabId)
+        session.loadUri(url)
+    }
+
+    fun openUrlInActiveOrNewTab(rawInput: String) {
+        val url = BrowRepository.normalizeUrl(rawInput)
+        if (vpnManager.isBlockingTraffic()) {
+            _pendingBlockedUrl.value = url
+            _showDashboard.value = false
+            return
+        }
+        val currentId = _activeTabId.value
+        if (currentId == null || _showDashboard.value) {
+            openUrlInNewTab(url)
+        } else {
+            val domain = BrowRepository.extractDomain(url)
+            _tabs.update { list ->
+                list.map { if (it.id == currentId) it.copy(url = url, siteDomain = domain) else it }
+            }
+            ensureSession(currentId).loadUri(url)
+        }
+    }
+
+    fun selectTab(tabId: String) {
+        _activeTabId.value = tabId
+        _showDashboard.value = false
+    }
+
+    fun closeTab(tabId: String) {
+        geckoEngine.closeSession(tabId)
+        _tabs.update { list -> list.filterNot { it.id == tabId } }
+        if (_activeTabId.value == tabId) {
+            val remaining = _tabs.value
+            if (remaining.isEmpty()) {
+                _activeTabId.value = null
+                _showDashboard.value = true
+            } else {
+                _activeTabId.value = remaining.last().id
+            }
+        }
+    }
+
+    fun closeAllTabsForSite(domain: String) {
+        val toClose = _tabs.value.filter { it.siteDomain == domain }.map { it.id }
+        toClose.forEach { geckoEngine.closeSession(it) }
+        _tabs.update { list -> list.filterNot { it.siteDomain == domain } }
+        if (_activeTabId.value in toClose) {
+            val remaining = _tabs.value
+            if (remaining.isEmpty()) {
+                _activeTabId.value = null
+                _showDashboard.value = true
+            } else {
+                _activeTabId.value = remaining.last().id
+            }
+        }
+    }
+
+    fun goBack(): Boolean {
+        if (_showDashboard.value) return false
+        val active = getActiveTab() ?: return false
+        if (active.canGoBack) {
+            getActiveSession()?.goBack()
+            return true
+        }
+        _showDashboard.value = true
+        return true
+    }
+
+    fun goForward() {
+        getActiveSession()?.goForward()
+    }
+
+    fun reload() {
+        val active = getActiveTab() ?: return
+        if (vpnManager.isBlockingTraffic()) {
+            _pendingBlockedUrl.value = active.url
+            return
+        }
+        getActiveSession()?.reload()
+    }
+
+    fun saveCurrentPageToDashboard() {
+        val active = getActiveTab() ?: return
+        if (active.url.isBlank()) return
+        viewModelScope.launch {
+            repo.saveLinkForUrl(active.url, active.title)
+            Toast.makeText(app, "Saved to ${active.siteDomain}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun addSiteManually(url: String, displayName: String) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            repo.addSiteOnly(url, displayName)
+        }
+    }
+
+    fun addLinkManually(url: String, title: String) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            repo.saveLinkForUrl(url, title)
+        }
+    }
+
+    fun deleteSite(site: SavedSiteEntity) {
+        viewModelScope.launch { repo.deleteSite(site) }
+    }
+
+    fun deleteLink(link: SavedLinkEntity) {
+        viewModelScope.launch { repo.deleteLink(link) }
+    }
+
+    fun inspectHls(media: DetectedMedia) {
+        viewModelScope.launch {
+            val res = downloadManager.inspectHlsVariants(media)
+            res.onSuccess { variants ->
+                _hlsVariantsMap.update { it + (media.id to variants) }
+            }.onFailure { err ->
+                Toast.makeText(app, "HLS inspect failed: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun downloadDirect(media: DetectedMedia) {
+        val pageTitle = getActiveTab()?.title ?: ""
+        downloadManager.startDirectDownload(media, pageTitle)
+        Toast.makeText(app, "Downloading video...", Toast.LENGTH_SHORT).show()
+    }
+
+    fun downloadHls(media: DetectedMedia, variantUrl: String, label: String = "") {
+        val baseTitle = getActiveTab()?.title?.ifBlank { "hls_video" } ?: "hls_video"
+        val name = if (label.isNotBlank()) "${baseTitle}_$label" else baseTitle
+        downloadManager.startHlsDownload(media, variantUrl, name)
+        Toast.makeText(app, "Downloading HLS stream...", Toast.LENGTH_SHORT).show()
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!silent) _otaStatusMessage.value = "Checking GitHub Releases..."
+            val res = otaUpdater.checkForUpdate()
+            res.onSuccess { info ->
+                _updateInfo.value = info
+                if (!silent) {
+                    _otaStatusMessage.value = if (info.isUpdateAvailable) {
+                        "Update v${info.latestVersionName} available!"
+                    } else {
+                        "You are on the latest version"
+                    }
+                }
+            }.onFailure { err ->
+                if (!silent) {
+                    _otaStatusMessage.value = "Check failed: ${err.message}"
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _updateInfo.value ?: return
+        if (info.apkDownloadUrl.isBlank()) return
+        viewModelScope.launch {
+            _otaProgress.value = 0f
+            _otaStatusMessage.value = "Downloading v${info.latestVersionName}..."
+            val res = otaUpdater.downloadApk(info.apkDownloadUrl) { p ->
+                _otaProgress.value = p
+            }
+            _otaProgress.value = null
+            res.onSuccess { file ->
+                _otaStatusMessage.value = "Opening installer..."
+                otaUpdater.installApk(file)
+            }.onFailure { err ->
+                _otaStatusMessage.value = "Download failed: ${err.message}"
+            }
+        }
+    }
+
+    private fun ensureSession(tabId: String): GeckoSession {
+        return geckoEngine.getOrCreateSession(
+            tabId = tabId,
+            onLocationChange = { newUrl ->
+                val newDomain = BrowRepository.extractDomain(newUrl)
+                _tabs.update { list ->
+                    list.map {
+                        if (it.id == tabId) it.copy(url = newUrl, siteDomain = newDomain) else it
+                    }
+                }
+            },
+            onTitleChange = { newTitle ->
+                _tabs.update { list ->
+                    list.map { if (it.id == tabId) it.copy(title = newTitle) else it }
+                }
+            },
+            onProgressChange = { progress ->
+                _tabs.update { list ->
+                    list.map { if (it.id == tabId) it.copy(progress = progress) else it }
+                }
+            },
+            onLoadingChange = { loading ->
+                _tabs.update { list ->
+                    list.map { if (it.id == tabId) it.copy(isLoading = loading) else it }
+                }
+            },
+            onCanGoBackChange = { canBack ->
+                _tabs.update { list ->
+                    list.map { if (it.id == tabId) it.copy(canGoBack = canBack) else it }
+                }
+            },
+            onCanGoForwardChange = { canFwd ->
+                _tabs.update { list ->
+                    list.map { if (it.id == tabId) it.copy(canGoForward = canFwd) else it }
+                }
+            },
+            onNewTabRequest = { uri ->
+                openUrlInNewTab(uri)
+            }
+        )
+    }
+}

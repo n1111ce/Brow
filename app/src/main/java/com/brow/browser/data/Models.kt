@@ -1,0 +1,116 @@
+package com.brow.browser.data
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "saved_sites",
+    indices = [Index(value = ["domain"], unique = true)]
+)
+data class SavedSiteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val domain: String,
+    val displayName: String,
+    val homepageUrl: String,
+    val iconUrl: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "saved_links",
+    foreignKeys = [
+        ForeignKey(
+            entity = SavedSiteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["siteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["siteId"]), Index(value = ["url"])]
+)
+data class SavedLinkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val siteId: Long,
+    val title: String,
+    val url: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class SiteWithLinks(
+    val site: SavedSiteEntity,
+    val links: List<SavedLinkEntity>
+)
+
+enum class MediaKind {
+    HLS, VIDEO, DASH
+}
+
+data class DetectedMedia(
+    val id: String,
+    val url: String,
+    val kind: MediaKind,
+    val contentType: String = "",
+    val sizeBytes: Long = -1L,
+    val pageUrl: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val detectedAt: Long = System.currentTimeMillis()
+) {
+    val fileNameHint: String
+        get() {
+            val clean = url.substringBefore("?").substringBefore("#")
+            val seg = clean.substringAfterLast("/", "")
+            return if (seg.length in 3..64) seg else "${kind.name.lowercase()}_video"
+        }
+}
+
+enum class DownloadStatus {
+    QUEUED, DOWNLOADING, MUXING, COMPLETED, FAILED
+}
+
+data class DownloadTask(
+    val id: String,
+    val title: String,
+    val url: String,
+    val kind: MediaKind,
+    val progress: Float = 0f,
+    val statusText: String = "Queued",
+    val status: DownloadStatus = DownloadStatus.QUEUED,
+    val savedLocation: String? = null
+)
+
+data class TabItem(
+    val id: String,
+    val url: String,
+    val title: String,
+    val siteDomain: String,
+    val isLoading: Boolean = false,
+    val progress: Int = 0,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false
+)
+
+enum class VpnStatus {
+    DISCONNECTED,
+    REGISTERING,
+    CONNECTING,
+    CONNECTED,
+    ERROR
+}
+
+data class VpnUiState(
+    val status: VpnStatus = VpnStatus.DISCONNECTED,
+    val killSwitchEnabled: Boolean = true,
+    val statusMessage: String = "Disconnected",
+    val endpoint: String = "engage.cloudflareclient.com:2408",
+    val isCustomConfig: Boolean = false
+)
+
+data class UpdateInfo(
+    val latestVersionName: String,
+    val latestVersionCode: Int,
+    val apkDownloadUrl: String,
+    val releaseNotes: String,
+    val isUpdateAvailable: Boolean
+)

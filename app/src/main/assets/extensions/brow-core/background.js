@@ -1,0 +1,317 @@
+// Brow Core WebExtension: Ad Blocker + Video/HLS Sniffer + VPN Kill Switch
+
+let port = null;
+let adBlockEnabled = true;
+let killSwitchActive = true;
+let vpnConnected = false;
+let blockedCount = 0;
+
+// Track captured request headers for media downloads (Referer, Cookie, User-Agent, Origin)
+const recentHeaders = new Map();
+const seenMedia = new Set();
+
+function connectNative() {
+  try {
+    port = browser.runtime.connectNative("browCore");
+    port.onMessage.addListener((msg) => {
+      if (!msg) return;
+      if (msg.type === "config") {
+        if (typeof msg.adBlockEnabled === "boolean") adBlockEnabled = msg.adBlockEnabled;
+        if (typeof msg.killSwitchActive === "boolean") killSwitchActive = msg.killSwitchActive;
+        if (typeof msg.vpnConnected === "boolean") vpnConnected = msg.vpnConnected;
+      } else if (msg.type === "resetMedia") {
+        seenMedia.clear();
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      port = null;
+      setTimeout(connectNative, 1500);
+    });
+    postToNative({ type: "ready" });
+  } catch (e) {
+    setTimeout(connectNative, 2000);
+  }
+}
+
+function postToNative(payload) {
+  if (!port) return;
+  try {
+    port.postMessage(payload);
+  } catch (e) {
+    // Port disconnected; will reconnect
+  }
+}
+
+connectNative();
+
+// Curated ad, tracker, and popunder domains
+const AD_DOMAINS = [
+  "doubleclick.net",
+  "googlesyndication.com",
+  "googleadservices.com",
+  "googletagservices.com",
+  "googletagmanager.com",
+  "google-analytics.com",
+  "adservice.google.com",
+  "ads.youtube.com",
+  "pagead2.googlesyndication.com",
+  "tpc.googlesyndication.com",
+  "taboola.com",
+  "outbrain.com",
+  "criteo.com",
+  "criteo.net",
+  "pubmatic.com",
+  "rubiconproject.com",
+  "openx.net",
+  "adnxs.com",
+  "adsrvr.org",
+  "casalemedia.com",
+  "indexww.com",
+  "amazon-adsystem.com",
+  "advertising.com",
+  "adroll.com",
+  "scorecardresearch.com",
+  "quantserve.com",
+  "moatads.com",
+  "doubleverify.com",
+  "adsafeprotected.com",
+  "popads.net",
+  "popcash.net",
+  "propellerads.com",
+  "propellerclick.com",
+  "exoclick.com",
+  "exosrv.com",
+  "juicyads.com",
+  "trafficjunky.net",
+  "trafficfactory.biz",
+  "adsterra.com",
+  "highperformanceformat.com",
+  "profitablegatetocontent.com",
+  "mgid.com",
+  "revcontent.com",
+  "zedo.com",
+  "bidswitch.net",
+  "smartadserver.com",
+  "yieldmo.com",
+  "sharethrough.com",
+  "triplelift.com",
+  "33across.com",
+  "gumgum.com",
+  "teads.tv",
+  "spotxchange.com",
+  "springserve.com",
+  "imasdk.googleapis.com",
+  "connect.facebook.net",
+  "pixel.facebook.com",
+  "analytics.tiktok.com",
+  "ads.twitter.com",
+  "ads-api.twitter.com",
+  "bat.bing.com",
+  "hotjar.com",
+  "fullstory.com",
+  "mixpanel.com",
+  "segment.io",
+  "amplitude.com",
+  "branch.io",
+  "appsflyer.com",
+  "adjust.com",
+  "onesignal.com",
+  "pushwoosh.com",
+  "adcolony.com",
+  "applovin.com",
+  "unityads.unity3d.com",
+  "vungle.com",
+  "inmobi.com",
+  "chartboost.com",
+  "mopub.com",
+  "flurry.com",
+  "tapjoy.com",
+  "smaato.net",
+  "startappservice.com"
+];
+
+const AD_URL_PATTERNS = [
+  /\/pagead\//i,
+  /\/adserver\//i,
+  /\/ads\/(banner|popup|popunder|vast|vpaid)/i,
+  /\/popunder\./i,
+  /\/vast\.xml/i,
+  /doubleclick\.net\/gampad/i,
+  /\/prebid\./i,
+  /\/adsbygoogle\.js/i,
+  /\/gpt\.js/i
+];
+
+function isAdRequest(urlStr, resourceType) {
+  if (!adBlockEnabled) return false;
+  if (resourceType === "main_frame") return false;
+  try {
+    const u = new URL(urlStr);
+    const host = u.hostname.toLowerCase();
+    for (let i = 0; i < AD_DOMAINS.length; i++) {
+      const d = AD_DOMAINS[i];
+      if (host === d || host.endsWith("." + d)) {
+        return true;
+      }
+    }
+    for (let i = 0; i < AD_URL_PATTERNS.length; i++) {
+      if (AD_URL_PATTERNS[i].test(urlStr)) {
+        return true;
+      }
+    }
+  } catch (e) {
+    return false;
+  }
+  return false;
+}
+
+function classifyMediaUrl(urlStr, contentType) {
+  const lowerUrl = (urlStr || "").toLowerCase();
+  const lowerCt = (contentType || "").toLowerCase();
+
+  // Ignore small segments or images
+  if (lowerUrl.includes(".ts?") || lowerUrl.endsWith(".ts") || lowerUrl.endsWith(".m4s")) {
+    return null;
+  }
+
+  if (
+    lowerCt.includes("mpegurl") ||
+    lowerCt.includes("x-mpegurl") ||
+    /\.m3u8(\?|$|#)/i.test(lowerUrl) ||
+    lowerUrl.includes("/hls/") && lowerUrl.includes("playlist")
+  ) {
+    return "HLS";
+  }
+
+  if (
+    lowerCt.includes("dash+xml") ||
+    /\.mpd(\?|$|#)/i.test(lowerUrl)
+  ) {
+    return "DASH";
+  }
+
+  if (
+    lowerCt.startsWith("video/") ||
+    /\.(mp4|webm|mkv|mov|m4v)(\?|$|#)/i.test(lowerUrl)
+  ) {
+    return "VIDEO";
+  }
+
+  return null;
+}
+
+function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl) {
+  if (!urlStr || !urlStr.startsWith("http")) return;
+  if (seenMedia.has(urlStr)) return;
+  seenMedia.add(urlStr);
+  if (seenMedia.size > 200) {
+    const first = seenMedia.values().next().value;
+    seenMedia.delete(first);
+  }
+  const hdrs = recentHeaders.get(urlStr) || {};
+  postToNative({
+    type: "mediaDetected",
+    url: urlStr,
+    kind: kind,
+    contentType: contentType || "",
+    sizeBytes: sizeBytes || -1,
+    pageUrl: pageUrl || hdrs.Referer || "",
+    headers: hdrs
+  });
+}
+
+// 1. Kill Switch + Ad Blocker + Early URL Sniffer
+browser.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    const url = details.url || "";
+    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+      return {};
+    }
+
+    // Strict VPN Kill Switch: block all web traffic when VPN is not connected
+    if (killSwitchActive && !vpnConnected) {
+      return { cancel: true };
+    }
+
+    // Built-in Ad Blocker
+    if (isAdRequest(url, details.type)) {
+      blockedCount++;
+      postToNative({ type: "adBlocked", count: blockedCount, url: url });
+      return { cancel: true };
+    }
+
+    // Reset per-page media cache on top-level navigation
+    if (details.type === "main_frame") {
+      seenMedia.clear();
+    }
+
+    const kind = classifyMediaUrl(url, "");
+    if (kind === "HLS" || kind === "DASH") {
+      reportMedia(url, kind, "", -1, details.documentUrl || details.originUrl || "");
+    }
+
+    return {};
+  },
+  { urls: ["<all_urls>"] },
+  ["blocking"]
+);
+
+// 2. Capture request headers (Referer, Cookie, User-Agent, Origin) for video downloads
+browser.webRequest.onBeforeSendHeaders.addListener(
+  (details) => {
+    const url = details.url || "";
+    const kind = classifyMediaUrl(url, "");
+    if (kind || details.type === "media" || details.type === "xmlhttprequest" || details.type === "other") {
+      const captured = {};
+      for (const h of details.requestHeaders || []) {
+        const name = h.name.toLowerCase();
+        if (name === "referer" || name === "user-agent" || name === "cookie" || name === "origin") {
+          captured[h.name] = h.value;
+        }
+      }
+      if (Object.keys(captured).length > 0) {
+        recentHeaders.set(url, captured);
+        if (recentHeaders.size > 300) {
+          const firstKey = recentHeaders.keys().next().value;
+          recentHeaders.delete(firstKey);
+        }
+      }
+    }
+    return {};
+  },
+  { urls: ["<all_urls>"] },
+  ["requestHeaders"]
+);
+
+// 3. Detect media from HTTP response headers (Content-Type & Content-Length)
+browser.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    const url = details.url || "";
+    let contentType = "";
+    let contentLength = -1;
+    for (const h of details.responseHeaders || []) {
+      const name = h.name.toLowerCase();
+      if (name === "content-type") contentType = h.value || "";
+      if (name === "content-length") contentLength = parseInt(h.value || "-1", 10);
+    }
+    const kind = classifyMediaUrl(url, contentType);
+    if (kind) {
+      // Ignore tiny video beacons (< 40 KB) unless HLS/DASH
+      if (kind === "VIDEO" && contentLength > 0 && contentLength < 40000) {
+        return {};
+      }
+      reportMedia(url, kind, contentType, contentLength, details.documentUrl || details.originUrl || "");
+    }
+    return {};
+  },
+  { urls: ["<all_urls>"] },
+  ["responseHeaders"]
+);
+
+// 4. Listen for <video> tags discovered by content.js
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (msg && msg.type === "domVideo" && msg.url) {
+    const kind = classifyMediaUrl(msg.url, "") || "VIDEO";
+    reportMedia(msg.url, kind, "", -1, (sender && sender.url) || "");
+  }
+});
