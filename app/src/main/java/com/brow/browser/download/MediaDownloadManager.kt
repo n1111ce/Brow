@@ -354,25 +354,12 @@ class MediaDownloadManager(private val context: Context) {
             if (v.isNotBlank()) out[k] = v
         }
         val hasReferer = out.keys.any { it.equals("referer", ignoreCase = true) }
-        val hasOrigin = out.keys.any { it.equals("origin", ignoreCase = true) }
         val hasUa = out.keys.any { it.equals("user-agent", ignoreCase = true) }
         val hasAccept = out.keys.any { it.equals("accept", ignoreCase = true) }
 
-        if (pageUrl.startsWith("http://") || pageUrl.startsWith("https://")) {
-            if (!hasReferer) {
-                out["Referer"] = pageUrl
-            }
-            if (!hasOrigin) {
-                try {
-                    val uri = Uri.parse(pageUrl)
-                    val scheme = uri.scheme
-                    val host = uri.host
-                    if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) {
-                        out["Origin"] = "$scheme://$host"
-                    }
-                } catch (_: Exception) {
-                }
-            }
+        // Only fill Referer/User-Agent/Accept if absent; never synthesize Origin for GET requests
+        if (!hasReferer && (pageUrl.startsWith("http://") || pageUrl.startsWith("https://"))) {
+            out["Referer"] = pageUrl
         }
         if (!hasUa) {
             out["User-Agent"] = "Mozilla/5.0 (Android 14; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
@@ -407,41 +394,30 @@ class MediaDownloadManager(private val context: Context) {
         return cipher.doFinal(data)
     }
 
-    private fun buildRequest(url: String, headers: Map<String, String>, stripOrigin: Boolean = false): Request {
+    private fun buildRequest(url: String, headers: Map<String, String>): Request {
         val reqBuilder = Request.Builder().url(url)
         headers.forEach { (k, v) ->
-            if (v.isNotBlank()) {
-                if (stripOrigin && k.equals("origin", ignoreCase = true)) return@forEach
-                reqBuilder.header(k, v)
-            }
+            if (v.isNotBlank()) reqBuilder.header(k, v)
         }
         return reqBuilder.build()
     }
 
     private fun fetchText(url: String, headers: Map<String, String>): String {
         http.newCall(buildRequest(url, headers)).execute().use { resp ->
-            if (resp.isSuccessful) return resp.body?.string() ?: ""
-            if (resp.code == 403) {
-                // Retry once without Origin header (some CDNs reject Origin on GET .m3u8)
-                http.newCall(buildRequest(url, headers, stripOrigin = true)).execute().use { retryResp ->
-                    if (retryResp.isSuccessful) return retryResp.body?.string() ?: ""
-                    throw IllegalStateException("HTTP ${retryResp.code}")
-                }
-            }
-            throw IllegalStateException("HTTP ${resp.code}")
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            return resp.body?.string() ?: ""
         }
     }
 
     private suspend fun fetchBytesWithRetry(
         url: String,
         headers: Map<String, String>,
-        maxAttempts: Int = 5
+        maxAttempts: Int = 4
     ): ByteArray {
         var lastError: Exception? = null
         for (attempt in 1..maxAttempts) {
-            val stripOrigin = attempt >= 3
             try {
-                http.newCall(buildRequest(url, headers, stripOrigin = stripOrigin)).execute().use { resp ->
+                http.newCall(buildRequest(url, headers)).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val bytes = resp.body?.bytes()
                         if (bytes != null && bytes.isNotEmpty()) return bytes

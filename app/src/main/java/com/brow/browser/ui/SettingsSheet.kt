@@ -74,6 +74,7 @@ fun SettingsSheet(
     onToggleAdguard: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onDebugSite: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var showCustomWgDialog by remember { mutableStateOf(false) }
@@ -283,6 +284,37 @@ fun SettingsSheet(
                     }
                 }
             }
+            }
+
+            // 4. Privacy-Preserving Debug Site Button
+            item(key = "debug_site") {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            "Debug Site",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Strips all site names, text, URLs, class/ID names, and scripts, then copies anonymized layout HTML to your clipboard.",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FilledTonalButton(
+                            onClick = onDebugSite,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Debug Site (Copy Anonymized HTML)")
+                        }
+                    }
+                }
             }
         }
     }

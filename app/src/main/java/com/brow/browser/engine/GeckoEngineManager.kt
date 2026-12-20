@@ -5,8 +5,11 @@ import android.util.Log
 import com.brow.browser.data.AddonUiState
 import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.MediaKind
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
@@ -45,6 +48,9 @@ class GeckoEngineManager(
 
     private val _detectedMedia = MutableStateFlow<List<DetectedMedia>>(emptyList())
     val detectedMedia: StateFlow<List<DetectedMedia>> = _detectedMedia.asStateFlow()
+
+    private val _debugSnapshotFlow = MutableSharedFlow<String>(extraBufferCapacity = 2)
+    val debugSnapshotFlow: SharedFlow<String> = _debugSnapshotFlow.asSharedFlow()
 
     private val _ublockState = MutableStateFlow(
         AddonUiState(
@@ -274,6 +280,12 @@ class GeckoEngineManager(
                 val count = json.optInt("count", _adBlockedCount.value + 1)
                 _adBlockedCount.value = count
             }
+            "debugSiteResult" -> {
+                val report = json.optString("report", "")
+                if (report.isNotBlank()) {
+                    _debugSnapshotFlow.tryEmit(report)
+                }
+            }
             "mediaDetected" -> {
                 val url = json.optString("url", "")
                 if (url.isBlank()) return
@@ -291,6 +303,7 @@ class GeckoEngineManager(
                         headers[k] = headersObj.optString(k, "")
                     }
                 }
+                val quality = json.optString("qualityLabel", "").ifBlank { null }
                 val item = DetectedMedia(
                     id = UUID.randomUUID().toString(),
                     url = url,
@@ -298,7 +311,8 @@ class GeckoEngineManager(
                     contentType = json.optString("contentType", ""),
                     sizeBytes = json.optLong("sizeBytes", -1L),
                     pageUrl = json.optString("pageUrl", ""),
-                    headers = headers
+                    headers = headers,
+                    qualityLabel = quality
                 )
                 _detectedMedia.update { current ->
                     val existingIdx = current.indexOfFirst { it.url == item.url }
@@ -308,14 +322,28 @@ class GeckoEngineManager(
                             headers = existing.headers + item.headers,
                             pageUrl = item.pageUrl.ifBlank { existing.pageUrl },
                             contentType = item.contentType.ifBlank { existing.contentType },
-                            sizeBytes = if (item.sizeBytes > 0) item.sizeBytes else existing.sizeBytes
+                            sizeBytes = if (item.sizeBytes > 0) item.sizeBytes else existing.sizeBytes,
+                            qualityLabel = item.qualityLabel ?: existing.qualityLabel
                         )
                         current.toMutableList().apply { set(existingIdx, merged) }
                     } else {
-                        (listOf(item) + current).take(30)
+                        (listOf(item) + current).take(40)
                     }
                 }
             }
+        }
+    }
+
+    fun requestDebugSiteSnapshot() {
+        val port = nativePort
+        if (port == null) {
+            _debugSnapshotFlow.tryEmit("Browser engine bridge not ready yet. Open a page and try again.")
+            return
+        }
+        try {
+            port.postMessage(JSONObject().put("type", "debugSite"))
+        } catch (e: Exception) {
+            _debugSnapshotFlow.tryEmit("Failed to request debug snapshot: ${e.message}")
         }
     }
 

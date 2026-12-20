@@ -55,6 +55,7 @@ data class DetectedMedia(
     val sizeBytes: Long = -1L,
     val pageUrl: String = "",
     val headers: Map<String, String> = emptyMap(),
+    val qualityLabel: String? = null,
     val detectedAt: Long = System.currentTimeMillis()
 ) {
     val fileNameHint: String

@@ -1,6 +1,9 @@
 package com.brow.browser.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,6 +11,7 @@ import com.brow.browser.BrowApp
 import com.brow.browser.data.BrowRepository
 import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.DownloadTask
+import com.brow.browser.data.MediaKind
 import com.brow.browser.data.SavedLinkEntity
 import com.brow.browser.data.SavedSiteEntity
 import com.brow.browser.data.SiteWithLinks
@@ -16,11 +20,11 @@ import com.brow.browser.data.UpdateInfo
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
 import com.brow.browser.download.HlsVariant
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -55,6 +59,17 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeTabId = MutableStateFlow<String?>(null)
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
 
+    val isCurrentPageSaved: StateFlow<Boolean> = combine(
+        sitesWithLinks,
+        tabs,
+        activeTabId
+    ) { sites, tabList, activeId ->
+        val currentUrl = tabList.find { it.id == activeId }?.url ?: return@combine false
+        if (currentUrl.isBlank()) return@combine false
+        val normalized = BrowRepository.normalizeUrl(currentUrl)
+        sites.any { swl -> swl.links.any { it.url == normalized || it.url == currentUrl } }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     private val _showDashboard = MutableStateFlow(true)
     val showDashboard: StateFlow<Boolean> = _showDashboard.asStateFlow()
 
@@ -73,6 +88,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _hlsVariantsMap = MutableStateFlow<Map<String, List<HlsVariant>>>(emptyMap())
     val hlsVariantsMap: StateFlow<Map<String, List<HlsVariant>>> = _hlsVariantsMap.asStateFlow()
 
+    private val autoInspectedHlsIds = mutableSetOf<String>()
+
     init {
         // Sync VPN & AdBlock state to the GeckoView built-in WebExtension
         viewModelScope.launch {
@@ -83,13 +100,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                     killSwitch = vpn.killSwitchEnabled,
                     vpnUp = isUp
                 )
-                // If VPN just connected and a page was waiting behind the kill switch,
-                // give WireGuard + WebExtension 500ms to settle, then auto-load!
                 if (isUp) {
                     val waiting = _pendingBlockedUrl.value
                     if (waiting != null) {
                         _pendingBlockedUrl.value = null
-                        delay(500)
                         openUrlInActiveOrNewTab(waiting)
                     }
                 }
@@ -99,6 +113,34 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             app.killSwitchBlockedUrl.collect { blockedUrl ->
                 _pendingBlockedUrl.value = blockedUrl
+            }
+        }
+
+        // Auto-inspect newly detected HLS playlists so all resolutions appear automatically
+        viewModelScope.launch {
+            detectedMedia.collect { list ->
+                list.filter { it.kind == MediaKind.HLS && it.id !in autoInspectedHlsIds }
+                    .forEach { hlsMedia ->
+                        autoInspectedHlsIds.add(hlsMedia.id)
+                        launch {
+                            val pageUrl = getActiveTab()?.url ?: ""
+                            downloadManager.inspectHlsVariants(hlsMedia, fallbackPageUrl = pageUrl)
+                                .onSuccess { variants ->
+                                    if (variants.isNotEmpty()) {
+                                        _hlsVariantsMap.update { it + (hlsMedia.id to variants) }
+                                    }
+                                }
+                        }
+                    }
+            }
+        }
+
+        // Copy sanitized Debug Site snapshots straight to clipboard
+        viewModelScope.launch {
+            geckoEngine.debugSnapshotFlow.collect { report ->
+                val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Brow Debug Site Snapshot", report))
+                Toast.makeText(app, "Sanitized Debug Site HTML copied to clipboard", Toast.LENGTH_LONG).show()
             }
         }
 
@@ -246,13 +288,30 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         getActiveSession()?.loadUri(active.url)
     }
 
-    fun saveCurrentPageToDashboard() {
+    fun toggleSaveCurrentPage() {
         val active = getActiveTab() ?: return
         if (active.url.isBlank()) return
+        val normalized = BrowRepository.normalizeUrl(active.url)
         viewModelScope.launch {
-            repo.saveLinkForUrl(active.url, active.title)
-            Toast.makeText(app, "Saved to ${active.siteDomain}", Toast.LENGTH_SHORT).show()
+            val existing = sitesWithLinks.value
+                .flatMap { it.links }
+                .firstOrNull { it.url == normalized || it.url == active.url }
+            if (existing != null) {
+                repo.deleteLink(existing)
+                Toast.makeText(app, "Removed from ${active.siteDomain}", Toast.LENGTH_SHORT).show()
+            } else {
+                repo.saveLinkForUrl(active.url, active.title)
+                Toast.makeText(app, "Saved to ${active.siteDomain}", Toast.LENGTH_SHORT).show()
+            }
         }
+    }
+
+    fun triggerDebugSite() {
+        if (_showDashboard.value || getActiveTab() == null) {
+            Toast.makeText(app, "Open a web page first to debug it", Toast.LENGTH_SHORT).show()
+            return
+        }
+        geckoEngine.requestDebugSiteSnapshot()
     }
 
     fun addSiteManually(url: String, displayName: String) {

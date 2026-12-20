@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,6 +85,7 @@ fun BrowRootScreen(
     val hlsVariantsMap by viewModel.hlsVariantsMap.collectAsState()
     val tabs by viewModel.tabs.collectAsState()
     val activeTabId by viewModel.activeTabId.collectAsState()
+    val isCurrentPageSaved by viewModel.isCurrentPageSaved.collectAsState()
     val showDashboard by viewModel.showDashboard.collectAsState()
     val pendingBlockedUrl by viewModel.pendingBlockedUrl.collectAsState()
     val updateInfo by viewModel.updateInfo.collectAsState()
@@ -197,13 +199,13 @@ fun BrowRootScreen(
                 )
             }
 
-            // Reload or Save Star when viewing a web page
+            // Save Star (gray outline when unsaved, orange filled when saved) & Reload
             if (!showDashboard && activeTab != null) {
-                IconButton(onClick = { viewModel.saveCurrentPageToDashboard() }, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = { viewModel.toggleSaveCurrentPage() }, modifier = Modifier.size(34.dp)) {
                     Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = "Save link to Site",
-                        tint = AccentOrange,
+                        imageVector = if (isCurrentPageSaved) Icons.Default.Star else Icons.Outlined.StarBorder,
+                        contentDescription = if (isCurrentPageSaved) "Saved (tap to remove)" else "Save link to Site",
+                        tint = if (isCurrentPageSaved) AccentOrange else TextSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -422,6 +424,10 @@ fun BrowRootScreen(
             onToggleAdguard = { viewModel.toggleAdguard(it) },
             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
             onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+            onDebugSite = {
+                showSettingsSheet = false
+                viewModel.triggerDebugSite()
+            },
             onDismiss = { showSettingsSheet = false }
         )
     }

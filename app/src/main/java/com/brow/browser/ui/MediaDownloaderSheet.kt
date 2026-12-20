@@ -224,6 +224,22 @@ fun MediaDownloaderSheet(
                                                 fontSize = 11.sp
                                             )
                                         }
+                                        if (!media.qualityLabel.isNullOrBlank()) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(AccentGreen.copy(alpha = 0.2f))
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                            ) {
+                                                Text(
+                                                    text = media.qualityLabel,
+                                                    color = AccentGreen,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.sp
+                                                )
+                                            }
+                                        }
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = media.fileNameHint,

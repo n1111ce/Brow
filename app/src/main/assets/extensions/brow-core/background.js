@@ -23,6 +23,16 @@ function connectNative() {
         if (typeof msg.vpnConnected === "boolean") vpnConnected = msg.vpnConnected;
       } else if (msg.type === "resetMedia") {
         seenMedia.clear();
+      } else if (msg.type === "debugSite") {
+        if (activeContentPort) {
+          try {
+            activeContentPort.postMessage({ type: "debugSite" });
+          } catch (e) {
+            postToNative({ type: "debugSiteResult", report: "No active web page open to debug." });
+          }
+        } else {
+          postToNative({ type: "debugSiteResult", report: "No active web page open to debug." });
+        }
       }
     });
     port.onDisconnect.addListener(() => {
@@ -204,7 +214,7 @@ function classifyMediaUrl(urlStr, contentType) {
   return null;
 }
 
-function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false) {
+function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "") {
   if (!urlStr || !urlStr.startsWith("http")) return;
   const alreadySeen = seenMedia.has(urlStr);
   if (alreadySeen && !forceUpdateHeaders) return;
@@ -221,7 +231,8 @@ function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateH
     contentType: contentType || "",
     sizeBytes: sizeBytes || -1,
     pageUrl: pageUrl || hdrs.Referer || hdrs.referer || "",
-    headers: hdrs
+    headers: hdrs,
+    qualityLabel: qualityLabel || ""
   });
 }
 
@@ -314,10 +325,34 @@ browser.webRequest.onHeadersReceived.addListener(
   ["responseHeaders"]
 );
 
-// 4. Listen for <video> tags discovered by content.js
+let activeContentPort = null;
+
+browser.runtime.onConnect.addListener((cPort) => {
+  if (cPort.name === "browContent") {
+    activeContentPort = cPort;
+    cPort.onMessage.addListener((msg) => {
+      if (msg && msg.type === "debugSiteResult" && msg.report) {
+        postToNative({ type: "debugSiteResult", report: msg.report });
+      }
+    });
+    cPort.onDisconnect.addListener(() => {
+      if (activeContentPort === cPort) activeContentPort = null;
+    });
+  }
+});
+
+// 4. Listen for <video> and player quality sources discovered by content.js
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg && msg.type === "domVideo" && msg.url) {
     const kind = classifyMediaUrl(msg.url, "") || "VIDEO";
-    reportMedia(msg.url, kind, "", -1, (sender && sender.url) || "");
+    reportMedia(
+      msg.url,
+      kind,
+      "",
+      -1,
+      (sender && sender.url) || "",
+      true,
+      msg.qualityLabel || ""
+    );
   }
 });
