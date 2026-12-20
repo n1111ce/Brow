@@ -61,38 +61,42 @@ class GeckoEngineManager(
     }
 
     private fun installCoreExtension() {
-        runtime.webExtensionController
-            .installBuiltIn("resource://android/assets/extensions/brow-core/")
-            .accept(
-                { extension ->
-                    if (extension != null) {
-                        extension.setMessageDelegate(
-                            object : WebExtension.MessageDelegate {
-                                override fun onConnect(port: WebExtension.Port) {
-                                    nativePort = port
-                                    port.setDelegate(object : WebExtension.PortDelegate {
-                                        override fun onPortMessage(
-                                            message: Any,
-                                            port: WebExtension.Port
-                                        ) {
-                                            handleExtensionMessage(message)
-                                        }
+        try {
+            runtime.webExtensionController
+                .installBuiltIn("resource://android/assets/extensions/brow-core/")
+                .accept(
+                    { extension ->
+                        if (extension != null) {
+                            extension.setMessageDelegate(
+                                object : WebExtension.MessageDelegate {
+                                    override fun onConnect(port: WebExtension.Port) {
+                                        nativePort = port
+                                        port.setDelegate(object : WebExtension.PortDelegate {
+                                            override fun onPortMessage(
+                                                message: Any,
+                                                port: WebExtension.Port
+                                            ) {
+                                                handleExtensionMessage(message)
+                                            }
 
-                                        override fun onDisconnect(port: WebExtension.Port) {
-                                            if (nativePort == port) nativePort = null
-                                        }
-                                    })
-                                    pushConfigToExtension()
-                                }
-                            },
-                            "browCore"
-                        )
+                                            override fun onDisconnect(port: WebExtension.Port) {
+                                                if (nativePort == port) nativePort = null
+                                            }
+                                        })
+                                        pushConfigToExtension()
+                                    }
+                                },
+                                "browCore"
+                            )
+                        }
+                    },
+                    { err ->
+                        Log.e("BrowGecko", "Failed to install brow-core extension", err)
                     }
-                },
-                { err ->
-                    Log.e("BrowGecko", "Failed to install brow-core extension", err)
-                }
-            )
+                )
+        } catch (t: Throwable) {
+            Log.e("BrowGecko", "Error installing brow-core extension", t)
+        }
     }
 
     private fun handleExtensionMessage(message: Any) {
