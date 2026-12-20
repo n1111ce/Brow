@@ -277,14 +277,9 @@ function classifyMediaUrl(urlStr, contentType) {
   return null;
 }
 
-const pageThumbnails = new Map(); // normalizedPageUrl -> thumbnailUrl
+const tabThumbnails = new Map(); // tabId -> thumbnailUrl
 
-function normalizePageKey(urlStr) {
-  if (!urlStr) return "";
-  return urlStr.split("#")[0];
-}
-
-function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "", thumbnailUrl = "") {
+function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "", thumbnailUrl = "", tabId = -1) {
   if (!urlStr || !urlStr.startsWith("http")) return;
   const alreadySeen = seenMedia.has(urlStr);
   if (alreadySeen && !forceUpdateHeaders) return;
@@ -295,8 +290,7 @@ function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateH
   }
   const hdrs = recentHeaders.get(urlStr) || {};
   const resolvedPageUrl = pageUrl || hdrs.Referer || hdrs.referer || "";
-  const pageKey = normalizePageKey(resolvedPageUrl);
-  const matchedThumb = thumbnailUrl || (pageKey ? pageThumbnails.get(pageKey) : "") || "";
+  const matchedThumb = thumbnailUrl || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "";
   postToNative({
     type: "mediaDetected",
     url: urlStr,
@@ -328,6 +322,9 @@ browser.webRequest.onBeforeRequest.addListener(
     // Reset per-page media cache on top-level navigation
     if (details.type === "main_frame") {
       seenMedia.clear();
+      if (typeof details.tabId === "number" && details.tabId >= 0) {
+        tabThumbnails.delete(details.tabId);
+      }
     }
 
     return {};
@@ -365,7 +362,17 @@ browser.webRequest.onBeforeSendHeaders.addListener(
         }
       }
       if (kind === "HLS" || kind === "DASH") {
-        reportMedia(url, kind, "", -1, details.documentUrl || details.originUrl || "", true);
+        reportMedia(
+          url,
+          kind,
+          "",
+          -1,
+          details.documentUrl || details.originUrl || "",
+          true,
+          "",
+          "",
+          typeof details.tabId === "number" ? details.tabId : -1
+        );
       }
     }
     return {};
@@ -391,7 +398,17 @@ browser.webRequest.onHeadersReceived.addListener(
       if (kind === "VIDEO" && contentLength > 0 && contentLength < 40000) {
         return {};
       }
-      reportMedia(url, kind, contentType, contentLength, details.documentUrl || details.originUrl || "", true);
+      reportMedia(
+        url,
+        kind,
+        contentType,
+        contentLength,
+        details.documentUrl || details.originUrl || "",
+        true,
+        "",
+        "",
+        typeof details.tabId === "number" ? details.tabId : -1
+      );
     }
     return {};
   },
@@ -419,16 +436,17 @@ browser.runtime.onConnect.addListener((cPort) => {
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (!msg) return;
   const senderUrl = (sender && sender.url) || "";
-  const pageKey = normalizePageKey(senderUrl);
-  if (msg.type === "pageThumbnail" && msg.url && pageKey) {
-    pageThumbnails.set(pageKey, msg.url);
-    if (pageThumbnails.size > 60) {
-      const oldest = pageThumbnails.keys().next().value;
-      pageThumbnails.delete(oldest);
+  const tabId = (sender && sender.tab && typeof sender.tab.id === "number") ? sender.tab.id : -1;
+  const isTopFrame = !sender || sender.frameId === 0;
+
+  if (msg.type === "pageThumbnail" && msg.url && tabId >= 0) {
+    // Prefer top-frame or video-poster thumbnail for this exact tabId
+    if (isTopFrame || !tabThumbnails.has(tabId)) {
+      tabThumbnails.set(tabId, msg.url);
     }
   } else if (msg.type === "domVideo" && msg.url) {
-    if (msg.thumbnailUrl && pageKey) {
-      pageThumbnails.set(pageKey, msg.thumbnailUrl);
+    if (msg.thumbnailUrl && tabId >= 0 && (isTopFrame || !tabThumbnails.has(tabId))) {
+      tabThumbnails.set(tabId, msg.thumbnailUrl);
     }
     const kind = classifyMediaUrl(msg.url, "") || "VIDEO";
     reportMedia(
@@ -439,7 +457,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       senderUrl,
       true,
       msg.qualityLabel || "",
-      msg.thumbnailUrl || (pageKey ? pageThumbnails.get(pageKey) : "") || ""
+      msg.thumbnailUrl || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "",
+      tabId
     );
   }
 });

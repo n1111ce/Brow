@@ -49,6 +49,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     val vpnState: StateFlow<VpnUiState> = vpnManager.state
     val adBlockedCount: StateFlow<Int> = geckoEngine.adBlockedCount
+    val detectedMedia: StateFlow<List<DetectedMedia>> = geckoEngine.detectedMedia
     val downloads: StateFlow<List<DownloadTask>> = downloadManager.downloads
     val ublockState = geckoEngine.ublockState
     val adguardState = geckoEngine.adguardState
@@ -61,23 +62,6 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _activeTabId = MutableStateFlow<String?>(null)
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
-
-    // Scope detected streams to the active tab's page so background tabs never mix streams/thumbnails
-    val detectedMedia: StateFlow<List<DetectedMedia>> = combine(
-        geckoEngine.detectedMedia,
-        tabs,
-        activeTabId
-    ) { allMedia, tabList, activeId ->
-        val activeUrl = tabList.find { it.id == activeId }?.url?.substringBefore("#")
-            ?: return@combine emptyList()
-        if (activeUrl.isBlank()) return@combine emptyList()
-        val exact = allMedia.filter { it.pageUrl.substringBefore("#") == activeUrl }
-        if (exact.isNotEmpty()) exact
-        else {
-            val activeDomain = BrowRepository.extractDomain(activeUrl)
-            allMedia.filter { it.pageUrl.isBlank() || BrowRepository.extractDomain(it.pageUrl) == activeDomain }
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val isCurrentPageSaved: StateFlow<Boolean> = combine(
         sitesWithLinks,
