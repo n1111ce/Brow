@@ -25,12 +25,16 @@ data class WarpProfile(
 ) {
     fun toWireGuardIni(packageName: String): String {
         if (!customConfig.isNullOrBlank()) {
-            return if (customConfig.contains("AllowedApplications", ignoreCase = true)) {
-                customConfig
+            val normalized = customConfig.replace("AllowedApplications", "IncludedApplications", ignoreCase = true)
+            return if (
+                normalized.contains("IncludedApplications", ignoreCase = true) ||
+                normalized.contains("ExcludedApplications", ignoreCase = true)
+            ) {
+                normalized
             } else {
-                customConfig.replace(
+                normalized.replace(
                     "[Interface]",
-                    "[Interface]\nAllowedApplications = $packageName"
+                    "[Interface]\nIncludedApplications = $packageName"
                 )
             }
         }
@@ -47,7 +51,7 @@ data class WarpProfile(
             Address = $addresses
             DNS = 1.1.1.1, 1.0.0.1
             MTU = 1280
-            AllowedApplications = $packageName
+            IncludedApplications = $packageName
 
             [Peer]
             PublicKey = $peerPublicKey

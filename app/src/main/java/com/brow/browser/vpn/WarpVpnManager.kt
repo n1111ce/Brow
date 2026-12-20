@@ -139,11 +139,25 @@ class WarpVpnManager(private val context: Context) {
                         )
                     }
                 }
+            } catch (e: com.wireguard.config.BadConfigException) {
+                _state.update {
+                    it.copy(
+                        status = VpnStatus.ERROR,
+                        statusMessage = "Config error: ${e.section}.${e.location} (${e.reason})"
+                    )
+                }
+            } catch (e: com.wireguard.android.backend.BackendException) {
+                _state.update {
+                    it.copy(
+                        status = VpnStatus.ERROR,
+                        statusMessage = "VPN backend error: ${e.reason}"
+                    )
+                }
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
                         status = VpnStatus.ERROR,
-                        statusMessage = "VPN error: ${e.message ?: "Check VPN permission"}"
+                        statusMessage = "VPN error: ${e.message ?: e.javaClass.simpleName}"
                     )
                 }
             }
