@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.brow.browser.BrowApp
@@ -24,23 +25,39 @@ import kotlinx.coroutines.launch
 class DownloadForegroundService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val notifiedCompletedIds = mutableSetOf<String>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        createChannel()
-        startForegroundCompat(buildNotification("Downloading media...", 0, true))
+        createChannels()
+        acquireWakeLock()
+        startForegroundCompat(buildProgressNotification("Preparing download...", 0, true))
 
         val manager = (application as BrowApp).downloadManager
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
         scope.launch {
             manager.downloads.collect { list ->
+                // Post a one-time completion notification for any newly finished download
+                list.filter { it.status == DownloadStatus.COMPLETED && it.id !in notifiedCompletedIds }
+                    .forEach { doneTask ->
+                        notifiedCompletedIds.add(doneTask.id)
+                        nm.notify(
+                            doneTask.id.hashCode(),
+                            buildCompletedNotification(doneTask.title, doneTask.statusText)
+                        )
+                    }
+
                 val active = list.filter {
                     it.status == DownloadStatus.DOWNLOADING ||
                         it.status == DownloadStatus.MUXING ||
                         it.status == DownloadStatus.QUEUED
                 }
                 if (active.isEmpty()) {
+                    releaseWakeLock()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 } else {
@@ -51,8 +68,7 @@ class DownloadForegroundService : Service() {
                         "Downloading ${active.size} videos ($avgProgress%)"
                     }
                     val detail = active.first().statusText
-                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    nm.notify(NOTIF_ID, buildNotification("$title • $detail", avgProgress, false))
+                    nm.notify(NOTIF_ID, buildProgressNotification("$title • $detail", avgProgress, false))
                 }
             }
         }
@@ -63,8 +79,28 @@ class DownloadForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Brow:DownloadWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(60 * 60 * 1000L) // max 1 hour safety cap
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
+        wakeLock = null
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -75,42 +111,62 @@ class DownloadForegroundService : Service() {
         }
     }
 
-    private fun createChannel() {
+    private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Video Downloads",
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val progressChannel = NotificationChannel(
+                CHANNEL_PROGRESS,
+                "Active Downloads",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Shows progress for background video and HLS downloads"
+                description = "Shows live progress for active background video downloads"
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
+            val doneChannel = NotificationChannel(
+                CHANNEL_DONE,
+                "Completed Downloads",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifies when a video finishes downloading"
+            }
+            nm.createNotificationChannel(progressChannel)
+            nm.createNotificationChannel(doneChannel)
         }
     }
 
-    private fun buildNotification(text: String, progress: Int, indeterminate: Boolean): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+    private fun openAppIntent(): PendingIntent = PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+        },
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    private fun buildProgressNotification(text: String, progress: Int, indeterminate: Boolean): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Brow Downloader")
+            .setContentTitle("Brow Downloading")
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, progress.coerceIn(0, 100), indeterminate)
-            .setContentIntent(openIntent)
+            .setContentIntent(openAppIntent())
+            .build()
+    }
+
+    private fun buildCompletedNotification(title: String, detail: String): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_DONE)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Download complete")
+            .setContentText("$title • $detail")
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent())
             .build()
     }
 
     companion object {
-        private const val CHANNEL_ID = "brow_downloads"
+        private const val CHANNEL_PROGRESS = "brow_downloads_progress"
+        private const val CHANNEL_DONE = "brow_downloads_done"
         private const val NOTIF_ID = 4401
 
         fun ensureRunning(context: Context) {

@@ -277,7 +277,12 @@ function classifyMediaUrl(urlStr, contentType) {
   return null;
 }
 
-let latestPageThumbnail = "";
+const pageThumbnails = new Map(); // normalizedPageUrl -> thumbnailUrl
+
+function normalizePageKey(urlStr) {
+  if (!urlStr) return "";
+  return urlStr.split("#")[0];
+}
 
 function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "", thumbnailUrl = "") {
   if (!urlStr || !urlStr.startsWith("http")) return;
@@ -289,16 +294,19 @@ function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateH
     seenMedia.delete(first);
   }
   const hdrs = recentHeaders.get(urlStr) || {};
+  const resolvedPageUrl = pageUrl || hdrs.Referer || hdrs.referer || "";
+  const pageKey = normalizePageKey(resolvedPageUrl);
+  const matchedThumb = thumbnailUrl || (pageKey ? pageThumbnails.get(pageKey) : "") || "";
   postToNative({
     type: "mediaDetected",
     url: urlStr,
     kind: kind,
     contentType: contentType || "",
     sizeBytes: sizeBytes || -1,
-    pageUrl: pageUrl || hdrs.Referer || hdrs.referer || "",
+    pageUrl: resolvedPageUrl,
     headers: hdrs,
     qualityLabel: qualityLabel || "",
-    thumbnailUrl: thumbnailUrl || latestPageThumbnail || ""
+    thumbnailUrl: matchedThumb
   });
 }
 
@@ -410,20 +418,28 @@ browser.runtime.onConnect.addListener((cPort) => {
 // 4. Listen for <video>, player quality sources, and page thumbnails from content.js
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (!msg) return;
-  if (msg.type === "pageThumbnail" && msg.url) {
-    latestPageThumbnail = msg.url;
+  const senderUrl = (sender && sender.url) || "";
+  const pageKey = normalizePageKey(senderUrl);
+  if (msg.type === "pageThumbnail" && msg.url && pageKey) {
+    pageThumbnails.set(pageKey, msg.url);
+    if (pageThumbnails.size > 60) {
+      const oldest = pageThumbnails.keys().next().value;
+      pageThumbnails.delete(oldest);
+    }
   } else if (msg.type === "domVideo" && msg.url) {
-    if (msg.thumbnailUrl) latestPageThumbnail = msg.thumbnailUrl;
+    if (msg.thumbnailUrl && pageKey) {
+      pageThumbnails.set(pageKey, msg.thumbnailUrl);
+    }
     const kind = classifyMediaUrl(msg.url, "") || "VIDEO";
     reportMedia(
       msg.url,
       kind,
       "",
       -1,
-      (sender && sender.url) || "",
+      senderUrl,
       true,
       msg.qualityLabel || "",
-      msg.thumbnailUrl || latestPageThumbnail || ""
+      msg.thumbnailUrl || (pageKey ? pageThumbnails.get(pageKey) : "") || ""
     );
   }
 });
