@@ -105,7 +105,11 @@ data class VpnUiState(
     val killSwitchEnabled: Boolean = true,
     val statusMessage: String = "Disconnected",
     val endpoint: String = "engage.cloudflareclient.com:2408",
-    val isCustomConfig: Boolean = false
+    val isCustomConfig: Boolean = false,
+    val exitIp: String? = null,
+    val exitCountry: String? = null,
+    val exitColo: String? = null,
+    val warpActive: Boolean = false
 )
 
 data class UpdateInfo(

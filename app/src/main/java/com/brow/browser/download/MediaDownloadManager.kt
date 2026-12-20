@@ -39,8 +39,10 @@ class MediaDownloadManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
 
@@ -188,15 +190,15 @@ class MediaDownloadManager(private val context: Context) {
 
                 // Cache AES-128 keys
                 val keyCache = mutableMapOf<String, ByteArray>()
-                val initBytes = parsed.initMapUrl?.let { fetchBytes(it, media.headers) }
+                val initBytes = parsed.initMapUrl?.let { fetchBytesWithRetry(it, media.headers) }
 
                 val completed = AtomicInteger(0)
-                val semaphore = Semaphore(4)
+                val semaphore = Semaphore(3)
 
                 val segmentFiles = parsed.segments.mapIndexed { idx, seg ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            val raw = fetchBytes(seg.url, media.headers)
+                            val raw = fetchBytesWithRetry(seg.url, media.headers)
                             val decrypted = decryptIfNeeded(raw, seg, keyCache, media.headers)
                             val segFile = File(tempDir, "seg_${idx.toString().padStart(6, '0')}.bin")
                             segFile.writeBytes(decrypted)
@@ -205,7 +207,7 @@ class MediaDownloadManager(private val context: Context) {
                             updateTask(taskId) {
                                 it.copy(
                                     progress = p,
-                                    statusText = "$done / $totalSegments segments"
+                                    statusText = "$done / $totalSegments segments (${(p * 100).toInt()}%)"
                                 )
                             }
                             segFile
@@ -249,7 +251,7 @@ class MediaDownloadManager(private val context: Context) {
         }
     }
 
-    private fun decryptIfNeeded(
+    private suspend fun decryptIfNeeded(
         data: ByteArray,
         segment: HlsSegment,
         keyCache: MutableMap<String, ByteArray>,
@@ -259,9 +261,10 @@ class MediaDownloadManager(private val context: Context) {
         if (!keyInfo.method.equals("AES-128", ignoreCase = true) || keyInfo.keyUrl == null) {
             return data
         }
-        val keyBytes = synchronized(keyCache) {
-            keyCache.getOrPut(keyInfo.keyUrl) { fetchBytes(keyInfo.keyUrl, headers) }
-        }
+        val keyBytes = synchronized(keyCache) { keyCache[keyInfo.keyUrl] }
+            ?: fetchBytesWithRetry(keyInfo.keyUrl, headers).also { fetched ->
+                synchronized(keyCache) { keyCache[keyInfo.keyUrl] = fetched }
+            }
         val ivBytes = if (keyInfo.ivHex != null) {
             hexToBytes(keyInfo.ivHex.padStart(32, '0'))
         } else {
@@ -272,22 +275,55 @@ class MediaDownloadManager(private val context: Context) {
         return cipher.doFinal(data)
     }
 
-    private fun fetchText(url: String, headers: Map<String, String>): String {
+    private fun buildRequest(url: String, headers: Map<String, String>): Request {
         val reqBuilder = Request.Builder().url(url)
-        headers.forEach { (k, v) -> if (v.isNotBlank()) reqBuilder.header(k, v) }
-        http.newCall(reqBuilder.build()).execute().use { resp ->
+        var hasUa = false
+        headers.forEach { (k, v) ->
+            if (v.isNotBlank()) {
+                if (k.equals("user-agent", ignoreCase = true)) hasUa = true
+                reqBuilder.header(k, v)
+            }
+        }
+        if (!hasUa) {
+            reqBuilder.header(
+                "User-Agent",
+                "Mozilla/5.0 (Android 14; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
+            )
+        }
+        return reqBuilder.build()
+    }
+
+    private fun fetchText(url: String, headers: Map<String, String>): String {
+        http.newCall(buildRequest(url, headers)).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             return resp.body?.string() ?: ""
         }
     }
 
-    private fun fetchBytes(url: String, headers: Map<String, String>): ByteArray {
-        val reqBuilder = Request.Builder().url(url)
-        headers.forEach { (k, v) -> if (v.isNotBlank()) reqBuilder.header(k, v) }
-        http.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            return resp.body?.bytes() ?: ByteArray(0)
+    private suspend fun fetchBytesWithRetry(
+        url: String,
+        headers: Map<String, String>,
+        maxAttempts: Int = 5
+    ): ByteArray {
+        var lastError: Exception? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                http.newCall(buildRequest(url, headers)).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bytes = resp.body?.bytes()
+                        if (bytes != null && bytes.isNotEmpty()) return bytes
+                        throw IllegalStateException("Empty segment body")
+                    }
+                    lastError = IllegalStateException("HTTP ${resp.code}")
+                }
+            } catch (e: Exception) {
+                lastError = e
+            }
+            if (attempt < maxAttempts) {
+                kotlinx.coroutines.delay(attempt * 800L)
+            }
         }
+        throw lastError ?: IllegalStateException("Segment download failed")
     }
 
     private fun writeToMovies(

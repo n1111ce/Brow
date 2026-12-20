@@ -110,7 +110,16 @@ fun SettingsSheet(
                         VpnStatus.DISCONNECTED -> TextSecondary
                         else -> AccentOrange
                     }
-                    Text(vpnState.statusMessage, color = statusColor, fontSize = 12.sp)
+                    Text(vpnState.statusMessage, color = statusColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    if (vpnState.status == VpnStatus.CONNECTED && vpnState.exitIp != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Location: ${vpnState.exitCountry ?: "Unknown"} (${vpnState.exitColo ?: "CF"})  •  IP: ${vpnState.exitIp}" +
+                                if (vpnState.warpActive) "  •  WARP Verified" else "",
+                            color = AccentCyan,
+                            fontSize = 12.sp
+                        )
+                    }
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

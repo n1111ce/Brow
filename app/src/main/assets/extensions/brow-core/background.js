@@ -224,17 +224,12 @@ function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl) {
   });
 }
 
-// 1. Kill Switch + Ad Blocker + Early URL Sniffer
+// 1. Ad Blocker + Early URL Sniffer (Kill Switch is enforced natively in Kotlin)
 browser.webRequest.onBeforeRequest.addListener(
   (details) => {
     const url = details.url || "";
     if (!url.startsWith("http://") && !url.startsWith("https://")) {
       return {};
-    }
-
-    // Strict VPN Kill Switch: block all web traffic when VPN is not connected
-    if (killSwitchActive && !vpnConnected) {
-      return { cancel: true };
     }
 
     // Built-in Ad Blocker

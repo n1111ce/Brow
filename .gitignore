@@ -11,3 +11,4 @@
 *.jks
 *.keystore
 signing.env
+.kotlin/

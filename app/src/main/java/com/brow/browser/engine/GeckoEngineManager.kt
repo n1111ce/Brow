@@ -66,10 +66,10 @@ class GeckoEngineManager(
 
     init {
         val cbSettings = ContentBlocking.Settings.Builder()
-            .antiTracking(ContentBlocking.AntiTracking.STRICT)
+            .antiTracking(ContentBlocking.AntiTracking.DEFAULT)
             .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
             .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
-            .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
+            .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
             .build()
 
         val settings = GeckoRuntimeSettings.Builder()
