@@ -1,5 +1,10 @@
 package com.brow.browser.ui
 
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.util.Size
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -41,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,10 +56,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.DownloadStatus
 import com.brow.browser.data.DownloadTask
@@ -66,6 +77,8 @@ import com.brow.browser.ui.theme.SurfaceElevated
 import com.brow.browser.ui.theme.SurfaceSlate
 import com.brow.browser.ui.theme.TextPrimary
 import com.brow.browser.ui.theme.TextSecondary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class DownloadFilter(val label: String) {
     ALL("All"),
@@ -211,55 +224,61 @@ fun MediaDownloaderSheet(
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(badgeColor.copy(alpha = 0.2f))
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                        ) {
+                                        VideoThumbnailBox(
+                                            thumbnailUrl = media.thumbnailUrl,
+                                            localVideoUri = null
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(badgeColor.copy(alpha = 0.2f))
+                                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = media.kind.name,
+                                                        color = badgeColor,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 10.sp
+                                                    )
+                                                }
+                                                if (!media.qualityLabel.isNullOrBlank()) {
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(AccentGreen.copy(alpha = 0.2f))
+                                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = media.qualityLabel,
+                                                            color = AccentGreen,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 10.sp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
                                             Text(
-                                                text = media.kind.name,
-                                                color = badgeColor,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 11.sp
+                                                text = media.fileNameHint,
+                                                color = TextPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = media.url,
+                                                color = TextSecondary,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        if (!media.qualityLabel.isNullOrBlank()) {
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(AccentGreen.copy(alpha = 0.2f))
-                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                                            ) {
-                                                Text(
-                                                    text = media.qualityLabel,
-                                                    color = AccentGreen,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 11.sp
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = media.fileNameHint,
-                                            color = TextPrimary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
                                     }
-
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = media.url,
-                                        color = TextSecondary,
-                                        fontSize = 11.sp,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
 
                                     Spacer(modifier = Modifier.height(10.dp))
 
@@ -422,29 +441,45 @@ private fun DownloadTaskCard(
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(statusColor.copy(alpha = 0.16f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
+                VideoThumbnailBox(
+                    thumbnailUrl = task.thumbnailUrl,
+                    localVideoUri = if (task.status == DownloadStatus.COMPLETED) task.savedUri else null
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(statusColor.copy(alpha = 0.16f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = task.kind.name,
+                                color = statusColor,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = task.title,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = task.kind.name,
+                        text = task.statusText,
                         color = statusColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = task.title,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
 
                 if (task.status == DownloadStatus.COMPLETED && task.savedUri != null) {
                     IconButton(onClick = onPlay, modifier = Modifier.size(30.dp)) {
@@ -467,21 +502,68 @@ private fun DownloadTaskCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = task.statusText,
-                color = statusColor,
-                fontSize = 12.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-
             if (isActive) {
                 Spacer(modifier = Modifier.height(6.dp))
                 LinearProgressIndicator(
                     progress = { task.progress },
                     modifier = Modifier.fillMaxWidth(),
                     color = AccentOrange
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoThumbnailBox(
+    thumbnailUrl: String?,
+    localVideoUri: String?
+) {
+    val context = LocalContext.current
+    var localBitmap by remember(localVideoUri) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(localVideoUri) {
+        if (!localVideoUri.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            localBitmap = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.loadThumbnail(Uri.parse(localVideoUri), Size(240, 144), null)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(width = 72.dp, height = 46.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(SurfaceSlate),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            localBitmap != null -> {
+                Image(
+                    bitmap = localBitmap!!.asImageBitmap(),
+                    contentDescription = "Video thumbnail",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            !thumbnailUrl.isNullOrBlank() -> {
+                AsyncImage(
+                    model = thumbnailUrl,
+                    contentDescription = "Video thumbnail",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                Icon(
+                    imageVector = Icons.Default.Movie,
+                    contentDescription = null,
+                    tint = TextSecondary.copy(alpha = 0.6f),
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }

@@ -111,58 +111,130 @@ class MediaDownloadManager(
                 kind = media.kind,
                 progress = 0f,
                 status = DownloadStatus.DOWNLOADING,
-                statusText = "Starting download...",
+                statusText = "Starting turbo download...",
+                thumbnailUrl = media.thumbnailUrl,
                 sourceMedia = enrichedMedia
             )
         )
+        DownloadForegroundService.ensureRunning(context)
 
         activeJobs[taskId]?.cancel()
         activeJobs[taskId] = scope.launch {
+            val tempFile = File(context.cacheDir, "direct_$taskId.tmp")
             try {
-                http.newCall(buildRequest(media.url, effHeaders)).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                    val body = resp.body ?: throw IllegalStateException("Empty body")
-                    val total = body.contentLength()
-                    val mime = when (ext) {
-                        "webm" -> "video/webm"
-                        "mkv" -> "video/x-matroska"
-                        else -> "video/mp4"
-                    }
+                val mime = when (ext) {
+                    "webm" -> "video/webm"
+                    "mkv" -> "video/x-matroska"
+                    else -> "video/mp4"
+                }
 
-                    val saved = writeToMovies(finalFileName, mime) { out ->
-                        body.byteStream().use { input ->
-                            val buf = ByteArray(16 * 1024)
-                            var copied = 0L
-                            var read: Int
-                            while (input.read(buf).also { read = it } != -1) {
-                                out.write(buf, 0, read)
-                                copied += read
-                                if (total > 0) {
-                                    val p = (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                    updateTask(taskId) {
-                                        it.copy(
-                                            progress = p,
-                                            statusText = "${formatMb(copied)} / ${formatMb(total)} (${(p * 100).toInt()}%)"
-                                        )
+                // Probe file size & Range support for 6-part parallel turbo download
+                var contentLength = -1L
+                var supportsRanges = false
+                try {
+                    val headReq = buildRequest(media.url, effHeaders).newBuilder().head().build()
+                    http.newCall(headReq).execute().use { headResp ->
+                        if (headResp.isSuccessful) {
+                            contentLength = headResp.header("Content-Length")?.toLongOrNull() ?: -1L
+                            supportsRanges = headResp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+
+                val startTime = System.currentTimeMillis()
+                val saved: Pair<String, String?>
+
+                if (supportsRanges && contentLength > 4L * 1024L * 1024L) {
+                    // Turbo 6-connection parallel byte-range download (IDM-style)
+                    val parts = 6
+                    val chunkSize = contentLength / parts
+                    val downloadedBytes = java.util.concurrent.atomic.AtomicLong(0L)
+                    java.io.RandomAccessFile(tempFile, "rw").use { it.setLength(contentLength) }
+
+                    (0 until parts).map { partIdx ->
+                        async(Dispatchers.IO) {
+                            val rangeStart = partIdx * chunkSize
+                            val rangeEnd = if (partIdx == parts - 1) contentLength - 1 else (rangeStart + chunkSize - 1)
+                            val partReq = buildRequest(media.url, effHeaders).newBuilder()
+                                .header("Range", "bytes=$rangeStart-$rangeEnd")
+                                .build()
+                            http.newCall(partReq).execute().use { resp ->
+                                if (!resp.isSuccessful && resp.code != 206) {
+                                    throw IllegalStateException("Range HTTP ${resp.code}")
+                                }
+                                val body = resp.body ?: throw IllegalStateException("Empty range body")
+                                java.io.RandomAccessFile(tempFile, "rw").use { raf ->
+                                    raf.seek(rangeStart)
+                                    body.byteStream().use { input ->
+                                        val buf = ByteArray(64 * 1024)
+                                        var read: Int
+                                        while (input.read(buf).also { read = it } != -1) {
+                                            raf.write(buf, 0, read)
+                                            val totalDone = downloadedBytes.addAndGet(read.toLong())
+                                            val p = (totalDone.toFloat() / contentLength.toFloat()).coerceIn(0f, 0.96f)
+                                            val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                                            val speedMbps = (totalDone / (1024.0 * 1024.0)) / elapsedSec
+                                            updateTask(taskId) {
+                                                it.copy(
+                                                    progress = p,
+                                                    statusText = "${formatMb(totalDone)} / ${formatMb(contentLength)} • ${String.format("%.1f", speedMbps)} MB/s"
+                                                )
+                                            }
+                                        }
                                     }
-                                } else {
-                                    updateTask(taskId) {
-                                        it.copy(statusText = "Downloaded ${formatMb(copied)}")
+                                }
+                            }
+                        }
+                    }.awaitAll()
+
+                    updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, statusText = "Saving to Movies/Brow...") }
+                    saved = writeToMovies(finalFileName, mime) { out ->
+                        tempFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                    }
+                } else {
+                    // Single high-throughput buffered stream fallback
+                    http.newCall(buildRequest(media.url, effHeaders)).execute().use { resp ->
+                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                        val body = resp.body ?: throw IllegalStateException("Empty body")
+                        val total = body.contentLength()
+                        saved = writeToMovies(finalFileName, mime) { out ->
+                            body.byteStream().use { input ->
+                                val buf = ByteArray(64 * 1024)
+                                var copied = 0L
+                                var read: Int
+                                while (input.read(buf).also { read = it } != -1) {
+                                    out.write(buf, 0, read)
+                                    copied += read
+                                    val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                                    val speedMbps = (copied / (1024.0 * 1024.0)) / elapsedSec
+                                    if (total > 0) {
+                                        val p = (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                        updateTask(taskId) {
+                                            it.copy(
+                                                progress = p,
+                                                statusText = "${formatMb(copied)} / ${formatMb(total)} • ${String.format("%.1f", speedMbps)} MB/s"
+                                            )
+                                        }
+                                    } else {
+                                        updateTask(taskId) {
+                                            it.copy(statusText = "${formatMb(copied)} • ${String.format("%.1f", speedMbps)} MB/s")
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    updateTask(taskId) {
-                        it.copy(
-                            progress = 1f,
-                            status = DownloadStatus.COMPLETED,
-                            statusText = "Saved to Movies/Brow",
-                            savedLocation = saved.first,
-                            savedUri = saved.second
-                        )
-                    }
+                updateTask(taskId) {
+                    it.copy(
+                        progress = 1f,
+                        status = DownloadStatus.COMPLETED,
+                        statusText = "Saved to Movies/Brow",
+                        savedLocation = saved.first,
+                        savedUri = saved.second
+                    )
                 }
             } catch (_: CancellationException) {
                 updateTask(taskId) {
@@ -176,6 +248,7 @@ class MediaDownloadManager(
                     )
                 }
             } finally {
+                tempFile.delete()
                 activeJobs.remove(taskId)
             }
         }
@@ -203,10 +276,12 @@ class MediaDownloadManager(
                 progress = 0f,
                 status = DownloadStatus.DOWNLOADING,
                 statusText = "Fetching HLS playlist...",
+                thumbnailUrl = media.thumbnailUrl,
                 sourceMedia = enrichedMedia,
                 variantUrl = variantUrl
             )
         )
+        DownloadForegroundService.ensureRunning(context)
 
         activeJobs[taskId]?.cancel()
         activeJobs[taskId] = scope.launch {
@@ -236,7 +311,10 @@ class MediaDownloadManager(
                 val initBytes = parsed.initMapUrl?.let { fetchBytesWithRetry(it, effHeaders) }
 
                 val completed = AtomicInteger(0)
-                val semaphore = Semaphore(3)
+                val totalBytes = java.util.concurrent.atomic.AtomicLong(0L)
+                val startTime = System.currentTimeMillis()
+                // Turbo 8 concurrent Firefox HTTP/2 streams
+                val semaphore = Semaphore(8)
 
                 val segmentFiles = parsed.segments.mapIndexed { idx, seg ->
                     async(Dispatchers.IO) {
@@ -246,11 +324,14 @@ class MediaDownloadManager(
                             val segFile = File(tempDir, "seg_${idx.toString().padStart(6, '0')}.bin")
                             segFile.writeBytes(decrypted)
                             val done = completed.incrementAndGet()
+                            val bytesSoFar = totalBytes.addAndGet(decrypted.size.toLong())
                             val p = (done.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.95f)
+                            val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                            val speedMbps = (bytesSoFar / (1024.0 * 1024.0)) / elapsedSec
                             updateTask(taskId) {
                                 it.copy(
                                     progress = p,
-                                    statusText = "$done / $totalSegments segments (${(p * 100).toInt()}%)"
+                                    statusText = "$done/$totalSegments (${(p * 100).toInt()}%) • ${String.format("%.1f", speedMbps)} MB/s"
                                 )
                             }
                             segFile
@@ -269,7 +350,7 @@ class MediaDownloadManager(
                 val saved = writeToMovies(finalFileName, mime) { out ->
                     if (initBytes != null) out.write(initBytes)
                     segmentFiles.forEach { file ->
-                        file.inputStream().use { input -> input.copyTo(out) }
+                        file.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
                     }
                 }
 
@@ -277,7 +358,7 @@ class MediaDownloadManager(
                     it.copy(
                         progress = 1f,
                         status = DownloadStatus.COMPLETED,
-                        statusText = "Saved ($totalSegments segments) to Movies/Brow",
+                        statusText = "Saved (${formatMb(totalBytes.get())}) to Movies/Brow",
                         savedLocation = saved.first,
                         savedUri = saved.second
                     )

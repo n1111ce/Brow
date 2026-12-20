@@ -319,6 +319,7 @@ class GeckoEngineManager(
                     }
                 }
                 val quality = json.optString("qualityLabel", "").ifBlank { null }
+                val thumb = json.optString("thumbnailUrl", "").ifBlank { null }
                 val item = DetectedMedia(
                     id = UUID.randomUUID().toString(),
                     url = url,
@@ -327,7 +328,8 @@ class GeckoEngineManager(
                     sizeBytes = json.optLong("sizeBytes", -1L),
                     pageUrl = json.optString("pageUrl", ""),
                     headers = headers,
-                    qualityLabel = quality
+                    qualityLabel = quality,
+                    thumbnailUrl = thumb
                 )
                 _detectedMedia.update { current ->
                     val existingIdx = current.indexOfFirst { it.url == item.url }
@@ -338,7 +340,8 @@ class GeckoEngineManager(
                             pageUrl = item.pageUrl.ifBlank { existing.pageUrl },
                             contentType = item.contentType.ifBlank { existing.contentType },
                             sizeBytes = if (item.sizeBytes > 0) item.sizeBytes else existing.sizeBytes,
-                            qualityLabel = item.qualityLabel ?: existing.qualityLabel
+                            qualityLabel = item.qualityLabel ?: existing.qualityLabel,
+                            thumbnailUrl = item.thumbnailUrl ?: existing.thumbnailUrl
                         )
                         current.toMutableList().apply { set(existingIdx, merged) }
                     } else {

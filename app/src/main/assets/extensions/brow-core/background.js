@@ -277,7 +277,9 @@ function classifyMediaUrl(urlStr, contentType) {
   return null;
 }
 
-function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "") {
+let latestPageThumbnail = "";
+
+function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "", thumbnailUrl = "") {
   if (!urlStr || !urlStr.startsWith("http")) return;
   const alreadySeen = seenMedia.has(urlStr);
   if (alreadySeen && !forceUpdateHeaders) return;
@@ -295,7 +297,8 @@ function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateH
     sizeBytes: sizeBytes || -1,
     pageUrl: pageUrl || hdrs.Referer || hdrs.referer || "",
     headers: hdrs,
-    qualityLabel: qualityLabel || ""
+    qualityLabel: qualityLabel || "",
+    thumbnailUrl: thumbnailUrl || latestPageThumbnail || ""
   });
 }
 
@@ -404,9 +407,13 @@ browser.runtime.onConnect.addListener((cPort) => {
   }
 });
 
-// 4. Listen for <video> and player quality sources discovered by content.js
+// 4. Listen for <video>, player quality sources, and page thumbnails from content.js
 browser.runtime.onMessage.addListener((msg, sender) => {
-  if (msg && msg.type === "domVideo" && msg.url) {
+  if (!msg) return;
+  if (msg.type === "pageThumbnail" && msg.url) {
+    latestPageThumbnail = msg.url;
+  } else if (msg.type === "domVideo" && msg.url) {
+    if (msg.thumbnailUrl) latestPageThumbnail = msg.thumbnailUrl;
     const kind = classifyMediaUrl(msg.url, "") || "VIDEO";
     reportMedia(
       msg.url,
@@ -415,7 +422,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       -1,
       (sender && sender.url) || "",
       true,
-      msg.qualityLabel || ""
+      msg.qualityLabel || "",
+      msg.thumbnailUrl || latestPageThumbnail || ""
     );
   }
 });

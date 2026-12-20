@@ -47,6 +47,12 @@
             </intent-filter>
         </service>
 
+        <!-- Foreground service keeping video/HLS downloads running in the background -->
+        <service
+            android:name=".download.DownloadForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- FileProvider for seamless OTA APK installation -->
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -38,6 +38,36 @@
     return m ? m[1] + "p" : null;
   }
 
+  function getPageThumbnail() {
+    const v = document.querySelector("video[poster]");
+    if (v && v.getAttribute("poster")) {
+      try {
+        return new URL(v.getAttribute("poster"), location.href).href;
+      } catch (e) {}
+    }
+    const og =
+      document.querySelector('meta[property="og:image"]')?.getAttribute("content") ||
+      document.querySelector('meta[name="twitter:image"]')?.getAttribute("content");
+    if (og) {
+      try {
+        return new URL(og, location.href).href;
+      } catch (e) {}
+    }
+    return "";
+  }
+
+  let lastSentThumb = "";
+  function syncPageThumbnail() {
+    const thumb = getPageThumbnail();
+    if (thumb && thumb !== lastSentThumb) {
+      lastSentThumb = thumb;
+      try {
+        browser.runtime.sendMessage({ type: "pageThumbnail", url: thumb });
+      } catch (e) {}
+    }
+    return thumb;
+  }
+
   function reportVideo(url, qualityLabel) {
     if (!url || typeof url !== "string") return;
     let absUrl = url.trim();
@@ -49,17 +79,88 @@
     const q = normalizeQuality(qualityLabel) || inferQualityFromUrl(absUrl);
     if (reported.has(absUrl) && (!q || reported.get(absUrl) === q)) return;
     reported.set(absUrl, q || "");
+    const thumb = syncPageThumbnail();
     try {
       browser.runtime.sendMessage({
         type: "domVideo",
         url: absUrl,
-        qualityLabel: q || ""
+        qualityLabel: q || "",
+        thumbnailUrl: thumb || ""
       });
     } catch (e) {}
   }
 
+  function inspectJsObjectForSources(obj, depth = 0) {
+    if (!obj || depth > 3) return;
+    try {
+      if (Array.isArray(obj)) {
+        for (let i = 0; i < Math.min(obj.length, 30); i++) {
+          const item = obj[i];
+          if (item && typeof item === "object") {
+            const u = item.src || item.file || item.url || item.videoUrl || item.hls;
+            const q = item.label || item.quality || item.res || item.resolution || item.size || item.height;
+            if (typeof u === "string") reportVideo(u, q);
+          }
+        }
+        return;
+      }
+      if (typeof obj === "object") {
+        const keys = Object.keys(obj);
+        for (let i = 0; i < Math.min(keys.length, 60); i++) {
+          const k = keys[i];
+          const val = obj[k];
+          if (typeof val === "string" && (val.includes(".mp4") || val.includes(".m3u8") || val.includes(".webm"))) {
+            const qHint = /(2160|1440|1080|720|540|480|360|240|hd|sd)/i.test(k) ? k : null;
+            reportVideo(val, qHint);
+          } else if (val && typeof val === "object" && /(source|qualit|level|video|media|stream|playlist|file)/i.test(k)) {
+            inspectJsObjectForSources(val, depth + 1);
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  function scanJsPlayerApis() {
+    try {
+      const win = window.wrappedJSObject || window;
+      // Video.js
+      if (win.videojs && typeof win.videojs.getAllPlayers === "function") {
+        const players = win.videojs.getAllPlayers();
+        if (players) {
+          for (let i = 0; i < players.length; i++) {
+            const p = players[i];
+            if (p && typeof p.currentSources === "function") {
+              inspectJsObjectForSources(p.currentSources(), 0);
+            }
+          }
+        }
+      }
+      // JWPlayer
+      if (typeof win.jwplayer === "function") {
+        const jw = win.jwplayer();
+        if (jw && typeof jw.getPlaylistItem === "function") {
+          const item = jw.getPlaylistItem();
+          if (item && item.sources) inspectJsObjectForSources(item.sources, 0);
+        }
+      }
+      // Common global player config objects (flashvars, playerConfig, videoConfig, etc.)
+      const globalKeys = ["flashvars", "playerConfig", "videoConfig", "player_config", "mediaDefinitions"];
+      for (const gk of globalKeys) {
+        if (win[gk]) inspectJsObjectForSources(win[gk], 0);
+      }
+      // Also scan any flashvars_* globals
+      for (const k of Object.keys(win)) {
+        if (k.startsWith("flashvars_") && win[k]) {
+          inspectJsObjectForSources(win[k], 0);
+        }
+      }
+    } catch (e) {}
+  }
+
   function scanVideoSources() {
-    // 1. Standard <video> and <source> elements (with label/res/size/title/data-res attributes)
+    syncPageThumbnail();
+
+    // 1. Standard <video> and <source> elements
     document.querySelectorAll("video, video source").forEach((el) => {
       const src = el.currentSrc || el.src || el.getAttribute("src");
       const q =
@@ -91,22 +192,37 @@
         reportVideo(candidateUrl, q);
       });
 
-    // 3. Inline player config objects inside <script> tags (e.g. sources:[{file/src, label/res}])
+    // 3. Live JS Player APIs (Video.js, JWPlayer, flashvars, playerConfig)
+    scanJsPlayerApis();
+
+    // 4. Inline <script> configs: both source objects AND key:url pairs (e.g. "720p": "https://...mp4")
     document.querySelectorAll("script:not([src])").forEach((script) => {
       const text = script.textContent || "";
-      if (text.length < 20 || text.length > 300000) return;
+      if (text.length < 20 || text.length > 350000) return;
       if (!/(\.mp4|\.m3u8|\.webm)/i.test(text)) return;
 
-      // Match JSON-like source objects with url + quality label nearby
-      const objRegex = /\{[^{}]{10,400}?(https?:\\?\/\\?\/[^"'\s\\]+\.(?:mp4|m3u8|webm)[^"'\s]*)[^{}]{0,200}?\}/gi;
+      // Pattern A: object blocks { ... url ... label/quality ... }
+      const objRegex = /\{[^{}]{10,450}?(https?:\\?\/\\?\/[^"'\s\\]+\.(?:mp4|m3u8|webm)[^"'\s]*)[^{}]{0,220}?\}/gi;
       let m;
       let count = 0;
-      while ((m = objRegex.exec(text)) !== null && count < 25) {
+      while ((m = objRegex.exec(text)) !== null && count < 30) {
         count++;
         const block = m[0];
         const rawUrl = m[1].replace(/\\\//g, "/");
         const qMatch = block.match(/(?:label|quality|res|resolution|size|height)["']?\s*[:=]\s*["']?([^"',}\s]+)/i);
         reportVideo(rawUrl, qMatch ? qMatch[1] : null);
+      }
+
+      // Pattern B: direct key-value mappings like "720p":"https://..." or video_alt_url:"https://..."
+      const kvRegex = /["']?([a-z0-9_]{2,24})["']?\s*[:=]\s*["'](https?:\\?\/\\?\/[^"'\s]+\.(?:mp4|m3u8|webm)[^"'\s]*)["']/gi;
+      let km;
+      let kCount = 0;
+      while ((km = kvRegex.exec(text)) !== null && kCount < 30) {
+        kCount++;
+        const keyName = km[1];
+        const rawUrl = km[2].replace(/\\\//g, "/");
+        const qHint = /(2160|1440|1080|720|540|480|360|240|hd|sd)/i.test(keyName) ? keyName : null;
+        reportVideo(rawUrl, qHint);
       }
     });
   }

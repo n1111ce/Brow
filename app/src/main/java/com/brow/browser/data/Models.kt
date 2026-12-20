@@ -56,6 +56,7 @@ data class DetectedMedia(
     val pageUrl: String = "",
     val headers: Map<String, String> = emptyMap(),
     val qualityLabel: String? = null,
+    val thumbnailUrl: String? = null,
     val detectedAt: Long = System.currentTimeMillis()
 ) {
     val fileNameHint: String
@@ -80,6 +81,7 @@ data class DownloadTask(
     val status: DownloadStatus = DownloadStatus.QUEUED,
     val savedLocation: String? = null,
     val savedUri: String? = null,
+    val thumbnailUrl: String? = null,
     val sourceMedia: DetectedMedia? = null,
     val variantUrl: String? = null
 )
