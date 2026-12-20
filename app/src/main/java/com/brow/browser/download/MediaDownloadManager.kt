@@ -41,7 +41,12 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-class MediaDownloadManager(private val context: Context) {
+import com.brow.browser.engine.GeckoEngineManager
+
+class MediaDownloadManager(
+    private val context: Context,
+    private val geckoProvider: () -> GeckoEngineManager
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
@@ -402,7 +407,13 @@ class MediaDownloadManager(private val context: Context) {
         return reqBuilder.build()
     }
 
-    private fun fetchText(url: String, headers: Map<String, String>): String {
+    private suspend fun fetchText(url: String, headers: Map<String, String>): String {
+        val referer = headers.entries.firstOrNull { it.key.equals("referer", ignoreCase = true) }?.value
+        val engine = geckoProvider()
+        if (engine.isBrowserFetchAvailable()) {
+            val browserRes = engine.fetchTextViaBrowser(url, referer)
+            if (browserRes.isSuccess) return browserRes.getOrThrow()
+        }
         http.newCall(buildRequest(url, headers)).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             return resp.body?.string() ?: ""
@@ -414,16 +425,32 @@ class MediaDownloadManager(private val context: Context) {
         headers: Map<String, String>,
         maxAttempts: Int = 4
     ): ByteArray {
+        val referer = headers.entries.firstOrNull { it.key.equals("referer", ignoreCase = true) }?.value
+        val engine = geckoProvider()
         var lastError: Exception? = null
+
         for (attempt in 1..maxAttempts) {
             try {
-                http.newCall(buildRequest(url, headers)).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val bytes = resp.body?.bytes()
-                        if (bytes != null && bytes.isNotEmpty()) return bytes
-                        throw IllegalStateException("Empty segment body")
+                // Primary path: fetch through Firefox's own Gecko network stack
+                // (genuine Firefox TLS/HTTP2 fingerprint + live session cookies)
+                if (engine.isBrowserFetchAvailable()) {
+                    val res = engine.fetchBytesViaBrowser(url, referer)
+                    if (res.isSuccess) {
+                        val bytes = res.getOrThrow()
+                        if (bytes.isNotEmpty()) return bytes
+                    } else {
+                        lastError = res.exceptionOrNull() as? Exception
+                            ?: IllegalStateException(res.exceptionOrNull()?.message ?: "Browser fetch failed")
                     }
-                    lastError = IllegalStateException("HTTP ${resp.code}")
+                } else {
+                    http.newCall(buildRequest(url, headers)).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val bytes = resp.body?.bytes()
+                            if (bytes != null && bytes.isNotEmpty()) return bytes
+                            throw IllegalStateException("Empty segment body")
+                        }
+                        lastError = IllegalStateException("HTTP ${resp.code}")
+                    }
                 }
             } catch (e: Exception) {
                 lastError = e

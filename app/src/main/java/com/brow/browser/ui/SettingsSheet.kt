@@ -302,7 +302,7 @@ fun SettingsSheet(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "Strips all site names, text, URLs, class/ID names, and scripts, then copies anonymized layout HTML to your clipboard.",
+                            "Strips all site names, text, URLs, class/ID names, and scripts, then exports and shares an anonymized .txt file.",
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
@@ -311,7 +311,7 @@ fun SettingsSheet(
                             onClick = onDebugSite,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Debug Site (Copy Anonymized HTML)")
+                            Text("Debug Site (Export & Share .txt)")
                         }
                     }
                 }

@@ -23,9 +23,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
@@ -96,13 +103,16 @@ fun BrowRootScreen(
     val activeSession = activeTabId?.let { viewModel.getSession(it) }
 
     var urlBarText by remember { mutableStateOf("") }
+    var isUrlEditing by remember { mutableStateOf(false) }
     var showTabsSheet by remember { mutableStateOf(false) }
     var showMediaSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
     LaunchedEffect(activeTab?.url, showDashboard) {
-        urlBarText = if (showDashboard) "" else (activeTab?.url ?: "")
+        if (!isUrlEditing) {
+            urlBarText = if (showDashboard) "" else (activeTab?.url ?: "")
+        }
     }
 
     val isKillSwitchBlocking = vpnState.killSwitchEnabled && vpnState.status != VpnStatus.CONNECTED
@@ -115,7 +125,7 @@ fun BrowRootScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // Top Browser Bar
+        // Top Browser Bar (expands full-width when editing URL!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -123,156 +133,256 @@ fun BrowRootScreen(
                 .padding(horizontal = 6.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Home / Site Grid Dashboard button
-            IconButton(onClick = { viewModel.showHomeDashboard() }, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = Icons.Default.Home,
-                    contentDescription = "Dashboard",
-                    tint = if (showDashboard) AccentOrange else TextPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            if (isUrlEditing) {
+                IconButton(
+                    onClick = {
+                        isUrlEditing = false
+                        focusManager.clearFocus()
+                        urlBarText = if (showDashboard) "" else (activeTab?.url ?: "")
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowBack,
+                        contentDescription = "Close URL editor",
+                        tint = TextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            } else {
+                // Home / Site Grid Dashboard button
+                IconButton(onClick = { viewModel.showHomeDashboard() }, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Home,
+                        contentDescription = "Dashboard",
+                        tint = if (showDashboard) AccentOrange else TextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
 
-            // VPN Status Pill
-            val vpnTint = when (vpnState.status) {
-                VpnStatus.CONNECTED -> AccentGreen
-                VpnStatus.CONNECTING, VpnStatus.REGISTERING -> AccentOrange
-                VpnStatus.ERROR -> AccentRed
-                VpnStatus.DISCONNECTED -> TextSecondary
-            }
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(vpnTint.copy(alpha = 0.16f))
-                    .clickable {
-                        if (vpnState.status == VpnStatus.CONNECTED) {
-                            showSettingsSheet = true
-                        } else {
-                            onRequestVpnConnect()
+                // VPN Status Pill
+                val vpnTint = when (vpnState.status) {
+                    VpnStatus.CONNECTED -> AccentGreen
+                    VpnStatus.CONNECTING, VpnStatus.REGISTERING -> AccentOrange
+                    VpnStatus.ERROR -> AccentRed
+                    VpnStatus.DISCONNECTED -> TextSecondary
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(vpnTint.copy(alpha = 0.16f))
+                        .clickable {
+                            if (vpnState.status == VpnStatus.CONNECTED) {
+                                showSettingsSheet = true
+                            } else {
+                                onRequestVpnConnect()
+                            }
                         }
-                    }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Shield,
-                    contentDescription = "WARP VPN",
-                    tint = vpnTint,
-                    modifier = Modifier.size(16.dp)
-                )
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = "WARP VPN",
+                        tint = vpnTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
             }
 
-            Spacer(modifier = Modifier.width(6.dp))
-
-            // URL / Search Bar
-            Box(
+            // URL / Search Bar (full-width when expanded)
+            Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(38.dp)
+                    .height(40.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(SurfaceElevated)
                     .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.CenterStart
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                BasicTextField(
-                    value = urlBarText,
-                    onValueChange = { urlBarText = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
-                    cursorBrush = SolidColor(AccentOrange),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(
-                        onGo = {
-                            if (urlBarText.isNotBlank()) {
-                                focusManager.clearFocus()
-                                viewModel.openUrlInActiveOrNewTab(urlBarText)
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    BasicTextField(
+                        value = urlBarText,
+                        onValueChange = { urlBarText = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                        cursorBrush = SolidColor(AccentOrange),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(
+                            onGo = {
+                                if (urlBarText.isNotBlank()) {
+                                    isUrlEditing = false
+                                    focusManager.clearFocus()
+                                    viewModel.openUrlInActiveOrNewTab(urlBarText)
+                                }
                             }
-                        }
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        if (urlBarText.isEmpty()) {
-                            Text("Search or enter URL...", color = TextSecondary, fontSize = 13.sp)
-                        }
-                        inner()
-                    }
-                )
-            }
-
-            // Save Star (gray outline when unsaved, orange filled when saved) & Reload
-            if (!showDashboard && activeTab != null) {
-                IconButton(onClick = { viewModel.toggleSaveCurrentPage() }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = if (isCurrentPageSaved) Icons.Default.Star else Icons.Outlined.StarBorder,
-                        contentDescription = if (isCurrentPageSaved) "Saved (tap to remove)" else "Save link to Site",
-                        tint = if (isCurrentPageSaved) AccentOrange else TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(onClick = { viewModel.reload() }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Reload",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-
-            // Video / HLS Downloader button with live badge
-            Box {
-                IconButton(onClick = { showMediaSheet = true }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = "Video & HLS Downloader",
-                        tint = if (detectedMedia.isNotEmpty()) AccentCyan else TextPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                if (detectedMedia.isNotEmpty()) {
-                    Box(
+                        ),
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .clip(CircleShape)
-                            .background(AccentOrange)
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .fillMaxWidth()
+                            .onFocusChanged { state ->
+                                if (state.isFocused) isUrlEditing = true
+                            },
+                        decorationBox = { inner ->
+                            if (urlBarText.isEmpty()) {
+                                Text("Search or enter URL...", color = TextSecondary, fontSize = 13.sp)
+                            }
+                            inner()
+                        }
+                    )
+                }
+                if (isUrlEditing && urlBarText.isNotEmpty()) {
+                    IconButton(
+                        onClick = { urlBarText = "" },
+                        modifier = Modifier.size(28.dp)
                     ) {
-                        Text(
-                            text = "${detectedMedia.size}",
-                            color = TextPrimary,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear URL",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
             }
 
-            // Site-Separated Tabs Counter Button
-            Box(
-                modifier = Modifier
-                    .padding(horizontal = 4.dp)
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(SurfaceElevated)
-                    .clickable { showTabsSheet = true },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "${tabs.size}",
-                    color = TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            if (!isUrlEditing) {
+                // Save Star (gray outline when unsaved, orange filled when saved) & Reload
+                if (!showDashboard && activeTab != null) {
+                    IconButton(onClick = { viewModel.toggleSaveCurrentPage() }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = if (isCurrentPageSaved) Icons.Default.Star else Icons.Outlined.StarBorder,
+                            contentDescription = if (isCurrentPageSaved) "Saved (tap to remove)" else "Save link to Site",
+                            tint = if (isCurrentPageSaved) AccentOrange else TextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(onClick = { viewModel.reload() }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Reload",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
 
-            // Settings / VPN / OTA Menu
-            IconButton(onClick = { showSettingsSheet = true }, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = Icons.Default.Tune,
-                    contentDescription = "Control Center",
-                    tint = if (updateInfo?.isUpdateAvailable == true) AccentOrange else TextPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
+                // Video / HLS Downloader button with live badge
+                Box {
+                    IconButton(onClick = { showMediaSheet = true }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Video & HLS Downloader",
+                            tint = if (detectedMedia.isNotEmpty()) AccentCyan else TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    if (detectedMedia.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(AccentOrange)
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "${detectedMedia.size}",
+                                color = TextPrimary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // Site-Separated Tabs Counter Button
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(SurfaceElevated)
+                        .clickable { showTabsSheet = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${tabs.size}",
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // Settings / VPN / OTA Menu
+                IconButton(onClick = { showSettingsSheet = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Control Center",
+                        tint = if (updateInfo?.isUpdateAvailable == true) AccentOrange else TextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        // Expanded URL Action Strip: Copy, Share, Paste & Go
+        if (isUrlEditing) {
+            val targetUrl = urlBarText.ifBlank { activeTab?.url ?: "" }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceSlate)
+                    .padding(horizontal = 10.dp)
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        viewModel.copyUrlToClipboard(targetUrl)
+                    },
+                    enabled = targetUrl.isNotBlank(),
+                    modifier = Modifier.weight(1f).height(34.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Copy", fontSize = 12.sp)
+                }
+                FilledTonalButton(
+                    onClick = {
+                        isUrlEditing = false
+                        focusManager.clearFocus()
+                        viewModel.shareUrl(targetUrl)
+                    },
+                    enabled = targetUrl.isNotBlank(),
+                    modifier = Modifier.weight(1f).height(34.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Share", fontSize = 12.sp)
+                }
+                FilledTonalButton(
+                    onClick = {
+                        val clip = viewModel.readClipboardText()
+                        if (!clip.isNullOrBlank()) {
+                            isUrlEditing = false
+                            focusManager.clearFocus()
+                            viewModel.openUrlInActiveOrNewTab(clip)
+                        }
+                    },
+                    modifier = Modifier.weight(1f).height(34.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Paste & Go", fontSize = 12.sp)
+                }
             }
         }
 

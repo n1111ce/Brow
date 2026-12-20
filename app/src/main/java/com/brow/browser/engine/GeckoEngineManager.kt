@@ -1,10 +1,12 @@
 package com.brow.browser.engine
 
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import com.brow.browser.data.AddonUiState
 import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.MediaKind
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -12,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
@@ -37,6 +40,7 @@ class GeckoEngineManager(
 
     private val sessions = ConcurrentHashMap<String, GeckoSession>()
     private val installedAddons = ConcurrentHashMap<String, WebExtension>()
+    private val pendingFetches = ConcurrentHashMap<String, CompletableDeferred<Result<String>>>()
     private var nativePort: WebExtension.Port? = null
 
     private var adBlockEnabled: Boolean = true
@@ -286,6 +290,17 @@ class GeckoEngineManager(
                     _debugSnapshotFlow.tryEmit(report)
                 }
             }
+            "browserFetchResult" -> {
+                val reqId = json.optString("reqId", "")
+                val deferred = pendingFetches.remove(reqId) ?: return
+                val ok = json.optBoolean("ok", false)
+                if (ok) {
+                    deferred.complete(Result.success(json.optString("data", "")))
+                } else {
+                    val err = json.optString("error", "Browser fetch failed")
+                    deferred.complete(Result.failure(IllegalStateException(err)))
+                }
+            }
             "mediaDetected" -> {
                 val url = json.optString("url", "")
                 if (url.isBlank()) return
@@ -344,6 +359,43 @@ class GeckoEngineManager(
             port.postMessage(JSONObject().put("type", "debugSite"))
         } catch (e: Exception) {
             _debugSnapshotFlow.tryEmit("Failed to request debug snapshot: ${e.message}")
+        }
+    }
+
+    fun isBrowserFetchAvailable(): Boolean = nativePort != null
+
+    suspend fun fetchTextViaBrowser(url: String, referer: String?): Result<String> {
+        return performBrowserFetch(url, referer, asBase64 = false)
+    }
+
+    suspend fun fetchBytesViaBrowser(url: String, referer: String?): Result<ByteArray> {
+        return performBrowserFetch(url, referer, asBase64 = true).mapCatching { b64 ->
+            Base64.decode(b64, Base64.DEFAULT)
+        }
+    }
+
+    private suspend fun performBrowserFetch(
+        url: String,
+        referer: String?,
+        asBase64: Boolean
+    ): Result<String> {
+        val port = nativePort ?: return Result.failure(IllegalStateException("Browser bridge not ready"))
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Result<String>>()
+        pendingFetches[reqId] = deferred
+        return try {
+            val payload = JSONObject().apply {
+                put("type", "browserFetch")
+                put("reqId", reqId)
+                put("url", url)
+                put("referer", referer ?: "")
+                put("asBase64", asBase64)
+            }
+            port.postMessage(payload)
+            withTimeout(45_000L) { deferred.await() }
+        } catch (e: Exception) {
+            pendingFetches.remove(reqId)
+            Result.failure(e)
         }
     }
 

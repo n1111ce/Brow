@@ -33,6 +33,8 @@ function connectNative() {
         } else {
           postToNative({ type: "debugSiteResult", report: "No active web page open to debug." });
         }
+      } else if (msg.type === "browserFetch" && msg.reqId && msg.url) {
+        handleBrowserFetch(msg.reqId, msg.url, msg.referer || "", !!msg.asBase64);
       }
     });
     port.onDisconnect.addListener(() => {
@@ -42,6 +44,67 @@ function connectNative() {
     postToNative({ type: "ready" });
   } catch (e) {
     setTimeout(connectNative, 2000);
+  }
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(chunks.join(""));
+}
+
+async function handleBrowserFetch(reqId, url, referer, asBase64) {
+  try {
+    const opts = {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store"
+    };
+    if (referer && (referer.startsWith("http://") || referer.startsWith("https://"))) {
+      opts.referrer = referer;
+    }
+    const resp = await fetch(url, opts);
+    if (!resp.ok) {
+      postToNative({
+        type: "browserFetchResult",
+        reqId: reqId,
+        ok: false,
+        status: resp.status,
+        error: "HTTP " + resp.status
+      });
+      return;
+    }
+    if (asBase64) {
+      const buf = await resp.arrayBuffer();
+      postToNative({
+        type: "browserFetchResult",
+        reqId: reqId,
+        ok: true,
+        status: resp.status,
+        data: arrayBufferToBase64(buf)
+      });
+    } else {
+      const text = await resp.text();
+      postToNative({
+        type: "browserFetchResult",
+        reqId: reqId,
+        ok: true,
+        status: resp.status,
+        data: text
+      });
+    }
+  } catch (e) {
+    postToNative({
+      type: "browserFetchResult",
+      reqId: reqId,
+      ok: false,
+      status: 0,
+      error: (e && e.message) ? e.message : "Browser fetch failed"
+    });
   }
 }
 

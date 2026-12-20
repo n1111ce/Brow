@@ -23,7 +23,9 @@ class BrowApp : Application() {
         BrowRepository(BrowDatabase.getInstance(this).savedSiteDao())
     }
     val vpnManager: WarpVpnManager by lazy { WarpVpnManager(this) }
-    val downloadManager: MediaDownloadManager by lazy { MediaDownloadManager(this) }
+    val downloadManager: MediaDownloadManager by lazy {
+        MediaDownloadManager(this) { geckoEngine }
+    }
     val otaUpdater: OtaUpdater by lazy { OtaUpdater(this) }
     val geckoEngine: GeckoEngineManager by lazy {
         GeckoEngineManager(

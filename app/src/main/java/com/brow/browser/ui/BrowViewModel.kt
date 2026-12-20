@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.brow.browser.BrowApp
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
+import java.io.File
 import java.util.UUID
 
 class BrowViewModel(application: Application) : AndroidViewModel(application) {
@@ -135,12 +138,31 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Copy sanitized Debug Site snapshots straight to clipboard
+        // Export sanitized Debug Site snapshot as a .txt file and open Android Share Sheet
         viewModelScope.launch {
             geckoEngine.debugSnapshotFlow.collect { report ->
-                val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Brow Debug Site Snapshot", report))
-                Toast.makeText(app, "Sanitized Debug Site HTML copied to clipboard", Toast.LENGTH_LONG).show()
+                try {
+                    val dir = File(app.cacheDir, "debug").apply { mkdirs() }
+                    val file = File(dir, "brow_debug_site_${System.currentTimeMillis() / 1000}.txt")
+                    file.writeText(report)
+                    val uri = FileProvider.getUriForFile(
+                        app,
+                        "${app.packageName}.fileprovider",
+                        file
+                    )
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "Brow Anonymized Site Debug")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(shareIntent, "Share Debug Site .txt").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    app.startActivity(chooser)
+                } catch (e: Exception) {
+                    Toast.makeText(app, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
             }
         }
 
@@ -312,6 +334,30 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         geckoEngine.requestDebugSiteSnapshot()
+    }
+
+    fun copyUrlToClipboard(url: String) {
+        if (url.isBlank()) return
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("URL", url))
+        Toast.makeText(app, "Link copied", Toast.LENGTH_SHORT).show()
+    }
+
+    fun readClipboardText(): String? {
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        return cm.primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    fun shareUrl(url: String) {
+        if (url.isBlank()) return
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, url)
+        }
+        val chooser = Intent.createChooser(send, "Share link").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        app.startActivity(chooser)
     }
 
     fun addSiteManually(url: String, displayName: String) {
