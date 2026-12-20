@@ -16,6 +16,7 @@ import com.brow.browser.data.UpdateInfo
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
 import com.brow.browser.download.HlsVariant
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -80,11 +81,13 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                     killSwitch = vpn.killSwitchEnabled,
                     vpnUp = isUp
                 )
-                // If VPN just connected and a page was waiting behind the kill switch, auto-load it!
+                // If VPN just connected and a page was waiting behind the kill switch,
+                // give WireGuard + WebExtension 500ms to settle, then auto-load!
                 if (isUp) {
                     val waiting = _pendingBlockedUrl.value
                     if (waiting != null) {
                         _pendingBlockedUrl.value = null
+                        delay(500)
                         openUrlInActiveOrNewTab(waiting)
                     }
                 }
@@ -105,6 +108,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val id = _activeTabId.value ?: return null
         return _tabs.value.find { it.id == id }
     }
+
+    fun getSession(tabId: String): GeckoSession? = geckoEngine.getSession(tabId)
 
     fun getActiveSession(): GeckoSession? {
         val id = _activeTabId.value ?: return null
@@ -225,7 +230,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             _pendingBlockedUrl.value = active.url
             return
         }
-        getActiveSession()?.reload()
+        _tabs.update { list ->
+            list.map { if (it.id == active.id) it.copy(loadError = null, isLoading = true) else it }
+        }
+        getActiveSession()?.loadUri(active.url)
     }
 
     fun saveCurrentPageToDashboard() {
@@ -330,7 +338,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 val newDomain = BrowRepository.extractDomain(newUrl)
                 _tabs.update { list ->
                     list.map {
-                        if (it.id == tabId) it.copy(url = newUrl, siteDomain = newDomain) else it
+                        if (it.id == tabId) it.copy(url = newUrl, siteDomain = newDomain, loadError = null) else it
                     }
                 }
             },
@@ -346,7 +354,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             },
             onLoadingChange = { loading ->
                 _tabs.update { list ->
-                    list.map { if (it.id == tabId) it.copy(isLoading = loading) else it }
+                    list.map {
+                        if (it.id == tabId) it.copy(isLoading = loading, loadError = if (loading) null else it.loadError)
+                        else it
+                    }
                 }
             },
             onCanGoBackChange = { canBack ->
@@ -361,6 +372,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             },
             onNewTabRequest = { uri ->
                 openUrlInNewTab(uri)
+            },
+            onLoadError = { _, errMsg ->
+                _tabs.update { list ->
+                    list.map { if (it.id == tabId) it.copy(isLoading = false, loadError = errMsg) else it }
+                }
             }
         )
     }

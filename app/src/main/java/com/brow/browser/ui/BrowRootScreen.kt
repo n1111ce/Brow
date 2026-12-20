@@ -1,5 +1,6 @@
 package com.brow.browser.ui
 
+import android.view.ViewGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -86,7 +89,7 @@ fun BrowRootScreen(
     val otaStatusMessage by viewModel.otaStatusMessage.collectAsState()
 
     val activeTab = tabs.find { it.id == activeTabId }
-    val activeSession = remember(activeTabId) { viewModel.getActiveSession() }
+    val activeSession = activeTabId?.let { viewModel.getSession(it) }
 
     var urlBarText by remember { mutableStateOf("") }
     var showTabsSheet by remember { mutableStateOf(false) }
@@ -105,6 +108,8 @@ fun BrowRootScreen(
             .fillMaxSize()
             .background(BgObsidian)
             .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
     ) {
         // Top Browser Bar
         Row(
@@ -308,10 +313,46 @@ fun BrowRootScreen(
                     onConnectClick = onRequestVpnConnect,
                     onBackHome = { viewModel.showHomeDashboard() }
                 )
+            } else if (activeTab?.loadError != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(BgObsidian)
+                        .padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "Couldn't load page",
+                        color = TextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = activeTab.loadError,
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Button(
+                        onClick = { viewModel.reload() },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                    ) {
+                        Text("Retry", fontWeight = FontWeight.Bold)
+                    }
+                }
             } else if (activeSession != null) {
                 AndroidView(
                     factory = { ctx ->
                         GeckoView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            coverUntilFirstPaint(0xFF0B0E14.toInt())
+                            setDynamicToolbarMaxHeight(0)
                             setSession(activeSession)
                         }
                     },

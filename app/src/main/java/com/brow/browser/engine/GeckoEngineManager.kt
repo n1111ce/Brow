@@ -53,6 +53,9 @@ class GeckoEngineManager(
         val settings = GeckoRuntimeSettings.Builder()
             .contentBlocking(cbSettings)
             .javaScriptEnabled(true)
+            .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_DARK)
+            .automaticFontSizeAdjustment(false)
+            .fontInflation(false)
             .consoleOutput(false)
             .build()
 
@@ -178,12 +181,15 @@ class GeckoEngineManager(
         onLoadingChange: (isLoading: Boolean) -> Unit,
         onCanGoBackChange: (Boolean) -> Unit,
         onCanGoForwardChange: (Boolean) -> Unit,
-        onNewTabRequest: (String) -> Unit
+        onNewTabRequest: (String) -> Unit,
+        onLoadError: (url: String?, errorMessage: String) -> Unit
     ): GeckoSession {
         sessions[tabId]?.let { return it }
 
         val sessionSettings = GeckoSessionSettings.Builder()
             .useTrackingProtection(true)
+            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+            .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
             .build()
 
         val session = GeckoSession(sessionSettings)
@@ -225,6 +231,15 @@ class GeckoEngineManager(
                 uri: String
             ): GeckoResult<GeckoSession> {
                 onNewTabRequest(uri)
+                return GeckoResult.fromValue(null)
+            }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: org.mozilla.geckoview.WebRequestError
+            ): GeckoResult<String> {
+                onLoadError(uri, "Page failed to load (code ${error.code})")
                 return GeckoResult.fromValue(null)
             }
         }
