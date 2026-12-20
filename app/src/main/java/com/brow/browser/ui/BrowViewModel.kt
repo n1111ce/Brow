@@ -279,7 +279,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     fun inspectHls(media: DetectedMedia) {
         viewModelScope.launch {
-            val res = downloadManager.inspectHlsVariants(media)
+            val pageUrl = getActiveTab()?.url ?: ""
+            val res = downloadManager.inspectHlsVariants(media, fallbackPageUrl = pageUrl)
             res.onSuccess { variants ->
                 _hlsVariantsMap.update { it + (media.id to variants) }
             }.onFailure { err ->
@@ -289,17 +290,34 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadDirect(media: DetectedMedia) {
-        val pageTitle = getActiveTab()?.title ?: ""
-        downloadManager.startDirectDownload(media, pageTitle)
+        val active = getActiveTab()
+        downloadManager.startDirectDownload(
+            media = media,
+            customName = active?.title ?: "",
+            fallbackPageUrl = active?.url ?: ""
+        )
         Toast.makeText(app, "Downloading video...", Toast.LENGTH_SHORT).show()
     }
 
     fun downloadHls(media: DetectedMedia, variantUrl: String, label: String = "") {
-        val baseTitle = getActiveTab()?.title?.ifBlank { "hls_video" } ?: "hls_video"
+        val active = getActiveTab()
+        val baseTitle = active?.title?.ifBlank { "hls_video" } ?: "hls_video"
         val name = if (label.isNotBlank()) "${baseTitle}_$label" else baseTitle
-        downloadManager.startHlsDownload(media, variantUrl, name)
+        downloadManager.startHlsDownload(
+            media = media,
+            variantUrl = variantUrl,
+            customName = name,
+            fallbackPageUrl = active?.url ?: ""
+        )
         Toast.makeText(app, "Downloading HLS stream...", Toast.LENGTH_SHORT).show()
     }
+
+    fun retryDownload(task: DownloadTask) = downloadManager.retryTask(task)
+    fun cancelDownload(taskId: String) = downloadManager.cancelDownload(taskId)
+    fun removeDownload(taskId: String) = downloadManager.removeTask(taskId)
+    fun clearFailedDownloads() = downloadManager.clearFailed()
+    fun clearCompletedDownloads() = downloadManager.clearCompleted()
+    fun openDownloadedVideo(task: DownloadTask) = downloadManager.openDownloadedVideo(task)
 
     fun checkForUpdates(silent: Boolean = false) {
         viewModelScope.launch {

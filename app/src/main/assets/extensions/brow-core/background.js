@@ -204,9 +204,10 @@ function classifyMediaUrl(urlStr, contentType) {
   return null;
 }
 
-function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl) {
+function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false) {
   if (!urlStr || !urlStr.startsWith("http")) return;
-  if (seenMedia.has(urlStr)) return;
+  const alreadySeen = seenMedia.has(urlStr);
+  if (alreadySeen && !forceUpdateHeaders) return;
   seenMedia.add(urlStr);
   if (seenMedia.size > 200) {
     const first = seenMedia.values().next().value;
@@ -219,12 +220,12 @@ function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl) {
     kind: kind,
     contentType: contentType || "",
     sizeBytes: sizeBytes || -1,
-    pageUrl: pageUrl || hdrs.Referer || "",
+    pageUrl: pageUrl || hdrs.Referer || hdrs.referer || "",
     headers: hdrs
   });
 }
 
-// 1. Ad Blocker + Early URL Sniffer (Kill Switch is enforced natively in Kotlin)
+// 1. Ad Blocker + Top-Level Reset (Kill Switch is enforced natively in Kotlin)
 browser.webRequest.onBeforeRequest.addListener(
   (details) => {
     const url = details.url || "";
@@ -244,18 +245,14 @@ browser.webRequest.onBeforeRequest.addListener(
       seenMedia.clear();
     }
 
-    const kind = classifyMediaUrl(url, "");
-    if (kind === "HLS" || kind === "DASH") {
-      reportMedia(url, kind, "", -1, details.documentUrl || details.originUrl || "");
-    }
-
     return {};
   },
   { urls: ["<all_urls>"] },
   ["blocking"]
 );
 
-// 2. Capture request headers (Referer, Cookie, User-Agent, Origin) for video downloads
+// 2. Capture exact browser request headers (Referer, Cookie, User-Agent, Origin, Authorization)
+//    and report HLS/DASH right here so headers are guaranteed populated (prevents HTTP 403!)
 browser.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
     const url = details.url || "";
@@ -264,7 +261,14 @@ browser.webRequest.onBeforeSendHeaders.addListener(
       const captured = {};
       for (const h of details.requestHeaders || []) {
         const name = h.name.toLowerCase();
-        if (name === "referer" || name === "user-agent" || name === "cookie" || name === "origin") {
+        if (
+          name === "referer" ||
+          name === "user-agent" ||
+          name === "cookie" ||
+          name === "origin" ||
+          name === "authorization" ||
+          name === "accept"
+        ) {
           captured[h.name] = h.value;
         }
       }
@@ -274,6 +278,9 @@ browser.webRequest.onBeforeSendHeaders.addListener(
           const firstKey = recentHeaders.keys().next().value;
           recentHeaders.delete(firstKey);
         }
+      }
+      if (kind === "HLS" || kind === "DASH") {
+        reportMedia(url, kind, "", -1, details.documentUrl || details.originUrl || "", true);
       }
     }
     return {};
@@ -299,7 +306,7 @@ browser.webRequest.onHeadersReceived.addListener(
       if (kind === "VIDEO" && contentLength > 0 && contentLength < 40000) {
         return {};
       }
-      reportMedia(url, kind, contentType, contentLength, details.documentUrl || details.originUrl || "");
+      reportMedia(url, kind, contentType, contentLength, details.documentUrl || details.originUrl || "", true);
     }
     return {};
   },

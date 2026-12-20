@@ -2,6 +2,10 @@
 (function () {
   const style = document.createElement("style");
   style.textContent = `
+    html, body {
+      overflow-x: clip !important;
+      max-width: 100% !important;
+    }
     ins.adsbygoogle,
     [id^="google_ads_"],
     [id^="div-gpt-ad"],

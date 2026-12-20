@@ -301,8 +301,19 @@ class GeckoEngineManager(
                     headers = headers
                 )
                 _detectedMedia.update { current ->
-                    if (current.any { it.url == item.url }) current
-                    else (listOf(item) + current).take(30)
+                    val existingIdx = current.indexOfFirst { it.url == item.url }
+                    if (existingIdx >= 0) {
+                        val existing = current[existingIdx]
+                        val merged = existing.copy(
+                            headers = existing.headers + item.headers,
+                            pageUrl = item.pageUrl.ifBlank { existing.pageUrl },
+                            contentType = item.contentType.ifBlank { existing.contentType },
+                            sizeBytes = if (item.sizeBytes > 0) item.sizeBytes else existing.sizeBytes
+                        )
+                        current.toMutableList().apply { set(existingIdx, merged) }
+                    } else {
+                        (listOf(item) + current).take(30)
+                    }
                 }
             }
         }

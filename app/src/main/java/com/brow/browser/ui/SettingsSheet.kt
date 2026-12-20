@@ -2,15 +2,17 @@ package com.brow.browser.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -26,6 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.size
 import com.brow.browser.BuildConfig
 import com.brow.browser.data.AddonUiState
 import com.brow.browser.data.UpdateInfo
@@ -75,27 +77,31 @@ fun SettingsSheet(
     onDismiss: () -> Unit
 ) {
     var showCustomWgDialog by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = SurfaceSlate
     ) {
-        Column(
+        LazyColumn(
+            state = listState,
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 28.dp)
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 28.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = "Brow Control Center",
-                color = TextPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold
-            )
+            item(key = "header") {
+                Text(
+                    text = "Brow Control Center",
+                    color = TextPrimary,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
 
             // 1. Built-in Cloudflare WARP VPN Section
+            item(key = "vpn") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
                 shape = RoundedCornerShape(16.dp),
@@ -171,8 +177,10 @@ fun SettingsSheet(
                     }
                 }
             }
+            }
 
             // 2. Ad Blockers & Extensions (uBlock Origin + AdGuard + Brow Fast Blocker)
+            item(key = "adblockers") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
                 shape = RoundedCornerShape(16.dp),
@@ -231,8 +239,10 @@ fun SettingsSheet(
                     }
                 }
             }
+            }
 
             // 3. OTA Live Update Section
+            item(key = "ota") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
                 shape = RoundedCornerShape(16.dp),
@@ -272,6 +282,7 @@ fun SettingsSheet(
                         }
                     }
                 }
+            }
             }
         }
     }

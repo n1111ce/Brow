@@ -392,6 +392,12 @@ fun BrowRootScreen(
             onInspectHls = { viewModel.inspectHls(it) },
             onDownloadDirect = { viewModel.downloadDirect(it) },
             onDownloadHls = { media, url, label -> viewModel.downloadHls(media, url, label) },
+            onRetryTask = { viewModel.retryDownload(it) },
+            onCancelTask = { viewModel.cancelDownload(it) },
+            onRemoveTask = { viewModel.removeDownload(it) },
+            onClearFailed = { viewModel.clearFailedDownloads() },
+            onClearCompleted = { viewModel.clearCompletedDownloads() },
+            onOpenVideo = { viewModel.openDownloadedVideo(it) },
             onDismiss = { showMediaSheet = false }
         )
     }

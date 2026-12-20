@@ -2,6 +2,8 @@ package com.brow.browser.download
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -9,11 +11,14 @@ import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.DownloadStatus
 import com.brow.browser.data.DownloadTask
 import com.brow.browser.data.MediaKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +34,7 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
@@ -38,6 +44,8 @@ import javax.crypto.spec.SecretKeySpec
 class MediaDownloadManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -49,53 +57,64 @@ class MediaDownloadManager(private val context: Context) {
     private val _downloads = MutableStateFlow<List<DownloadTask>>(emptyList())
     val downloads: StateFlow<List<DownloadTask>> = _downloads.asStateFlow()
 
-    suspend fun inspectHlsVariants(media: DetectedMedia): Result<List<HlsVariant>> =
-        withContext(Dispatchers.IO) {
-            try {
-                val text = fetchText(media.url, media.headers)
-                val parsed = HlsParser.parse(text, media.url)
-                if (parsed.isMaster && parsed.variants.isNotEmpty()) {
-                    Result.success(parsed.variants)
-                } else {
-                    Result.success(
-                        listOf(
-                            HlsVariant(
-                                label = "Default Stream (${parsed.segments.size} segments)",
-                                bandwidth = 0L,
-                                resolution = null,
-                                url = media.url
-                            )
+    suspend fun inspectHlsVariants(
+        media: DetectedMedia,
+        fallbackPageUrl: String = ""
+    ): Result<List<HlsVariant>> = withContext(Dispatchers.IO) {
+        try {
+            val effHeaders = enrichHeaders(media.headers, media.pageUrl.ifBlank { fallbackPageUrl })
+            val text = fetchText(media.url, effHeaders)
+            val parsed = HlsParser.parse(text, media.url)
+            if (parsed.isMaster && parsed.variants.isNotEmpty()) {
+                Result.success(parsed.variants)
+            } else {
+                Result.success(
+                    listOf(
+                        HlsVariant(
+                            label = "Default Stream (${parsed.segments.size} segments)",
+                            bandwidth = 0L,
+                            resolution = null,
+                            url = media.url
                         )
                     )
-                }
-            } catch (e: Exception) {
-                Result.failure(e)
+                )
             }
+        } catch (e: Exception) {
+            Result.failure(e)
         }
+    }
 
-    fun startDirectDownload(media: DetectedMedia, customName: String = "") {
-        val taskId = UUID.randomUUID().toString()
+    fun startDirectDownload(
+        media: DetectedMedia,
+        customName: String = "",
+        fallbackPageUrl: String = "",
+        replaceTaskId: String? = null
+    ) {
+        val taskId = replaceTaskId ?: UUID.randomUUID().toString()
         val ext = guessVideoExtension(media.url, media.contentType)
         val safeName = sanitizeFileName(customName.ifBlank { media.fileNameHint })
         val finalFileName = if (safeName.endsWith(".$ext", ignoreCase = true)) safeName else "$safeName.$ext"
+        val effPageUrl = media.pageUrl.ifBlank { fallbackPageUrl }
+        val effHeaders = enrichHeaders(media.headers, effPageUrl)
+        val enrichedMedia = media.copy(pageUrl = effPageUrl, headers = effHeaders)
 
-        addTask(
+        upsertTask(
             DownloadTask(
                 id = taskId,
                 title = finalFileName,
                 url = media.url,
                 kind = media.kind,
+                progress = 0f,
                 status = DownloadStatus.DOWNLOADING,
-                statusText = "Starting download..."
+                statusText = "Starting download...",
+                sourceMedia = enrichedMedia
             )
         )
 
-        scope.launch {
+        activeJobs[taskId]?.cancel()
+        activeJobs[taskId] = scope.launch {
             try {
-                val reqBuilder = Request.Builder().url(media.url)
-                media.headers.forEach { (k, v) -> if (v.isNotBlank()) reqBuilder.header(k, v) }
-
-                http.newCall(reqBuilder.build()).execute().use { resp ->
+                http.newCall(buildRequest(media.url, effHeaders)).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                     val body = resp.body ?: throw IllegalStateException("Empty body")
                     val total = body.contentLength()
@@ -105,7 +124,7 @@ class MediaDownloadManager(private val context: Context) {
                         else -> "video/mp4"
                     }
 
-                    val savedPath = writeToMovies(finalFileName, mime) { out ->
+                    val saved = writeToMovies(finalFileName, mime) { out ->
                         body.byteStream().use { input ->
                             val buf = ByteArray(16 * 1024)
                             var copied = 0L
@@ -118,7 +137,7 @@ class MediaDownloadManager(private val context: Context) {
                                     updateTask(taskId) {
                                         it.copy(
                                             progress = p,
-                                            statusText = "${formatMb(copied)} / ${formatMb(total)}"
+                                            statusText = "${formatMb(copied)} / ${formatMb(total)} (${(p * 100).toInt()}%)"
                                         )
                                     }
                                 } else {
@@ -135,9 +154,14 @@ class MediaDownloadManager(private val context: Context) {
                             progress = 1f,
                             status = DownloadStatus.COMPLETED,
                             statusText = "Saved to Movies/Brow",
-                            savedLocation = savedPath
+                            savedLocation = saved.first,
+                            savedUri = saved.second
                         )
                     }
+                }
+            } catch (_: CancellationException) {
+                updateTask(taskId) {
+                    it.copy(status = DownloadStatus.FAILED, statusText = "Cancelled")
                 }
             } catch (e: Exception) {
                 updateTask(taskId) {
@@ -146,33 +170,48 @@ class MediaDownloadManager(private val context: Context) {
                         statusText = "Failed: ${e.message ?: "Error"}"
                     )
                 }
+            } finally {
+                activeJobs.remove(taskId)
             }
         }
     }
 
-    fun startHlsDownload(media: DetectedMedia, variantUrl: String, customName: String = "") {
-        val taskId = UUID.randomUUID().toString()
+    fun startHlsDownload(
+        media: DetectedMedia,
+        variantUrl: String,
+        customName: String = "",
+        fallbackPageUrl: String = "",
+        replaceTaskId: String? = null
+    ) {
+        val taskId = replaceTaskId ?: UUID.randomUUID().toString()
         val safeName = sanitizeFileName(customName.ifBlank { "hls_${System.currentTimeMillis() / 1000}" })
+        val effPageUrl = media.pageUrl.ifBlank { fallbackPageUrl }
+        val effHeaders = enrichHeaders(media.headers, effPageUrl)
+        val enrichedMedia = media.copy(pageUrl = effPageUrl, headers = effHeaders)
 
-        addTask(
+        upsertTask(
             DownloadTask(
                 id = taskId,
                 title = safeName,
                 url = variantUrl,
                 kind = MediaKind.HLS,
+                progress = 0f,
                 status = DownloadStatus.DOWNLOADING,
-                statusText = "Fetching HLS playlist..."
+                statusText = "Fetching HLS playlist...",
+                sourceMedia = enrichedMedia,
+                variantUrl = variantUrl
             )
         )
 
-        scope.launch {
+        activeJobs[taskId]?.cancel()
+        activeJobs[taskId] = scope.launch {
             val tempDir = File(context.cacheDir, "hls_$taskId").apply { mkdirs() }
             try {
                 var targetUrl = variantUrl
-                var parsed = HlsParser.parse(fetchText(targetUrl, media.headers), targetUrl)
+                var parsed = HlsParser.parse(fetchText(targetUrl, effHeaders), targetUrl)
                 if (parsed.isMaster && parsed.variants.isNotEmpty()) {
                     targetUrl = parsed.variants.first().url
-                    parsed = HlsParser.parse(fetchText(targetUrl, media.headers), targetUrl)
+                    parsed = HlsParser.parse(fetchText(targetUrl, effHeaders), targetUrl)
                 }
                 if (parsed.segments.isEmpty()) {
                     throw IllegalStateException("No segments found in HLS playlist")
@@ -185,12 +224,11 @@ class MediaDownloadManager(private val context: Context) {
                 val finalFileName = "$safeName.$ext"
 
                 updateTask(taskId) {
-                    it.copy(title = finalFileName, statusText = "0 / $totalSegments segments")
+                    it.copy(title = finalFileName, statusText = "0 / $totalSegments segments (0%)")
                 }
 
-                // Cache AES-128 keys
                 val keyCache = mutableMapOf<String, ByteArray>()
-                val initBytes = parsed.initMapUrl?.let { fetchBytesWithRetry(it, media.headers) }
+                val initBytes = parsed.initMapUrl?.let { fetchBytesWithRetry(it, effHeaders) }
 
                 val completed = AtomicInteger(0)
                 val semaphore = Semaphore(3)
@@ -198,8 +236,8 @@ class MediaDownloadManager(private val context: Context) {
                 val segmentFiles = parsed.segments.mapIndexed { idx, seg ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            val raw = fetchBytesWithRetry(seg.url, media.headers)
-                            val decrypted = decryptIfNeeded(raw, seg, keyCache, media.headers)
+                            val raw = fetchBytesWithRetry(seg.url, effHeaders)
+                            val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders)
                             val segFile = File(tempDir, "seg_${idx.toString().padStart(6, '0')}.bin")
                             segFile.writeBytes(decrypted)
                             val done = completed.incrementAndGet()
@@ -223,7 +261,7 @@ class MediaDownloadManager(private val context: Context) {
                 }
 
                 val mime = if (isFmp4) "video/mp4" else "video/mp2t"
-                val savedPath = writeToMovies(finalFileName, mime) { out ->
+                val saved = writeToMovies(finalFileName, mime) { out ->
                     if (initBytes != null) out.write(initBytes)
                     segmentFiles.forEach { file ->
                         file.inputStream().use { input -> input.copyTo(out) }
@@ -235,8 +273,13 @@ class MediaDownloadManager(private val context: Context) {
                         progress = 1f,
                         status = DownloadStatus.COMPLETED,
                         statusText = "Saved ($totalSegments segments) to Movies/Brow",
-                        savedLocation = savedPath
+                        savedLocation = saved.first,
+                        savedUri = saved.second
                     )
+                }
+            } catch (_: CancellationException) {
+                updateTask(taskId) {
+                    it.copy(status = DownloadStatus.FAILED, statusText = "Cancelled")
                 }
             } catch (e: Exception) {
                 updateTask(taskId) {
@@ -246,9 +289,98 @@ class MediaDownloadManager(private val context: Context) {
                     )
                 }
             } finally {
+                activeJobs.remove(taskId)
                 tempDir.deleteRecursively()
             }
         }
+    }
+
+    fun retryTask(task: DownloadTask) {
+        val media = task.sourceMedia ?: DetectedMedia(
+            id = task.id,
+            url = task.url,
+            kind = task.kind
+        )
+        if (task.kind == MediaKind.HLS) {
+            startHlsDownload(
+                media = media,
+                variantUrl = task.variantUrl ?: task.url,
+                customName = task.title.substringBeforeLast("."),
+                replaceTaskId = task.id
+            )
+        } else {
+            startDirectDownload(
+                media = media,
+                customName = task.title,
+                replaceTaskId = task.id
+            )
+        }
+    }
+
+    fun cancelDownload(taskId: String) {
+        activeJobs[taskId]?.cancel()
+        activeJobs.remove(taskId)
+    }
+
+    fun removeTask(taskId: String) {
+        cancelDownload(taskId)
+        _downloads.update { list -> list.filterNot { it.id == taskId } }
+    }
+
+    fun clearFailed() {
+        _downloads.update { list -> list.filterNot { it.status == DownloadStatus.FAILED } }
+    }
+
+    fun clearCompleted() {
+        _downloads.update { list -> list.filterNot { it.status == DownloadStatus.COMPLETED } }
+    }
+
+    fun openDownloadedVideo(task: DownloadTask) {
+        val uriStr = task.savedUri ?: return
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.parse(uriStr), "video/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun enrichHeaders(rawHeaders: Map<String, String>, pageUrl: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        rawHeaders.forEach { (k, v) ->
+            if (v.isNotBlank()) out[k] = v
+        }
+        val hasReferer = out.keys.any { it.equals("referer", ignoreCase = true) }
+        val hasOrigin = out.keys.any { it.equals("origin", ignoreCase = true) }
+        val hasUa = out.keys.any { it.equals("user-agent", ignoreCase = true) }
+        val hasAccept = out.keys.any { it.equals("accept", ignoreCase = true) }
+
+        if (pageUrl.startsWith("http://") || pageUrl.startsWith("https://")) {
+            if (!hasReferer) {
+                out["Referer"] = pageUrl
+            }
+            if (!hasOrigin) {
+                try {
+                    val uri = Uri.parse(pageUrl)
+                    val scheme = uri.scheme
+                    val host = uri.host
+                    if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) {
+                        out["Origin"] = "$scheme://$host"
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        if (!hasUa) {
+            out["User-Agent"] = "Mozilla/5.0 (Android 14; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
+        }
+        if (!hasAccept) {
+            out["Accept"] = "*/*"
+        }
+        return out
     }
 
     private suspend fun decryptIfNeeded(
@@ -275,28 +407,28 @@ class MediaDownloadManager(private val context: Context) {
         return cipher.doFinal(data)
     }
 
-    private fun buildRequest(url: String, headers: Map<String, String>): Request {
+    private fun buildRequest(url: String, headers: Map<String, String>, stripOrigin: Boolean = false): Request {
         val reqBuilder = Request.Builder().url(url)
-        var hasUa = false
         headers.forEach { (k, v) ->
             if (v.isNotBlank()) {
-                if (k.equals("user-agent", ignoreCase = true)) hasUa = true
+                if (stripOrigin && k.equals("origin", ignoreCase = true)) return@forEach
                 reqBuilder.header(k, v)
             }
-        }
-        if (!hasUa) {
-            reqBuilder.header(
-                "User-Agent",
-                "Mozilla/5.0 (Android 14; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
-            )
         }
         return reqBuilder.build()
     }
 
     private fun fetchText(url: String, headers: Map<String, String>): String {
         http.newCall(buildRequest(url, headers)).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            return resp.body?.string() ?: ""
+            if (resp.isSuccessful) return resp.body?.string() ?: ""
+            if (resp.code == 403) {
+                // Retry once without Origin header (some CDNs reject Origin on GET .m3u8)
+                http.newCall(buildRequest(url, headers, stripOrigin = true)).execute().use { retryResp ->
+                    if (retryResp.isSuccessful) return retryResp.body?.string() ?: ""
+                    throw IllegalStateException("HTTP ${retryResp.code}")
+                }
+            }
+            throw IllegalStateException("HTTP ${resp.code}")
         }
     }
 
@@ -307,8 +439,9 @@ class MediaDownloadManager(private val context: Context) {
     ): ByteArray {
         var lastError: Exception? = null
         for (attempt in 1..maxAttempts) {
+            val stripOrigin = attempt >= 3
             try {
-                http.newCall(buildRequest(url, headers)).execute().use { resp ->
+                http.newCall(buildRequest(url, headers, stripOrigin = stripOrigin)).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val bytes = resp.body?.bytes()
                         if (bytes != null && bytes.isNotEmpty()) return bytes
@@ -320,7 +453,7 @@ class MediaDownloadManager(private val context: Context) {
                 lastError = e
             }
             if (attempt < maxAttempts) {
-                kotlinx.coroutines.delay(attempt * 800L)
+                delay(attempt * 800L)
             }
         }
         throw lastError ?: IllegalStateException("Segment download failed")
@@ -330,7 +463,7 @@ class MediaDownloadManager(private val context: Context) {
         fileName: String,
         mimeType: String,
         writer: (OutputStream) -> Unit
-    ): String {
+    ): Pair<String, String?> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -347,7 +480,7 @@ class MediaDownloadManager(private val context: Context) {
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-            return "Movies/Brow/$fileName"
+            return "Movies/Brow/$fileName" to uri.toString()
         } else {
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
@@ -355,12 +488,18 @@ class MediaDownloadManager(private val context: Context) {
             ).apply { mkdirs() }
             val file = File(dir, fileName)
             FileOutputStream(file).use { out -> writer(out) }
-            return file.absolutePath
+            return file.absolutePath to Uri.fromFile(file).toString()
         }
     }
 
-    private fun addTask(task: DownloadTask) {
-        _downloads.update { listOf(task) + it }
+    private fun upsertTask(task: DownloadTask) {
+        _downloads.update { list ->
+            // Remove existing entry with same ID OR any previous FAILED entry for the same URL
+            val cleaned = list.filterNot {
+                it.id == task.id || (it.url == task.url && it.status == DownloadStatus.FAILED)
+            }
+            listOf(task) + cleaned
+        }
     }
 
     private fun updateTask(id: String, transform: (DownloadTask) -> DownloadTask) {

@@ -77,7 +77,10 @@ data class DownloadTask(
     val progress: Float = 0f,
     val statusText: String = "Queued",
     val status: DownloadStatus = DownloadStatus.QUEUED,
-    val savedLocation: String? = null
+    val savedLocation: String? = null,
+    val savedUri: String? = null,
+    val sourceMedia: DetectedMedia? = null,
+    val variantUrl: String? = null
 )
 
 data class TabItem(
