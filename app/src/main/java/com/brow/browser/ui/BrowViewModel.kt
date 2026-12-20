@@ -13,6 +13,7 @@ import com.brow.browser.BrowApp
 import com.brow.browser.data.BrowRepository
 import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.DownloadTask
+import com.brow.browser.data.LinkContextMenuData
 import com.brow.browser.data.MediaKind
 import com.brow.browser.data.SavedLinkEntity
 import com.brow.browser.data.SavedSiteEntity
@@ -90,6 +91,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hlsVariantsMap = MutableStateFlow<Map<String, List<HlsVariant>>>(emptyMap())
     val hlsVariantsMap: StateFlow<Map<String, List<HlsVariant>>> = _hlsVariantsMap.asStateFlow()
+
+    private val _contextMenuData = MutableStateFlow<LinkContextMenuData?>(null)
+    val contextMenuData: StateFlow<LinkContextMenuData?> = _contextMenuData.asStateFlow()
 
     private val autoInspectedHlsIds = mutableSetOf<String>()
 
@@ -228,6 +232,26 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         _showDashboard.value = false
         val session = ensureSession(tabId)
         session.loadUri(url)
+    }
+
+    fun openUrlInBackgroundTab(rawInput: String) {
+        val url = BrowRepository.normalizeUrl(rawInput)
+        if (vpnManager.isBlockingTraffic()) {
+            _pendingBlockedUrl.value = url
+            Toast.makeText(app, "Connect WARP VPN to load new tab", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val tabId = UUID.randomUUID().toString()
+        val domain = BrowRepository.extractDomain(url)
+        val tab = TabItem(id = tabId, url = url, title = domain, siteDomain = domain, isLoading = true)
+        _tabs.update { it + tab }
+        val session = ensureSession(tabId)
+        session.loadUri(url)
+        Toast.makeText(app, "Opened in background tab ($domain)", Toast.LENGTH_SHORT).show()
+    }
+
+    fun dismissContextMenu() {
+        _contextMenuData.value = null
     }
 
     fun openUrlInActiveOrNewTab(rawInput: String) {
@@ -510,6 +534,13 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 _tabs.update { list ->
                     list.map { if (it.id == tabId) it.copy(isLoading = false, loadError = errMsg) else it }
                 }
+            },
+            onContextMenu = { linkUrl, srcUrl, title ->
+                _contextMenuData.value = LinkContextMenuData(
+                    linkUrl = linkUrl,
+                    srcUrl = srcUrl,
+                    title = title
+                )
             }
         )
     }

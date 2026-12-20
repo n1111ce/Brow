@@ -33,19 +33,25 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -81,7 +87,7 @@ import com.brow.browser.ui.theme.TextPrimary
 import com.brow.browser.ui.theme.TextSecondary
 import org.mozilla.geckoview.GeckoView
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun BrowRootScreen(
     viewModel: BrowViewModel,
@@ -104,6 +110,7 @@ fun BrowRootScreen(
     val updateInfo by viewModel.updateInfo.collectAsState()
     val otaProgress by viewModel.otaProgress.collectAsState()
     val otaStatusMessage by viewModel.otaStatusMessage.collectAsState()
+    val contextMenuData by viewModel.contextMenuData.collectAsState()
 
     val activeTab = tabs.find { it.id == activeTabId }
     val activeSession = activeTabId?.let { viewModel.getSession(it) }
@@ -537,6 +544,116 @@ fun BrowRootScreen(
                 viewModel.triggerDebugSite()
             },
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    // Long-Press Link / Media Context Menu ("Right Click")
+    if (contextMenuData != null) {
+        val data = contextMenuData!!
+        val primaryUrl = data.linkUrl ?: data.srcUrl ?: ""
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.dismissContextMenu() },
+            containerColor = SurfaceSlate
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                if (!data.title.isNullOrBlank()) {
+                    Text(
+                        text = data.title,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
+                Text(
+                    text = primaryUrl,
+                    color = AccentCyan,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = SurfaceElevated)
+                Spacer(modifier = Modifier.height(6.dp))
+
+                ContextMenuActionRow(
+                    icon = Icons.Default.OpenInNew,
+                    label = "Open in new tab",
+                    onClick = {
+                        viewModel.dismissContextMenu()
+                        viewModel.openUrlInNewTab(primaryUrl)
+                    }
+                )
+                ContextMenuActionRow(
+                    icon = Icons.Default.Tab,
+                    label = "Open in background tab",
+                    onClick = {
+                        viewModel.dismissContextMenu()
+                        viewModel.openUrlInBackgroundTab(primaryUrl)
+                    }
+                )
+                ContextMenuActionRow(
+                    icon = Icons.Default.ContentCopy,
+                    label = "Copy link address",
+                    onClick = {
+                        viewModel.dismissContextMenu()
+                        viewModel.copyUrlToClipboard(primaryUrl)
+                    }
+                )
+                ContextMenuActionRow(
+                    icon = Icons.Default.Share,
+                    label = "Share link",
+                    onClick = {
+                        viewModel.dismissContextMenu()
+                        viewModel.shareUrl(primaryUrl)
+                    }
+                )
+                ContextMenuActionRow(
+                    icon = Icons.Outlined.StarBorder,
+                    label = "Save link to Site Dashboard",
+                    onClick = {
+                        viewModel.dismissContextMenu()
+                        viewModel.addLinkManually(primaryUrl, data.title ?: "")
+                        Toast.makeText(context, "Saved link to dashboard", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextMenuActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = TextPrimary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = label,
+            color = TextPrimary,
+            fontSize = 15.sp
         )
     }
 }

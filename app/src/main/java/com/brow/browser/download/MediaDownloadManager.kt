@@ -12,12 +12,14 @@ import com.brow.browser.data.DownloadStatus
 import com.brow.browser.data.DownloadTask
 import com.brow.browser.data.MediaKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,7 +50,8 @@ class MediaDownloadManager(
     private val geckoProvider: () -> GeckoEngineManager
 ) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private val http = OkHttpClient.Builder()
@@ -146,47 +149,68 @@ class MediaDownloadManager(
                 val saved: Pair<String, String?>
 
                 if (supportsRanges && contentLength > 4L * 1024L * 1024L) {
-                    // Turbo 6-connection parallel byte-range download (IDM-style)
+                    // Turbo 6-connection parallel byte-range download (IDM-style) with proper structured concurrency
                     val parts = 6
                     val chunkSize = contentLength / parts
                     val downloadedBytes = java.util.concurrent.atomic.AtomicLong(0L)
                     java.io.RandomAccessFile(tempFile, "rw").use { it.setLength(contentLength) }
 
-                    (0 until parts).map { partIdx ->
-                        async(Dispatchers.IO) {
-                            val rangeStart = partIdx * chunkSize
-                            val rangeEnd = if (partIdx == parts - 1) contentLength - 1 else (rangeStart + chunkSize - 1)
-                            val partReq = buildRequest(media.url, effHeaders).newBuilder()
-                                .header("Range", "bytes=$rangeStart-$rangeEnd")
-                                .build()
-                            http.newCall(partReq).execute().use { resp ->
-                                if (!resp.isSuccessful && resp.code != 206) {
-                                    throw IllegalStateException("Range HTTP ${resp.code}")
-                                }
-                                val body = resp.body ?: throw IllegalStateException("Empty range body")
-                                java.io.RandomAccessFile(tempFile, "rw").use { raf ->
-                                    raf.seek(rangeStart)
-                                    body.byteStream().use { input ->
-                                        val buf = ByteArray(64 * 1024)
-                                        var read: Int
-                                        while (input.read(buf).also { read = it } != -1) {
-                                            raf.write(buf, 0, read)
-                                            val totalDone = downloadedBytes.addAndGet(read.toLong())
-                                            val p = (totalDone.toFloat() / contentLength.toFloat()).coerceIn(0f, 0.96f)
-                                            val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
-                                            val speedMbps = (totalDone / (1024.0 * 1024.0)) / elapsedSec
-                                            updateTask(taskId) {
-                                                it.copy(
-                                                    progress = p,
-                                                    statusText = "${formatMb(totalDone)} / ${formatMb(contentLength)} • ${String.format("%.1f", speedMbps)} MB/s"
-                                                )
+                    coroutineScope {
+                        (0 until parts).map { partIdx ->
+                            async(Dispatchers.IO) {
+                                val rangeStart = partIdx * chunkSize
+                                val rangeEnd = if (partIdx == parts - 1) contentLength - 1 else (rangeStart + chunkSize - 1)
+                                var writtenInPart = 0L
+                                var lastErr: Exception? = null
+                                val maxPartRetries = 4
+
+                                for (attempt in 1..maxPartRetries) {
+                                    val curStart = rangeStart + writtenInPart
+                                    if (curStart > rangeEnd) break
+                                    try {
+                                        val partReq = buildRequest(media.url, effHeaders).newBuilder()
+                                            .header("Range", "bytes=$curStart-$rangeEnd")
+                                            .build()
+                                        http.newCall(partReq).execute().use { resp ->
+                                            if (!resp.isSuccessful && resp.code != 206) {
+                                                throw IllegalStateException("Range HTTP ${resp.code}")
+                                            }
+                                            val body = resp.body ?: throw IllegalStateException("Empty range body")
+                                            java.io.RandomAccessFile(tempFile, "rw").use { raf ->
+                                                raf.seek(curStart)
+                                                body.byteStream().use { input ->
+                                                    val buf = ByteArray(64 * 1024)
+                                                    var read: Int
+                                                    while (input.read(buf).also { read = it } != -1) {
+                                                        raf.write(buf, 0, read)
+                                                        writtenInPart += read
+                                                        val totalDone = downloadedBytes.addAndGet(read.toLong())
+                                                        val p = (totalDone.toFloat() / contentLength.toFloat()).coerceIn(0f, 0.96f)
+                                                        val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                                                        val speedMbps = (totalDone / (1024.0 * 1024.0)) / elapsedSec
+                                                        updateTask(taskId) {
+                                                            it.copy(
+                                                                progress = p,
+                                                                statusText = "${formatMb(totalDone)} / ${formatMb(contentLength)} • ${String.format("%.1f", speedMbps)} MB/s"
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
+                                        lastErr = null
+                                        break
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        lastErr = e
+                                        if (attempt < maxPartRetries) delay(attempt * 1000L)
                                     }
                                 }
+                                if (lastErr != null) throw lastErr
                             }
-                        }
-                    }.awaitAll()
+                        }.awaitAll()
+                    }
 
                     updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, statusText = "Saving to Movies/Brow...") }
                     saved = writeToMovies(finalFileName, mime) { out ->
@@ -316,28 +340,30 @@ class MediaDownloadManager(
                 // Turbo 8 concurrent Firefox HTTP/2 streams
                 val semaphore = Semaphore(8)
 
-                val segmentFiles = parsed.segments.mapIndexed { idx, seg ->
-                    async(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            val raw = fetchBytesWithRetry(seg.url, effHeaders)
-                            val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders)
-                            val segFile = File(tempDir, "seg_${idx.toString().padStart(6, '0')}.bin")
-                            segFile.writeBytes(decrypted)
-                            val done = completed.incrementAndGet()
-                            val bytesSoFar = totalBytes.addAndGet(decrypted.size.toLong())
-                            val p = (done.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.95f)
-                            val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
-                            val speedMbps = (bytesSoFar / (1024.0 * 1024.0)) / elapsedSec
-                            updateTask(taskId) {
-                                it.copy(
-                                    progress = p,
-                                    statusText = "$done/$totalSegments (${(p * 100).toInt()}%) • ${String.format("%.1f", speedMbps)} MB/s"
-                                )
+                val segmentFiles = coroutineScope {
+                    parsed.segments.mapIndexed { idx, seg ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val raw = fetchBytesWithRetry(seg.url, effHeaders)
+                                val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders)
+                                val segFile = File(tempDir, "seg_${idx.toString().padStart(6, '0')}.bin")
+                                segFile.writeBytes(decrypted)
+                                val done = completed.incrementAndGet()
+                                val bytesSoFar = totalBytes.addAndGet(decrypted.size.toLong())
+                                val p = (done.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.95f)
+                                val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                                val speedMbps = (bytesSoFar / (1024.0 * 1024.0)) / elapsedSec
+                                updateTask(taskId) {
+                                    it.copy(
+                                        progress = p,
+                                        statusText = "$done/$totalSegments (${(p * 100).toInt()}%) • ${String.format("%.1f", speedMbps)} MB/s"
+                                    )
+                                }
+                                segFile
                             }
-                            segFile
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
 
                 updateTask(taskId) {
                     it.copy(

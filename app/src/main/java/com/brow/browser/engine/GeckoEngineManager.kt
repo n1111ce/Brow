@@ -440,7 +440,8 @@ class GeckoEngineManager(
         onCanGoBackChange: (Boolean) -> Unit,
         onCanGoForwardChange: (Boolean) -> Unit,
         onNewTabRequest: (String) -> Unit,
-        onLoadError: (url: String?, errorMessage: String) -> Unit
+        onLoadError: (url: String?, errorMessage: String) -> Unit,
+        onContextMenu: (linkUrl: String?, srcUrl: String?, title: String?) -> Unit
     ): GeckoSession {
         sessions[tabId]?.let { return it }
 
@@ -506,6 +507,19 @@ class GeckoEngineManager(
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!title.isNullOrBlank()) {
                     onTitleChange(title)
+                }
+            }
+
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                val link = element.linkUri?.takeIf { it.isNotBlank() }
+                val src = element.srcUri?.takeIf { it.isNotBlank() }
+                if (link != null || src != null) {
+                    onContextMenu(link, src, element.title?.takeIf { it.isNotBlank() })
                 }
             }
         }

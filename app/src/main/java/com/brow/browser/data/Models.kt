@@ -134,3 +134,9 @@ data class AddonUiState(
     val isBusy: Boolean = false,
     val statusText: String = "Tap to install & enable"
 )
+
+data class LinkContextMenuData(
+    val linkUrl: String?,
+    val srcUrl: String?,
+    val title: String?
+)
