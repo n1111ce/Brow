@@ -10,6 +10,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.brow.browser.BrowApp
+import com.brow.browser.data.BlockedPopupEvent
 import com.brow.browser.data.BrowRepository
 import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.DownloadTask
@@ -56,6 +57,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val adguardState = geckoEngine.adguardState
     val learnedAdDomains: StateFlow<Set<String>> = adBlockRuleStore.blockedDomains
     val blockPopups: StateFlow<Boolean> = adBlockRuleStore.blockPopups
+    val allowedPopupOrigins: StateFlow<Set<String>> = adBlockRuleStore.allowedPopupOrigins
 
     private val _adBlockEnabled = MutableStateFlow(true)
     val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
@@ -97,6 +99,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _contextMenuData = MutableStateFlow<LinkContextMenuData?>(null)
     val contextMenuData: StateFlow<LinkContextMenuData?> = _contextMenuData.asStateFlow()
+
+    private val _lastBlockedPopup = MutableStateFlow<BlockedPopupEvent?>(null)
+    val lastBlockedPopup: StateFlow<BlockedPopupEvent?> = _lastBlockedPopup.asStateFlow()
+
+    private var popupDismissJob: kotlinx.coroutines.Job? = null
 
     private val autoInspectedHlsIds = mutableSetOf<String>()
 
@@ -173,10 +180,17 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Notify user subtly when an ad popup/learned domain is blocked
+        // Surface blocked popups as an interactive banner (auto-dismisses after 7s)
         viewModelScope.launch {
-            geckoEngine.popupBlockedFlow.collect { domain ->
-                Toast.makeText(app, "Blocked ad popup: $domain", Toast.LENGTH_SHORT).show()
+            geckoEngine.popupBlockedFlow.collect { event ->
+                _lastBlockedPopup.value = event
+                popupDismissJob?.cancel()
+                popupDismissJob = launch {
+                    kotlinx.coroutines.delay(7000)
+                    if (_lastBlockedPopup.value == event) {
+                        _lastBlockedPopup.value = null
+                    }
+                }
             }
         }
 
@@ -189,6 +203,34 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
         // Silent OTA check on startup
         checkForUpdates(silent = true)
+    }
+
+    fun openBlockedPopupOnce() {
+        val event = _lastBlockedPopup.value ?: return
+        _lastBlockedPopup.value = null
+        popupDismissJob?.cancel()
+        openUrlInNewTab(event.popupUrl)
+    }
+
+    fun allowPopupsForBlockedSource() {
+        val event = _lastBlockedPopup.value ?: return
+        _lastBlockedPopup.value = null
+        popupDismissJob?.cancel()
+        if (event.sourceDomain.isNotBlank()) {
+            adBlockRuleStore.allowPopupOrigin(event.sourceDomain)
+            Toast.makeText(app, "Allowed popups for ${event.sourceDomain}", Toast.LENGTH_SHORT).show()
+        }
+        openUrlInNewTab(event.popupUrl)
+    }
+
+    fun dismissBlockedPopup() {
+        _lastBlockedPopup.value = null
+        popupDismissJob?.cancel()
+    }
+
+    fun clearAllowedPopupOrigins() {
+        adBlockRuleStore.clearAllowedPopupOrigins()
+        Toast.makeText(app, "Cleared allowed popup sites", Toast.LENGTH_SHORT).show()
     }
 
     fun getActiveTab(): TabItem? {

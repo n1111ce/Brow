@@ -146,3 +146,9 @@ data class LinkContextMenuData(
     val srcUrl: String?,
     val title: String?
 )
+
+data class BlockedPopupEvent(
+    val popupUrl: String,
+    val popupDomain: String,
+    val sourceDomain: String
+)

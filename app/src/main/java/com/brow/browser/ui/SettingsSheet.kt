@@ -63,6 +63,7 @@ fun SettingsSheet(
     adguardState: AddonUiState,
     blockPopups: Boolean,
     learnedAdDomainsCount: Int,
+    allowedPopupOriginsCount: Int,
     updateInfo: UpdateInfo?,
     otaProgress: Float?,
     otaStatusMessage: String?,
@@ -76,6 +77,7 @@ fun SettingsSheet(
     onToggleAdguard: (Boolean) -> Unit,
     onToggleBlockPopups: (Boolean) -> Unit,
     onClearLearnedAdDomains: () -> Unit,
+    onClearAllowedPopupOrigins: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onDebugSite: () -> Unit,
@@ -283,6 +285,24 @@ fun SettingsSheet(
                                 fontSize = 12.sp
                             )
                             TextButton(onClick = onClearLearnedAdDomains) {
+                                Text("Clear", color = AccentRed, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (allowedPopupOriginsCount > 0) {
+                        HorizontalDivider(color = SurfaceSlate)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Popups Allowed Sites: $allowedPopupOriginsCount",
+                                color = AccentGreen,
+                                fontSize = 12.sp
+                            )
+                            TextButton(onClick = onClearAllowedPopupOrigins) {
                                 Text("Clear", color = AccentRed, fontSize = 12.sp)
                             }
                         }

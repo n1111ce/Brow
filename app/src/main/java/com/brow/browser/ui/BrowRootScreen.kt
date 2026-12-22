@@ -28,13 +28,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
@@ -63,6 +63,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -102,6 +104,7 @@ fun BrowRootScreen(
     val adguardState by viewModel.adguardState.collectAsState()
     val blockPopups by viewModel.blockPopups.collectAsState()
     val learnedAdDomains by viewModel.learnedAdDomains.collectAsState()
+    val allowedPopupOrigins by viewModel.allowedPopupOrigins.collectAsState()
     val detectedMedia by viewModel.detectedMedia.collectAsState()
     val downloads by viewModel.downloads.collectAsState()
     val hlsVariantsMap by viewModel.hlsVariantsMap.collectAsState()
@@ -114,6 +117,7 @@ fun BrowRootScreen(
     val otaProgress by viewModel.otaProgress.collectAsState()
     val otaStatusMessage by viewModel.otaStatusMessage.collectAsState()
     val contextMenuData by viewModel.contextMenuData.collectAsState()
+    val lastBlockedPopup by viewModel.lastBlockedPopup.collectAsState()
 
     val activeTab = tabs.find { it.id == activeTabId }
     val activeSession = activeTabId?.let { viewModel.getSession(it) }
@@ -124,6 +128,7 @@ fun BrowRootScreen(
     var showMediaSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
+    val urlFocusRequester = remember { FocusRequester() }
     val context = LocalContext.current
 
     fun collapseUrlEditor() {
@@ -135,6 +140,15 @@ fun BrowRootScreen(
     LaunchedEffect(activeTab?.url, showDashboard) {
         if (!isUrlEditing) {
             urlBarText = if (showDashboard) "" else (activeTab?.url ?: "")
+        }
+    }
+
+    LaunchedEffect(isUrlEditing) {
+        if (isUrlEditing) {
+            try {
+                urlFocusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -207,13 +221,17 @@ fun BrowRootScreen(
                 Spacer(modifier = Modifier.width(6.dp))
             }
 
-            // Address / Search Textbox
+            // Address / Search Textbox (hides https://www. when not editing for maximum clarity!)
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .height(40.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(SurfaceElevated)
+                    .clickable(enabled = !isUrlEditing) {
+                        urlBarText = if (showDashboard) "" else (activeTab?.url ?: "")
+                        isUrlEditing = true
+                    }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -221,34 +239,46 @@ fun BrowRootScreen(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart
                 ) {
-                    BasicTextField(
-                        value = urlBarText,
-                        onValueChange = { urlBarText = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
-                        cursorBrush = SolidColor(AccentOrange),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(
-                            onGo = {
-                                if (urlBarText.isNotBlank()) {
-                                    isUrlEditing = false
-                                    focusManager.clearFocus()
-                                    viewModel.openUrlInActiveOrNewTab(urlBarText)
+                    if (isUrlEditing) {
+                        BasicTextField(
+                            value = urlBarText,
+                            onValueChange = { urlBarText = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                            cursorBrush = SolidColor(AccentOrange),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(
+                                onGo = {
+                                    if (urlBarText.isNotBlank()) {
+                                        isUrlEditing = false
+                                        focusManager.clearFocus()
+                                        viewModel.openUrlInActiveOrNewTab(urlBarText)
+                                    }
                                 }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(urlFocusRequester)
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) isUrlEditing = true
+                                },
+                            decorationBox = { inner ->
+                                if (urlBarText.isEmpty()) {
+                                    Text("Search or enter URL...", color = TextSecondary, fontSize = 13.sp)
+                                }
+                                inner()
                             }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { state ->
-                                if (state.isFocused) isUrlEditing = true
-                            },
-                        decorationBox = { inner ->
-                            if (urlBarText.isEmpty()) {
-                                Text("Search or enter URL...", color = TextSecondary, fontSize = 13.sp)
-                            }
-                            inner()
-                        }
-                    )
+                        )
+                    } else {
+                        val displayUrl = if (showDashboard) "" else formatDisplayUrl(activeTab?.url ?: "")
+                        Text(
+                            text = displayUrl.ifBlank { "Search or enter URL..." },
+                            color = if (displayUrl.isBlank()) TextSecondary else TextPrimary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 if (isUrlEditing && urlBarText.isNotEmpty()) {
                     ToolbarIcon(
@@ -395,6 +425,51 @@ fun BrowRootScreen(
                 color = AccentOrange,
                 trackColor = SurfaceSlate
             )
+        }
+
+        // Interactive Blocked Popup Banner (Open once, Allow site, or Dismiss)
+        if (lastBlockedPopup != null && !showDashboard) {
+            val popup = lastBlockedPopup!!
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceElevated)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Blocked: ${popup.popupDomain}",
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { viewModel.openBlockedPopupOnce() },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text("Open", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (popup.sourceDomain.isNotBlank()) {
+                    TextButton(
+                        onClick = { viewModel.allowPopupsForBlockedSource() },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("Allow site", color = AccentOrange, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                ToolbarIcon(
+                    icon = Icons.Default.Close,
+                    tooltip = "Dismiss",
+                    tint = TextSecondary,
+                    size = 26.dp,
+                    iconSize = 16.dp,
+                    onClick = { viewModel.dismissBlockedPopup() }
+                )
+            }
         }
 
         // Main Content Area
@@ -546,6 +621,7 @@ fun BrowRootScreen(
             adguardState = adguardState,
             blockPopups = blockPopups,
             learnedAdDomainsCount = learnedAdDomains.size,
+            allowedPopupOriginsCount = allowedPopupOrigins.size,
             updateInfo = updateInfo,
             otaProgress = otaProgress,
             otaStatusMessage = otaStatusMessage,
@@ -559,6 +635,7 @@ fun BrowRootScreen(
             onToggleAdguard = { viewModel.toggleAdguard(it) },
             onToggleBlockPopups = { viewModel.toggleBlockPopups(it) },
             onClearLearnedAdDomains = { viewModel.clearLearnedAdDomains() },
+            onClearAllowedPopupOrigins = { viewModel.clearAllowedPopupOrigins() },
             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
             onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
             onDebugSite = {
@@ -606,7 +683,7 @@ fun BrowRootScreen(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 ContextMenuActionRow(
-                    icon = Icons.Default.OpenInNew,
+                    icon = Icons.AutoMirrored.Filled.OpenInNew,
                     label = "Open in new tab",
                     onClick = {
                         viewModel.dismissContextMenu()
@@ -795,4 +872,16 @@ private fun VpnKillSwitchGate(
             Text("Back to Saved Sites", color = TextSecondary)
         }
     }
+}
+
+private fun formatDisplayUrl(rawUrl: String): String {
+    if (rawUrl.isBlank()) return ""
+    var cleaned = rawUrl.trim()
+        .removePrefix("https://")
+        .removePrefix("http://")
+        .removePrefix("www.")
+    if (cleaned.endsWith("/") && cleaned.count { it == '/' } == 1) {
+        cleaned = cleaned.dropLast(1)
+    }
+    return cleaned
 }

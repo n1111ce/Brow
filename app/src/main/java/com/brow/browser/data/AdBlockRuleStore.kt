@@ -25,6 +25,30 @@ class AdBlockRuleStore(context: Context) {
     )
     val blockPopups: StateFlow<Boolean> = _blockPopups.asStateFlow()
 
+    private val _allowedPopupOrigins = MutableStateFlow(
+        prefs.getStringSet(KEY_ALLOWED_POPUP_ORIGINS, emptySet())?.toSet() ?: emptySet()
+    )
+    val allowedPopupOrigins: StateFlow<Set<String>> = _allowedPopupOrigins.asStateFlow()
+
+    fun allowPopupOrigin(domain: String) {
+        val norm = normalizeHost(domain)
+        if (norm.isBlank() || norm == "other") return
+        val updated = _allowedPopupOrigins.value + norm
+        prefs.edit().putStringSet(KEY_ALLOWED_POPUP_ORIGINS, updated).apply()
+        _allowedPopupOrigins.value = updated
+    }
+
+    fun isPopupOriginAllowed(domain: String): Boolean {
+        val norm = normalizeHost(domain)
+        if (norm.isBlank() || norm == "other") return false
+        return _allowedPopupOrigins.value.any { norm == it || norm.endsWith(".$it") }
+    }
+
+    fun clearAllowedPopupOrigins() {
+        prefs.edit().remove(KEY_ALLOWED_POPUP_ORIGINS).apply()
+        _allowedPopupOrigins.value = emptySet()
+    }
+
     fun addBlockedDomains(domains: Collection<String>): List<String> {
         val cleaned = domains
             .map { normalizeHost(it) }
@@ -76,5 +100,6 @@ class AdBlockRuleStore(context: Context) {
     companion object {
         private const val KEY_DOMAINS = "learned_ad_domains"
         private const val KEY_BLOCK_POPUPS = "block_cross_domain_popups"
+        private const val KEY_ALLOWED_POPUP_ORIGINS = "allowed_popup_origins"
     }
 }

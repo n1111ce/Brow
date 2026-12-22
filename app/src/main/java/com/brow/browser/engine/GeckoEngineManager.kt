@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.Log
 import com.brow.browser.data.AdBlockRuleStore
 import com.brow.browser.data.AddonUiState
+import com.brow.browser.data.BlockedPopupEvent
 import com.brow.browser.data.BrowRepository
 import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.MediaKind
@@ -62,8 +63,8 @@ class GeckoEngineManager(
     private val _debugSnapshotFlow = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val debugSnapshotFlow: SharedFlow<String> = _debugSnapshotFlow.asSharedFlow()
 
-    private val _popupBlockedFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
-    val popupBlockedFlow: SharedFlow<String> = _popupBlockedFlow.asSharedFlow()
+    private val _popupBlockedFlow = MutableSharedFlow<BlockedPopupEvent>(extraBufferCapacity = 4)
+    val popupBlockedFlow: SharedFlow<BlockedPopupEvent> = _popupBlockedFlow.asSharedFlow()
 
     private val _ublockState = MutableStateFlow(
         AddonUiState(
@@ -545,7 +546,15 @@ class GeckoEngineManager(
                     // Block user-trained ad domains before they can even start loading
                     if (adBlockRuleStore.isUrlBlocked(uri)) {
                         _adBlockedCount.update { it + 1 }
-                        _popupBlockedFlow.tryEmit(BrowRepository.extractDomain(uri))
+                        val currentUrl = sessionCurrentUrls[tabId] ?: ""
+                        val currentDomain = if (currentUrl.isNotBlank()) BrowRepository.extractDomain(currentUrl) else ""
+                        _popupBlockedFlow.tryEmit(
+                            BlockedPopupEvent(
+                                popupUrl = uri,
+                                popupDomain = BrowRepository.extractDomain(uri),
+                                sourceDomain = currentDomain
+                            )
+                        )
                         return GeckoResult.fromValue(AllowOrDeny.DENY)
                     }
                 }
@@ -564,19 +573,32 @@ class GeckoEngineManager(
                     // Always block learned ad domains
                     if (adBlockRuleStore.isUrlBlocked(uri)) {
                         _adBlockedCount.update { it + 1 }
-                        _popupBlockedFlow.tryEmit(targetDomain)
+                        _popupBlockedFlow.tryEmit(
+                            BlockedPopupEvent(
+                                popupUrl = uri,
+                                popupDomain = targetDomain,
+                                sourceDomain = currentDomain
+                            )
+                        )
                         return GeckoResult.fromValue(null)
                     }
 
-                    // Block unwanted cross-domain popups/popunders spawned by page clicks
+                    // Block unwanted cross-domain popups unless user allowed popups on this site
                     if (
                         adBlockRuleStore.blockPopups.value &&
                         currentDomain.isNotBlank() &&
+                        !adBlockRuleStore.isPopupOriginAllowed(currentDomain) &&
                         targetDomain != currentDomain &&
                         !targetDomain.endsWith(".$currentDomain")
                     ) {
                         _adBlockedCount.update { it + 1 }
-                        _popupBlockedFlow.tryEmit(targetDomain)
+                        _popupBlockedFlow.tryEmit(
+                            BlockedPopupEvent(
+                                popupUrl = uri,
+                                popupDomain = targetDomain,
+                                sourceDomain = currentDomain
+                            )
+                        )
                         return GeckoResult.fromValue(null)
                     }
                 }
