@@ -124,7 +124,12 @@ data class UpdateInfo(
     val latestVersionCode: Int,
     val apkDownloadUrl: String,
     val releaseNotes: String,
-    val isUpdateAvailable: Boolean
+    val isUpdateAvailable: Boolean,
+    val apkSha256: String? = null,
+    val apkSizeBytes: Long = -1L,
+    val deltaFromVersionCode: Int = -1,
+    val deltaDownloadUrl: String? = null,
+    val deltaSizeBytes: Long = -1L
 )
 
 data class AddonUiState(

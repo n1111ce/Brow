@@ -515,16 +515,18 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         if (info.apkDownloadUrl.isBlank()) return
         viewModelScope.launch {
             _otaProgress.value = 0f
-            _otaStatusMessage.value = "Downloading v${info.latestVersionName}..."
-            val res = otaUpdater.downloadApk(info.apkDownloadUrl) { p ->
-                _otaProgress.value = p
-            }
+            _otaStatusMessage.value = "Preparing update v${info.latestVersionName}..."
+            val res = otaUpdater.downloadOrPatchUpdate(
+                info = info,
+                onStatus = { status -> _otaStatusMessage.value = status },
+                onProgress = { p -> _otaProgress.value = p }
+            )
             _otaProgress.value = null
             res.onSuccess { file ->
                 _otaStatusMessage.value = "Opening installer..."
                 otaUpdater.installApk(file)
             }.onFailure { err ->
-                _otaStatusMessage.value = "Download failed: ${err.message}"
+                _otaStatusMessage.value = "Update failed: ${err.message}"
             }
         }
     }

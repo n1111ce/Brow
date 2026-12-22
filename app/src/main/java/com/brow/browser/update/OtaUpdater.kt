@@ -43,14 +43,20 @@ class OtaUpdater(private val context: Context) {
                 val assets = json.optJSONArray("assets")
 
                 var apkUrl = ""
+                var apkSize = -1L
                 var versionJsonUrl = ""
+                val assetUrlByName = mutableMapOf<String, Pair<String, Long>>()
+
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
                         val a = assets.getJSONObject(i)
                         val name = a.optString("name", "")
                         val dl = a.optString("browser_download_url", "")
+                        val size = a.optLong("size", -1L)
+                        assetUrlByName[name] = dl to size
                         if (name.endsWith(".apk", ignoreCase = true) && apkUrl.isBlank()) {
                             apkUrl = dl
+                            apkSize = size
                         }
                         if (name.equals("version.json", ignoreCase = true)) {
                             versionJsonUrl = dl
@@ -60,6 +66,10 @@ class OtaUpdater(private val context: Context) {
 
                 var remoteCode = parseVersionCodeFromTag(tag)
                 var remoteName = tag.removePrefix("v")
+                var apkSha256: String? = null
+                var deltaFromCode = -1
+                var deltaUrl: String? = null
+                var deltaSize = -1L
 
                 if (versionJsonUrl.isNotBlank()) {
                     try {
@@ -69,6 +79,15 @@ class OtaUpdater(private val context: Context) {
                                 val vJson = JSONObject(vResp.body?.string() ?: "{}")
                                 remoteCode = vJson.optInt("versionCode", remoteCode)
                                 remoteName = vJson.optString("versionName", remoteName)
+                                apkSha256 = vJson.optString("apkSha256", "").ifBlank { null }
+                                deltaFromCode = vJson.optInt("deltaFromVersionCode", -1)
+                                val deltaName = vJson.optString("deltaFileName", "")
+                                if (deltaName.isNotBlank()) {
+                                    assetUrlByName[deltaName]?.let { (url, size) ->
+                                        deltaUrl = url
+                                        deltaSize = size
+                                    }
+                                }
                             }
                         }
                     } catch (_: Exception) {
@@ -82,7 +101,12 @@ class OtaUpdater(private val context: Context) {
                         latestVersionCode = remoteCode,
                         apkDownloadUrl = apkUrl,
                         releaseNotes = body.ifBlank { "Bug fixes and improvements." },
-                        isUpdateAvailable = available
+                        isUpdateAvailable = available,
+                        apkSha256 = apkSha256,
+                        apkSizeBytes = apkSize,
+                        deltaFromVersionCode = deltaFromCode,
+                        deltaDownloadUrl = deltaUrl,
+                        deltaSizeBytes = deltaSize
                     )
                 )
             }
@@ -91,43 +115,98 @@ class OtaUpdater(private val context: Context) {
         }
     }
 
-    suspend fun downloadApk(
-        apkUrl: String,
+    /**
+     * Smart OTA download:
+     * 1. If a matching BSDIFF40 delta patch exists for the currently installed versionCode,
+     *    downloads only the tiny ~1-3 MB patch, applies it to base.apk, and verifies SHA-256.
+     * 2. Automatically falls back to the full APK if skipped versions or verification fails.
+     */
+    suspend fun downloadOrPatchUpdate(
+        info: UpdateInfo,
+        onStatus: (String) -> Unit,
         onProgress: (Float) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        try {
-            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val outFile = File(dir, "Brow-update.apk")
-            if (outFile.exists()) outFile.delete()
+        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val outApk = File(dir, "Brow-update.apk")
+        if (outApk.exists()) outApk.delete()
 
-            val req = Request.Builder()
-                .url(apkUrl)
-                .header("User-Agent", "Brow-Android/${BuildConfig.VERSION_NAME}")
-                .build()
+        val canUseDelta = info.deltaFromVersionCode == BuildConfig.VERSION_CODE &&
+            !info.deltaDownloadUrl.isNullOrBlank() &&
+            !info.apkSha256.isNullOrBlank()
 
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("APK download HTTP ${resp.code}")
-                val body = resp.body ?: throw IllegalStateException("Empty APK body")
-                val total = body.contentLength()
-                body.byteStream().use { input ->
-                    FileOutputStream(outFile).use { output ->
-                        val buf = ByteArray(32 * 1024)
-                        var copied = 0L
-                        var read: Int
-                        while (input.read(buf).also { read = it } != -1) {
-                            output.write(buf, 0, read)
-                            copied += read
-                            if (total > 0) {
-                                onProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
-                            }
+        if (canUseDelta) {
+            val baseApk = File(context.applicationInfo.sourceDir)
+            if (baseApk.exists() && baseApk.canRead()) {
+                val patchFile = File(dir, "Brow-delta.bsdiff")
+                try {
+                    val sizeMb = if (info.deltaSizeBytes > 0) {
+                        String.format(" (%.1f MB)", info.deltaSizeBytes / (1024.0 * 1024.0))
+                    } else ""
+                    onStatus("Downloading delta patch$sizeMb...")
+                    downloadFile(info.deltaDownloadUrl!!, patchFile) { p ->
+                        onProgress(p * 0.65f)
+                    }
+
+                    onStatus("Applying delta patch locally...")
+                    BsPatch.applyPatch(baseApk, patchFile, outApk) { p ->
+                        onProgress(0.65f + p * 0.30f)
+                    }
+
+                    onStatus("Verifying APK integrity...")
+                    val actualSha = BsPatch.sha256Hex(outApk)
+                    if (actualSha.equals(info.apkSha256, ignoreCase = true)) {
+                        patchFile.delete()
+                        onProgress(1f)
+                        return@withContext Result.success(outApk)
+                    } else {
+                        outApk.delete()
+                    }
+                } catch (_: Exception) {
+                    outApk.delete()
+                } finally {
+                    patchFile.delete()
+                }
+            }
+        }
+
+        // Full APK fallback
+        val fullMb = if (info.apkSizeBytes > 0) {
+            String.format(" (%.0f MB)", info.apkSizeBytes / (1024.0 * 1024.0))
+        } else ""
+        onStatus("Downloading full v${info.latestVersionName}$fullMb...")
+        return@withContext try {
+            downloadFile(info.apkDownloadUrl, outApk, onProgress)
+            onProgress(1f)
+            Result.success(outApk)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun downloadFile(url: String, dest: File, onProgress: (Float) -> Unit) {
+        if (dest.exists()) dest.delete()
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Brow-Android/${BuildConfig.VERSION_NAME}")
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Download HTTP ${resp.code}")
+            val body = resp.body ?: throw IllegalStateException("Empty response body")
+            val total = body.contentLength()
+            body.byteStream().use { input ->
+                FileOutputStream(dest).use { output ->
+                    val buf = ByteArray(32 * 1024)
+                    var copied = 0L
+                    var read: Int
+                    while (input.read(buf).also { read = it } != -1) {
+                        output.write(buf, 0, read)
+                        copied += read
+                        if (total > 0) {
+                            onProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
                         }
                     }
                 }
             }
-            onProgress(1f)
-            Result.success(outFile)
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 
@@ -146,7 +225,6 @@ class OtaUpdater(private val context: Context) {
     }
 
     private fun parseVersionCodeFromTag(tag: String): Int {
-        // Expects tags like v1.0.12 -> 12
         val parts = tag.removePrefix("v").split(".")
         return parts.lastOrNull()?.toIntOrNull() ?: 1
     }

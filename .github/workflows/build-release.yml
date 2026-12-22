@@ -25,6 +25,9 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Install bsdiff for Delta OTA patches
+        run: sudo apt-get update && sudo apt-get install -y bsdiff
+
       - name: Decode persistent release keystore
         run: |
           echo "${{ secrets.SIGNING_KEY_BASE64 }}" | base64 --decode > "${{ runner.temp }}/brow-release.jks"
@@ -43,24 +46,62 @@ jobs:
           echo "VERSION_NAME=$VERSION_NAME" >> $GITHUB_ENV
           ./gradlew assembleRelease -PVERSION_CODE=$VERSION_CODE -PVERSION_NAME=$VERSION_NAME --no-daemon
 
-      - name: Prepare OTA release assets
-        run: |
-          mkdir -p release-assets
-          cp app/build/outputs/apk/release/app-release.apk "release-assets/Brow-v${VERSION_NAME}.apk"
-          cat <<EOF > release-assets/version.json
-          {
-            "versionCode": ${VERSION_CODE},
-            "versionName": "${VERSION_NAME}"
-          }
-          EOF
-
-      - name: Publish GitHub Release for OTA Live Update
+      - name: Generate Delta OTA patch and version.json
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mkdir -p release-assets prev-release
+          NEW_APK="release-assets/Brow-v${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$NEW_APK"
+          APK_SHA256=$(sha256sum "$NEW_APK" | awk '{print $1}')
+          APK_SIZE=$(stat -c%s "$NEW_APK")
+
+          DELTA_FROM=-1
+          DELTA_FILE=""
+          DELTA_SIZE=-1
+
+          # Download previous latest release APK to generate a tiny ~1-3 MB BSDIFF40 delta patch
+          if gh release download --pattern "*.apk" --pattern "version.json" --dir prev-release 2>/dev/null; then
+            PREV_APK=$(ls prev-release/*.apk 2>/dev/null | head -n 1 || true)
+            PREV_CODE=$(jq -r '.versionCode // -1' prev-release/version.json 2>/dev/null || echo -1)
+            if [ -n "$PREV_APK" ] && [ "$PREV_CODE" -gt 0 ] && [ "$PREV_CODE" -lt "$VERSION_CODE" ]; then
+              DELTA_NAME="Brow-delta-${PREV_CODE}-to-${VERSION_CODE}.bsdiff"
+              echo "Generating BSDIFF40 delta patch from build $PREV_CODE -> $VERSION_CODE..."
+              if bsdiff "$PREV_APK" "$NEW_APK" "release-assets/$DELTA_NAME"; then
+                DELTA_SIZE=$(stat -c%s "release-assets/$DELTA_NAME")
+                # Only publish delta if it's genuinely much smaller than the full APK
+                if [ "$DELTA_SIZE" -lt $((APK_SIZE / 2)) ]; then
+                  DELTA_FROM=$PREV_CODE
+                  DELTA_FILE="$DELTA_NAME"
+                  echo "Delta patch ready: $DELTA_NAME ($DELTA_SIZE bytes vs full $APK_SIZE bytes)"
+                else
+                  rm -f "release-assets/$DELTA_NAME"
+                  DELTA_SIZE=-1
+                fi
+              fi
+            fi
+          fi
+
+          cat <<EOF > release-assets/version.json
+          {
+            "versionCode": ${VERSION_CODE},
+            "versionName": "${VERSION_NAME}",
+            "apkSha256": "${APK_SHA256}",
+            "apkSizeBytes": ${APK_SIZE},
+            "deltaFromVersionCode": ${DELTA_FROM},
+            "deltaFileName": "${DELTA_FILE}",
+            "deltaSizeBytes": ${DELTA_SIZE}
+          }
+          EOF
+          cat release-assets/version.json
+
+      - name: Publish GitHub Release for Delta & Full OTA Update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ASSETS=(release-assets/*)
           gh release create "v${VERSION_NAME}" \
-            "release-assets/Brow-v${VERSION_NAME}.apk" \
-            "release-assets/version.json" \
+            "${ASSETS[@]}" \
             --title "Brow v${VERSION_NAME}" \
-            --notes "Automated signed release build #${VERSION_CODE} for Samsung Android (arm64-v8a). Supports in-app OTA live updates with consistent signing." \
+            --notes "Automated signed release build #${VERSION_CODE} for Samsung Android (arm64-v8a). Includes Delta OTA patch for fast ~1-3 MB in-app updates." \
             --latest
