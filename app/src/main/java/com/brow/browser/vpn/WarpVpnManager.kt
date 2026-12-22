@@ -170,8 +170,9 @@ class WarpVpnManager(private val context: Context) {
                             continue
                         }
 
-                        // Verify real WireGuard handshake + DNS resolution inside the tunnel!
-                        val trace = verifyTunnelDnsAndTrace()
+                        // Verify real WireGuard handshake + DNS + warp=on inside the tunnel!
+                        val requireWarpFlag = profile.customConfig == null
+                        val trace = verifyTunnelDnsAndTrace(requireWarpFlag = requireWarpFlag)
                         if (trace != null) {
                             if (profile.customConfig == null) {
                                 registration.saveWorkingEndpoint(endpoint)
@@ -189,7 +190,9 @@ class WarpVpnManager(private val context: Context) {
                             }
                             return@launch
                         } else {
-                            lastErrorMsg = "No DNS/handshake response from $endpoint"
+                            val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
+                            val tx = try { backend.getStatistics(tunnel).totalTx() } catch (_: Exception) { 0L }
+                            lastErrorMsg = "WARP not verified on $endpoint (rx=${rx}B, tx=${tx}B)"
                         }
                     } catch (e: BadConfigException) {
                         _state.update {
@@ -229,17 +232,18 @@ class WarpVpnManager(private val context: Context) {
         }
     }
 
-    private suspend fun verifyTunnelDnsAndTrace(): TraceInfo? {
-        // Give Android's VpnService route table 500ms to bind, then verify real DNS + HTTPS
-        // using a fresh client with zero pooled pre-VPN sockets
-        delay(500)
+    private suspend fun verifyTunnelDnsAndTrace(requireWarpFlag: Boolean): TraceInfo? {
+        // Give Android's VpnService route table time to bind to our UID, then verify
+        // real DNS + HTTPS + warp=on using a fresh non-pooled client
         val freshHttp = OkHttpClient.Builder()
             .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .build()
 
-        for (attempt in 1..2) {
+        val delaysMs = longArrayOf(800L, 1000L, 1200L, 1500L)
+        for (waitMs in delaysMs) {
+            delay(waitMs)
             try {
                 val req = Request.Builder()
                     .url("https://www.cloudflare.com/cdn-cgi/trace")
@@ -259,6 +263,12 @@ class WarpVpnManager(private val context: Context) {
                         val colo = kv["colo"]
                         val warpFlag = kv["warp"]?.equals("on", ignoreCase = true) == true ||
                             kv["warp"]?.equals("plus", ignoreCase = true) == true
+
+                        // CRITICAL: Never accept warp=off (ISP IP bypass) as Connected!
+                        if (requireWarpFlag && !warpFlag) {
+                            return@use
+                        }
+
                         val countryLabel = if (!locCode.isNullOrBlank() && locCode.length == 2) {
                             val flag = countryCodeToFlag(locCode)
                             val name = Locale("", locCode).getDisplayCountry(Locale.ENGLISH).ifBlank { locCode }
@@ -275,13 +285,7 @@ class WarpVpnManager(private val context: Context) {
                     }
                 }
             } catch (_: Exception) {
-                // Check if WireGuard received any handshake bytes yet
-                val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
-                if (attempt == 1 && rx == 0L) {
-                    delay(1200)
-                } else if (attempt == 1) {
-                    delay(600)
-                }
+                // Continue polling until timeout
             }
         }
         return null
