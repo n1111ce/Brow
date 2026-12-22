@@ -452,6 +452,34 @@ class GeckoEngineManager(
         pushConfigToExtension()
     }
 
+    /**
+     * Immediately pauses and mutes all streaming video/audio across all open tabs & iframes
+     * when Safe Browsing locks (e.g., Bluetooth device disconnected), while keeping sessions
+     * and background downloads alive.
+     */
+    fun pauseAndMuteAllMedia() {
+        try {
+            nativePort?.postMessage(JSONObject().put("type", "pauseAllMedia"))
+        } catch (_: Exception) {
+        }
+        sessions.values.forEach { session ->
+            try {
+                session.setActive(false)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun resumeActiveSession(tabId: String?) {
+        if (tabId == null) return
+        sessions[tabId]?.let { session ->
+            try {
+                session.setActive(true)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun setActiveTab(tabId: String?) {
         val prevId = activeTabIdForExtensions
         if (prevId != null && prevId != tabId) {

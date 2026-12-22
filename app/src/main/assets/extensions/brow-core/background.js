@@ -35,6 +35,12 @@ function connectNative() {
         } else {
           postToNative({ type: "debugSiteResult", report: "No active web page open to debug." });
         }
+      } else if (msg.type === "pauseAllMedia") {
+        contentPorts.forEach((p) => {
+          try {
+            p.postMessage({ type: "pauseAllMedia" });
+          } catch (e) {}
+        });
       } else if (msg.type === "browserFetch" && msg.reqId && msg.url) {
         handleBrowserFetch(msg.reqId, msg.url, msg.referer || "", !!msg.asBase64);
       }
@@ -428,16 +434,21 @@ browser.webRequest.onHeadersReceived.addListener(
 );
 
 let activeContentPort = null;
+const contentPorts = new Set();
 
 browser.runtime.onConnect.addListener((cPort) => {
   if (cPort.name === "browContent") {
-    activeContentPort = cPort;
+    contentPorts.add(cPort);
+    if (!cPort.sender || cPort.sender.frameId === 0) {
+      activeContentPort = cPort;
+    }
     cPort.onMessage.addListener((msg) => {
       if (msg && msg.type === "debugSiteResult" && msg.report) {
         postToNative({ type: "debugSiteResult", report: msg.report });
       }
     });
     cPort.onDisconnect.addListener(() => {
+      contentPorts.delete(cPort);
       if (activeContentPort === cPort) activeContentPort = null;
     });
   }

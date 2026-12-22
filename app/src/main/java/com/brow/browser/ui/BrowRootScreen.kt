@@ -2,6 +2,7 @@ package com.brow.browser.ui
 
 import android.view.ViewGroup
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
@@ -94,10 +96,12 @@ import org.mozilla.geckoview.GeckoView
 @Composable
 fun BrowRootScreen(
     viewModel: BrowViewModel,
-    onRequestVpnConnect: () -> Unit
+    onRequestVpnConnect: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit
 ) {
     val sitesWithLinks by viewModel.sitesWithLinks.collectAsState()
     val vpnState by viewModel.vpnState.collectAsState()
+    val safeBrowsingState by viewModel.safeBrowsingState.collectAsState()
     val adBlockedCount by viewModel.adBlockedCount.collectAsState()
     val adBlockEnabled by viewModel.adBlockEnabled.collectAsState()
     val ublockState by viewModel.ublockState.collectAsState()
@@ -137,6 +141,11 @@ fun BrowRootScreen(
         urlBarText = if (showDashboard) "" else (activeTab?.url ?: "")
     }
 
+    // Swiping back while URL editor is open collapses it cleanly
+    BackHandler(enabled = isUrlEditing) {
+        collapseUrlEditor()
+    }
+
     LaunchedEffect(activeTab?.url, showDashboard) {
         if (!isUrlEditing) {
             urlBarText = if (showDashboard) "" else (activeTab?.url ?: "")
@@ -154,6 +163,18 @@ fun BrowRootScreen(
 
     val isKillSwitchBlocking = vpnState.killSwitchEnabled && vpnState.status != VpnStatus.CONNECTED
 
+    if (safeBrowsingState.isLocked) {
+        val activeDownloadsCount = downloads.count {
+            it.status == com.brow.browser.data.DownloadStatus.DOWNLOADING ||
+                it.status == com.brow.browser.data.DownloadStatus.MUXING
+        }
+        SafeBrowsingLockGate(
+            deviceName = safeBrowsingState.targetDeviceName ?: "Bluetooth device",
+            activeDownloadsCount = activeDownloadsCount,
+            onRecheck = { viewModel.safeBrowsingManager.refreshConnectionState() },
+            onOpenSettings = { showSettingsSheet = true }
+        )
+    } else {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -581,8 +602,9 @@ fun BrowRootScreen(
             }
         }
     }
+    }
 
-    if (showTabsSheet) {
+    if (showTabsSheet && !safeBrowsingState.isLocked) {
         TabsSheet(
             tabs = tabs,
             activeTabId = activeTabId,
@@ -594,7 +616,7 @@ fun BrowRootScreen(
         )
     }
 
-    if (showMediaSheet) {
+    if (showMediaSheet && !safeBrowsingState.isLocked) {
         MediaDownloaderSheet(
             detectedMedia = detectedMedia,
             hlsVariantsMap = hlsVariantsMap,
@@ -615,6 +637,7 @@ fun BrowRootScreen(
     if (showSettingsSheet) {
         SettingsSheet(
             vpnState = vpnState,
+            safeBrowsingState = safeBrowsingState,
             adBlockEnabled = adBlockEnabled,
             adBlockedCount = adBlockedCount,
             ublockState = ublockState,
@@ -630,6 +653,9 @@ fun BrowRootScreen(
             onToggleKillSwitch = { viewModel.toggleKillSwitch(it) },
             onSaveCustomWgConfig = { viewModel.vpnManager.saveCustomWireGuardConfig(it) },
             onResetAutoWarp = { viewModel.vpnManager.resetToAutoWarp() },
+            onToggleSafeBrowsing = { viewModel.safeBrowsingManager.setEnabled(it) },
+            onSelectBluetoothDevice = { viewModel.safeBrowsingManager.selectTargetDevice(it) },
+            onRequestBluetoothPermission = onRequestBluetoothPermission,
             onToggleAdBlock = { viewModel.toggleAdBlock(it) },
             onToggleUblock = { viewModel.toggleUblock(it) },
             onToggleAdguard = { viewModel.toggleAdguard(it) },
@@ -884,4 +910,73 @@ private fun formatDisplayUrl(rawUrl: String): String {
         cleaned = cleaned.dropLast(1)
     }
     return cleaned
+}
+
+@Composable
+private fun SafeBrowsingLockGate(
+    deviceName: String,
+    activeDownloadsCount: Int,
+    onRecheck: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgObsidian)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(76.dp)
+                .clip(CircleShape)
+                .background(AccentCyan.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Bluetooth,
+                contentDescription = "Bluetooth Safe Browsing",
+                tint = AccentCyan,
+                modifier = Modifier.size(38.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+        Text(
+            text = "Safe Browsing Active",
+            color = TextPrimary,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Connect \"$deviceName\" via Bluetooth to view Brow.\nStreaming audio & video have been paused.",
+            color = TextSecondary,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center
+        )
+        if (activeDownloadsCount > 0) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "$activeDownloadsCount background download${if (activeDownloadsCount == 1) "" else "s"} still running",
+                color = AccentGreen,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+        Button(
+            onClick = onRecheck,
+            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
+            modifier = Modifier.fillMaxWidth(0.7f).height(46.dp)
+        ) {
+            Text("Recheck Connection", color = BgObsidian, fontWeight = FontWeight.Bold)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        TextButton(onClick = onOpenSettings) {
+            Text("Safe Browsing Settings", color = TextSecondary, fontSize = 12.sp)
+        }
+    }
 }

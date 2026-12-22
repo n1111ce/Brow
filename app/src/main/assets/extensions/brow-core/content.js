@@ -402,16 +402,25 @@
     return lines.join("\n");
   }
 
-  // Connect to background.js so top-frame content script can respond to Debug Site requests
-  if (window === window.top) {
-    try {
-      const cPort = browser.runtime.connect({ name: "browContent" });
-      cPort.onMessage.addListener((msg) => {
-        if (msg && msg.type === "debugSite") {
-          const report = buildAnonymizedDebugReport();
-          cPort.postMessage({ type: "debugSiteResult", report: report });
-        }
-      });
-    } catch (e) {}
-  }
+  // Connect every frame to background.js so pauseAllMedia stops video/audio in nested iframes too;
+  // only top frame responds to debugSite requests.
+  try {
+    const cPort = browser.runtime.connect({ name: "browContent" });
+    cPort.onMessage.addListener((msg) => {
+      if (!msg) return;
+      if (msg.type === "pauseAllMedia") {
+        try {
+          document.querySelectorAll("video, audio").forEach((m) => {
+            try {
+              m.pause();
+              m.muted = true;
+            } catch (e) {}
+          });
+        } catch (e) {}
+      } else if (msg.type === "debugSite" && window === window.top) {
+        const report = buildAnonymizedDebugReport();
+        cPort.postMessage({ type: "debugSiteResult", report: report });
+      }
+    });
+  } catch (e) {}
 })();

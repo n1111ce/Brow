@@ -10,6 +10,7 @@ import com.brow.browser.data.BrowDatabase
 import com.brow.browser.data.BrowRepository
 import com.brow.browser.download.MediaDownloadManager
 import com.brow.browser.engine.GeckoEngineManager
+import com.brow.browser.safebrowsing.SafeBrowsingManager
 import com.brow.browser.update.OtaUpdater
 import com.brow.browser.vpn.WarpVpnManager
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -24,6 +25,7 @@ class BrowApp : Application() {
         BrowRepository(BrowDatabase.getInstance(this).savedSiteDao())
     }
     val adBlockRuleStore: AdBlockRuleStore by lazy { AdBlockRuleStore(this) }
+    val safeBrowsingManager: SafeBrowsingManager by lazy { SafeBrowsingManager(this) }
     val vpnManager: WarpVpnManager by lazy { WarpVpnManager(this) }
     val downloadManager: MediaDownloadManager by lazy {
         MediaDownloadManager(this) { geckoEngine }

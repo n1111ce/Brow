@@ -41,6 +41,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as BrowApp
     private val repo = app.repository
     val adBlockRuleStore = app.adBlockRuleStore
+    val safeBrowsingManager = app.safeBrowsingManager
     val vpnManager = app.vpnManager
     val geckoEngine = app.geckoEngine
     val downloadManager = app.downloadManager
@@ -50,6 +51,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val vpnState: StateFlow<VpnUiState> = vpnManager.state
+    val safeBrowsingState = safeBrowsingManager.state
     val adBlockedCount: StateFlow<Int> = geckoEngine.adBlockedCount
     val detectedMedia: StateFlow<List<DetectedMedia>> = geckoEngine.detectedMedia
     val downloads: StateFlow<List<DownloadTask>> = downloadManager.downloads
@@ -67,6 +69,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _activeTabId = MutableStateFlow<String?>(null)
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
+
+    // Tracks which tab opened a child tab so swipe-back returns cleanly to parent tab when history is empty
+    private val tabParentMap = mutableMapOf<String, String>()
 
     val isCurrentPageSaved: StateFlow<Boolean> = combine(
         sitesWithLinks,
@@ -201,6 +206,20 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Safe Browsing: shut streaming audio/video immediately when Bluetooth device disconnects
+        viewModelScope.launch {
+            var wasLocked = false
+            safeBrowsingState.collect { sb ->
+                if (sb.isLocked) {
+                    geckoEngine.pauseAndMuteAllMedia()
+                    wasLocked = true
+                } else if (wasLocked) {
+                    geckoEngine.resumeActiveSession(_activeTabId.value)
+                    wasLocked = false
+                }
+            }
+        }
+
         // Silent OTA check on startup
         checkForUpdates(silent = true)
     }
@@ -307,7 +326,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             _showDashboard.value = false
             return
         }
+        val parentId = if (!_showDashboard.value) _activeTabId.value else null
         val tabId = UUID.randomUUID().toString()
+        if (parentId != null) {
+            tabParentMap[tabId] = parentId
+        }
         val domain = BrowRepository.extractDomain(url)
         val tab = TabItem(id = tabId, url = url, title = domain, siteDomain = domain, isLoading = true)
         _tabs.update { it + tab }
@@ -391,10 +414,17 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun goBack(): Boolean {
+        if (safeBrowsingState.value.isLocked) return false
         if (_showDashboard.value) return false
         val active = getActiveTab() ?: return false
         if (active.canGoBack) {
             getActiveSession()?.goBack()
+            return true
+        }
+        // If this tab was opened from another tab, return to the parent tab cleanly
+        val parentId = tabParentMap.remove(active.id)
+        if (parentId != null && _tabs.value.any { it.id == parentId }) {
+            _activeTabId.value = parentId
             return true
         }
         _showDashboard.value = true

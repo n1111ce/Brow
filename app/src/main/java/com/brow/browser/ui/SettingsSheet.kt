@@ -1,5 +1,6 @@
 package com.brow.browser.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,6 +45,8 @@ import com.brow.browser.data.AddonUiState
 import com.brow.browser.data.UpdateInfo
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
+import com.brow.browser.safebrowsing.PairedBtDevice
+import com.brow.browser.safebrowsing.SafeBrowsingState
 import com.brow.browser.ui.theme.AccentCyan
 import com.brow.browser.ui.theme.AccentGreen
 import com.brow.browser.ui.theme.AccentOrange
@@ -57,6 +60,7 @@ import com.brow.browser.ui.theme.TextSecondary
 @Composable
 fun SettingsSheet(
     vpnState: VpnUiState,
+    safeBrowsingState: SafeBrowsingState,
     adBlockEnabled: Boolean,
     adBlockedCount: Int,
     ublockState: AddonUiState,
@@ -72,6 +76,9 @@ fun SettingsSheet(
     onToggleKillSwitch: (Boolean) -> Unit,
     onSaveCustomWgConfig: (String) -> Unit,
     onResetAutoWarp: () -> Unit,
+    onToggleSafeBrowsing: (Boolean) -> Unit,
+    onSelectBluetoothDevice: (PairedBtDevice) -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
     onToggleAdBlock: (Boolean) -> Unit,
     onToggleUblock: (Boolean) -> Unit,
     onToggleAdguard: (Boolean) -> Unit,
@@ -84,6 +91,7 @@ fun SettingsSheet(
     onDismiss: () -> Unit
 ) {
     var showCustomWgDialog by remember { mutableStateOf(false) }
+    var showBtPickerDialog by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
 
@@ -186,7 +194,77 @@ fun SettingsSheet(
             }
             }
 
-            // 2. Ad Blockers & Extensions (uBlock Origin + AdGuard + Brow Fast Blocker)
+            // 2. Safe Browsing (Bluetooth Device Lock)
+            item(key = "safe_browsing") {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Safe Browsing (Bluetooth Lock)",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    "Only view browser & play audio/video when your chosen Bluetooth device is connected",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = safeBrowsingState.enabled,
+                                onCheckedChange = { enable ->
+                                    if (enable && !safeBrowsingState.hasBluetoothPermission) {
+                                        onRequestBluetoothPermission()
+                                    }
+                                    onToggleSafeBrowsing(enable)
+                                }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        val deviceLabel = safeBrowsingState.targetDeviceName
+                        val statusText = when {
+                            !safeBrowsingState.hasBluetoothPermission -> "Bluetooth permission required"
+                            deviceLabel.isNullOrBlank() -> "No Bluetooth device selected"
+                            safeBrowsingState.isTargetConnected -> "$deviceLabel • Connected"
+                            else -> "$deviceLabel • Disconnected"
+                        }
+                        val statusColor = when {
+                            !safeBrowsingState.hasBluetoothPermission -> AccentOrange
+                            deviceLabel.isNullOrBlank() -> TextSecondary
+                            safeBrowsingState.isTargetConnected -> AccentGreen
+                            else -> AccentRed
+                        }
+                        Text(text = statusText, color = statusColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        FilledTonalButton(
+                            onClick = {
+                                onRequestBluetoothPermission()
+                                showBtPickerDialog = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (deviceLabel.isNullOrBlank()) "Pick Bluetooth Device" else "Change Bluetooth Device")
+                        }
+                    }
+                }
+            }
+
+            // 3. Ad Blockers & Extensions (uBlock Origin + AdGuard + Brow Fast Blocker)
             item(key = "adblockers") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
@@ -416,6 +494,64 @@ fun SettingsSheet(
             },
             dismissButton = {
                 TextButton(onClick = { showCustomWgDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBtPickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showBtPickerDialog = false },
+            containerColor = SurfaceSlate,
+            title = { Text("Select Bluetooth Device", color = TextPrimary) },
+            text = {
+                if (!safeBrowsingState.hasBluetoothPermission) {
+                    Text(
+                        "Grant Bluetooth permission first, then tap Pick Bluetooth Device again.",
+                        color = TextSecondary,
+                        fontSize = 13.sp
+                    )
+                } else if (safeBrowsingState.pairedDevices.isEmpty()) {
+                    Text(
+                        "No paired Bluetooth devices found. Turn Bluetooth ON and pair your earbuds/device in Samsung Settings first.",
+                        color = TextSecondary,
+                        fontSize = 13.sp
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        safeBrowsingState.pairedDevices.forEach { dev ->
+                            val isSelected = dev.address.equals(safeBrowsingState.targetDeviceAddress, ignoreCase = true)
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) AccentOrange.copy(alpha = 0.2f) else SurfaceElevated
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectBluetoothDevice(dev)
+                                        showBtPickerDialog = false
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        text = dev.name,
+                                        color = TextPrimary,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        text = dev.address,
+                                        color = TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBtPickerDialog = false }) { Text("Close") }
             }
         )
     }

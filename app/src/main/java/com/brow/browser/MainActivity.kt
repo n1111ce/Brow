@@ -53,6 +53,15 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* Permission granted or declined */ }
 
+    private val bluetoothPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.safeBrowsingManager.refreshConnectionState()
+        if (!granted) {
+            Toast.makeText(this, "Bluetooth permission needed for Safe Browsing", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(0xFF151B26.toInt()),
@@ -88,7 +97,8 @@ class MainActivity : ComponentActivity() {
 
                 BrowRootScreen(
                     viewModel = viewModel,
-                    onRequestVpnConnect = { requestVpnConnect() }
+                    onRequestVpnConnect = { requestVpnConnect() },
+                    onRequestBluetoothPermission = { requestBluetoothPermission() }
                 )
 
                 if (crashLogToShow != null) {
@@ -132,6 +142,23 @@ class MainActivity : ComponentActivity() {
         if (!data.isNullOrBlank() && (data.startsWith("http://") || data.startsWith("https://"))) {
             viewModel.openUrlInNewTab(data)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.safeBrowsingManager.refreshConnectionState()
+    }
+
+    private fun requestBluetoothPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                return
+            }
+        }
+        viewModel.safeBrowsingManager.refreshConnectionState()
     }
 
     private fun requestVpnConnect() {
