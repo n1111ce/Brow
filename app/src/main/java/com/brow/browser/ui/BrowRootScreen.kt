@@ -450,11 +450,19 @@ fun BrowRootScreen(
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(18.dp))
-                    Button(
-                        onClick = { viewModel.reload() },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
-                    ) {
-                        Text("Retry", fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { viewModel.reload() },
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                        ) {
+                            Text("Retry", fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(onClick = {
+                            viewModel.vpnManager.disconnect()
+                            onRequestVpnConnect()
+                        }) {
+                            Text("Reconnect WARP", color = AccentCyan)
+                        }
                     }
                 }
             } else if (activeSession != null) {

@@ -589,7 +589,16 @@ class GeckoEngineManager(
                 uri: String?,
                 error: WebRequestError
             ): GeckoResult<String> {
-                onLoadError(uri, "Page failed to load (code ${error.code})")
+                val reason = when (error.code) {
+                    WebRequestError.ERROR_UNKNOWN_HOST -> "DNS lookup failed — host not found (ERROR_UNKNOWN_HOST)"
+                    WebRequestError.ERROR_NET_TIMEOUT -> "Connection timed out (ERROR_NET_TIMEOUT)"
+                    WebRequestError.ERROR_NET_INTERRUPT -> "Network connection interrupted (ERROR_NET_INTERRUPT)"
+                    WebRequestError.ERROR_CONNECTION_REFUSED -> "Connection refused (ERROR_CONNECTION_REFUSED)"
+                    WebRequestError.ERROR_SECURITY_SSL,
+                    WebRequestError.ERROR_SECURITY_BAD_CERT -> "SSL/TLS security error (code ${error.code})"
+                    else -> "Page failed to load (code ${error.code})"
+                }
+                onLoadError(uri, reason)
                 return GeckoResult.fromValue(null)
             }
         }

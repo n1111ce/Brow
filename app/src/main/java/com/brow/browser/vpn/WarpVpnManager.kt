@@ -25,6 +25,14 @@ import java.io.StringReader
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+private data class TraceInfo(
+    val ip: String?,
+    val countryLabel: String,
+    val colo: String?,
+    val warpActive: Boolean,
+    val summary: String
+)
+
 class WarpVpnManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -32,8 +40,8 @@ class WarpVpnManager(private val context: Context) {
     private val prefs = context.getSharedPreferences("brow_vpn_settings", Context.MODE_PRIVATE)
     private val backend: GoBackend by lazy { GoBackend(context.applicationContext) }
     private val traceHttp = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
         .build()
 
     private val _state = MutableStateFlow(
@@ -46,18 +54,15 @@ class WarpVpnManager(private val context: Context) {
     )
     val state: StateFlow<VpnUiState> = _state.asStateFlow()
 
+    @Volatile
+    private var isVerifyingHandshake = false
+
     private val tunnel = object : Tunnel {
         override fun getName(): String = "brow_warp"
         override fun onStateChange(newState: Tunnel.State) {
-            _state.update { current ->
-                when (newState) {
-                    Tunnel.State.UP -> current.copy(
-                        status = VpnStatus.CONNECTED,
-                        statusMessage = current.exitCountry?.let { c ->
-                            "$c (${current.exitColo ?: "CF"}) • ${current.exitIp ?: ""}"
-                        } ?: "Connected • Checking IP & location..."
-                    )
-                    Tunnel.State.DOWN -> current.copy(
+            if (newState == Tunnel.State.DOWN && !isVerifyingHandshake) {
+                _state.update { current ->
+                    current.copy(
                         status = VpnStatus.DISCONNECTED,
                         statusMessage = "Disconnected",
                         exitIp = null,
@@ -65,11 +70,7 @@ class WarpVpnManager(private val context: Context) {
                         exitColo = null,
                         warpActive = false
                     )
-                    Tunnel.State.TOGGLE -> current
                 }
-            }
-            if (newState == Tunnel.State.UP) {
-                refreshExitInfo()
             }
         }
     }
@@ -108,136 +109,174 @@ class WarpVpnManager(private val context: Context) {
         }
     }
 
-    fun refreshExitInfo() {
+    fun connect() {
+        val currentStatus = _state.value.status
+        if (currentStatus == VpnStatus.CONNECTING || currentStatus == VpnStatus.REGISTERING) return
+
         scope.launch {
-            delay(700)
-            if (_state.value.status != VpnStatus.CONNECTED) return@launch
+            isVerifyingHandshake = true
+            try {
+                _state.update {
+                    it.copy(
+                        status = VpnStatus.REGISTERING,
+                        statusMessage = "Setting up Cloudflare WARP profile..."
+                    )
+                }
+
+                val profileResult = registration.getOrRegisterProfile()
+                val profile = profileResult.getOrElse { err ->
+                    _state.update {
+                        it.copy(
+                            status = VpnStatus.ERROR,
+                            statusMessage = "WARP setup failed: ${err.message ?: "Network error"}"
+                        )
+                    }
+                    return@launch
+                }
+
+                // Build ordered candidate endpoints (saved endpoint first, then official WARP multi-port fallbacks)
+                val endpointsToTry = if (profile.customConfig != null) {
+                    listOf(profile.endpoint)
+                } else {
+                    (listOf(profile.endpoint) + WarpRegistration.FALLBACK_ENDPOINTS).distinct()
+                }
+
+                var lastErrorMsg = "Handshake timed out (ISP may be blocking UDP)"
+                for (endpoint in endpointsToTry) {
+                    _state.update {
+                        it.copy(
+                            status = VpnStatus.CONNECTING,
+                            endpoint = endpoint,
+                            isCustomConfig = profile.customConfig != null,
+                            statusMessage = "Connecting & verifying DNS ($endpoint)..."
+                        )
+                    }
+
+                    try {
+                        // Cleanly tear down any previous attempt
+                        try {
+                            backend.setState(tunnel, Tunnel.State.DOWN, null)
+                        } catch (_: Exception) {
+                        }
+
+                        val ini = profile.toWireGuardIni(
+                            packageName = context.packageName,
+                            overrideEndpoint = if (profile.customConfig == null) endpoint else null
+                        )
+                        val wgConfig = Config.parse(BufferedReader(StringReader(ini)))
+                        val upState = backend.setState(tunnel, Tunnel.State.UP, wgConfig)
+                        if (upState != Tunnel.State.UP) {
+                            lastErrorMsg = "Tunnel failed to start on $endpoint"
+                            continue
+                        }
+
+                        // Verify real WireGuard handshake + DNS resolution inside the tunnel!
+                        val trace = verifyTunnelDnsAndTrace()
+                        if (trace != null) {
+                            if (profile.customConfig == null) {
+                                registration.saveWorkingEndpoint(endpoint)
+                            }
+                            _state.update {
+                                it.copy(
+                                    status = VpnStatus.CONNECTED,
+                                    endpoint = endpoint,
+                                    exitIp = trace.ip,
+                                    exitCountry = trace.countryLabel,
+                                    exitColo = trace.colo,
+                                    warpActive = trace.warpActive,
+                                    statusMessage = trace.summary
+                                )
+                            }
+                            return@launch
+                        } else {
+                            lastErrorMsg = "No DNS/handshake response from $endpoint"
+                        }
+                    } catch (e: BadConfigException) {
+                        _state.update {
+                            it.copy(
+                                status = VpnStatus.ERROR,
+                                statusMessage = "Config error: ${e.section}.${e.location} (${e.reason})"
+                            )
+                        }
+                        return@launch
+                    } catch (e: BackendException) {
+                        _state.update {
+                            it.copy(
+                                status = VpnStatus.ERROR,
+                                statusMessage = "VPN backend error: ${e.reason}"
+                            )
+                        }
+                        return@launch
+                    } catch (e: Exception) {
+                        lastErrorMsg = e.message ?: e.javaClass.simpleName
+                    }
+                }
+
+                // All endpoints failed handshake — cleanly shut down dead TUN so DNS isn't blackholed
+                try {
+                    backend.setState(tunnel, Tunnel.State.DOWN, null)
+                } catch (_: Exception) {
+                }
+                _state.update {
+                    it.copy(
+                        status = VpnStatus.ERROR,
+                        statusMessage = "WARP handshake failed: $lastErrorMsg"
+                    )
+                }
+            } finally {
+                isVerifyingHandshake = false
+            }
+        }
+    }
+
+    private suspend fun verifyTunnelDnsAndTrace(): TraceInfo? {
+        // Give Android's VpnService route table 400ms to bind, then verify real DNS + HTTPS through the tunnel
+        delay(400)
+        for (attempt in 1..2) {
             try {
                 val req = Request.Builder()
                     .url("https://www.cloudflare.com/cdn-cgi/trace")
                     .header("User-Agent", "Brow-Android")
                     .build()
                 traceHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val body = resp.body?.string() ?: return@use
-                    val kv = body.lineSequence()
-                        .mapNotNull { line ->
-                            val idx = line.indexOf('=')
-                            if (idx > 0) line.substring(0, idx) to line.substring(idx + 1).trim() else null
-                        }.toMap()
-
-                    val ip = kv["ip"]
-                    val locCode = kv["loc"]?.uppercase(Locale.US)
-                    val colo = kv["colo"]
-                    val warpFlag = kv["warp"]?.equals("on", ignoreCase = true) == true ||
-                        kv["warp"]?.equals("plus", ignoreCase = true) == true
-
-                    val countryLabel = if (!locCode.isNullOrBlank() && locCode.length == 2) {
-                        val flag = countryCodeToFlag(locCode)
-                        val name = Locale("", locCode).getDisplayCountry(Locale.ENGLISH).ifBlank { locCode }
-                        "$flag $name"
-                    } else {
-                        "Unknown"
-                    }
-
-                    val summary = buildString {
-                        append(countryLabel)
-                        if (!colo.isNullOrBlank()) append(" ($colo)")
-                        if (!ip.isNullOrBlank()) append(" • $ip")
-                    }
-
-                    _state.update { current ->
-                        if (current.status != VpnStatus.CONNECTED) current
-                        else current.copy(
-                            exitIp = ip,
-                            exitCountry = countryLabel,
-                            exitColo = colo,
-                            warpActive = warpFlag,
-                            statusMessage = summary
-                        )
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string() ?: ""
+                        val kv = body.lineSequence()
+                            .mapNotNull { line ->
+                                val idx = line.indexOf('=')
+                                if (idx > 0) line.substring(0, idx) to line.substring(idx + 1).trim() else null
+                            }.toMap()
+                        val ip = kv["ip"]
+                        val locCode = kv["loc"]?.uppercase(Locale.US)
+                        val colo = kv["colo"]
+                        val warpFlag = kv["warp"]?.equals("on", ignoreCase = true) == true ||
+                            kv["warp"]?.equals("plus", ignoreCase = true) == true
+                        val countryLabel = if (!locCode.isNullOrBlank() && locCode.length == 2) {
+                            val flag = countryCodeToFlag(locCode)
+                            val name = Locale("", locCode).getDisplayCountry(Locale.ENGLISH).ifBlank { locCode }
+                            "$flag $name"
+                        } else {
+                            "Unknown"
+                        }
+                        val summary = buildString {
+                            append(countryLabel)
+                            if (!colo.isNullOrBlank()) append(" ($colo)")
+                            if (!ip.isNullOrBlank()) append(" • $ip")
+                        }
+                        return TraceInfo(ip, countryLabel, colo, warpFlag, summary)
                     }
                 }
             } catch (_: Exception) {
-                // Keep connected status even if trace endpoint fails transiently
-            }
-        }
-    }
-
-    fun connect() {
-        val currentStatus = _state.value.status
-        if (currentStatus == VpnStatus.CONNECTING || currentStatus == VpnStatus.REGISTERING) return
-
-        scope.launch {
-            _state.update {
-                it.copy(
-                    status = VpnStatus.REGISTERING,
-                    statusMessage = "Setting up Cloudflare WARP profile..."
-                )
-            }
-
-            val profileResult = registration.getOrRegisterProfile()
-            val profile = profileResult.getOrElse { err ->
-                _state.update {
-                    it.copy(
-                        status = VpnStatus.ERROR,
-                        statusMessage = "WARP setup failed: ${err.message ?: "Network error"}"
-                    )
-                }
-                return@launch
-            }
-
-            _state.update {
-                it.copy(
-                    status = VpnStatus.CONNECTING,
-                    endpoint = profile.endpoint,
-                    isCustomConfig = profile.customConfig != null,
-                    statusMessage = "Connecting tunnel (${profile.endpoint})..."
-                )
-            }
-
-            try {
-                val ini = profile.toWireGuardIni(context.packageName)
-                val wgConfig = Config.parse(BufferedReader(StringReader(ini)))
-                val newState = backend.setState(tunnel, Tunnel.State.UP, wgConfig)
-                if (newState == Tunnel.State.UP) {
-                    _state.update {
-                        it.copy(
-                            status = VpnStatus.CONNECTED,
-                            statusMessage = "Connected • Checking IP & location..."
-                        )
-                    }
-                    refreshExitInfo()
-                } else {
-                    _state.update {
-                        it.copy(
-                            status = VpnStatus.ERROR,
-                            statusMessage = "Tunnel failed to come up"
-                        )
-                    }
-                }
-            } catch (e: BadConfigException) {
-                _state.update {
-                    it.copy(
-                        status = VpnStatus.ERROR,
-                        statusMessage = "Config error: ${e.section}.${e.location} (${e.reason})"
-                    )
-                }
-            } catch (e: BackendException) {
-                _state.update {
-                    it.copy(
-                        status = VpnStatus.ERROR,
-                        statusMessage = "VPN backend error: ${e.reason}"
-                    )
-                }
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        status = VpnStatus.ERROR,
-                        statusMessage = "VPN error: ${e.message ?: e.javaClass.simpleName}"
-                    )
+                // Check if WireGuard received any handshake bytes yet
+                val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
+                if (attempt == 1 && rx == 0L) {
+                    delay(1200)
+                } else if (attempt == 1) {
+                    delay(600)
                 }
             }
         }
+        return null
     }
 
     fun disconnect() {

@@ -23,7 +23,7 @@ data class WarpProfile(
     val endpoint: String,
     val customConfig: String? = null
 ) {
-    fun toWireGuardIni(packageName: String): String {
+    fun toWireGuardIni(packageName: String, overrideEndpoint: String? = null): String {
         if (!customConfig.isNullOrBlank()) {
             val normalized = customConfig.replace("AllowedApplications", "IncludedApplications", ignoreCase = true)
             return if (
@@ -45,18 +45,19 @@ data class WarpProfile(
                 append(if (addressV6.contains("/")) addressV6 else "$addressV6/128")
             }
         }
+        val activeEndpoint = overrideEndpoint?.takeIf { it.isNotBlank() } ?: endpoint
         return """
             [Interface]
             PrivateKey = $privateKey
             Address = $addresses
-            DNS = 1.1.1.1, 1.0.0.1
+            DNS = 1.1.1.1, 1.0.0.1, 2606:4700:4700::1111
             MTU = 1280
             IncludedApplications = $packageName
 
             [Peer]
             PublicKey = $peerPublicKey
             AllowedIPs = 0.0.0.0/0, ::/0
-            Endpoint = $endpoint
+            Endpoint = $activeEndpoint
             PersistentKeepalive = 25
         """.trimIndent()
     }
@@ -88,6 +89,10 @@ class WarpRegistration(context: Context) {
         val peerPub = prefs.getString("peer_pub", DEFAULT_WARP_PUBKEY) ?: DEFAULT_WARP_PUBKEY
         val endpoint = prefs.getString("endpoint", DEFAULT_WARP_ENDPOINT) ?: DEFAULT_WARP_ENDPOINT
         return WarpProfile(priv, v4, v6, peerPub, endpoint, null)
+    }
+
+    fun saveWorkingEndpoint(endpoint: String) {
+        prefs.edit().putString("endpoint", endpoint).apply()
     }
 
     fun saveCustomConfig(configIni: String) {
@@ -177,5 +182,12 @@ class WarpRegistration(context: Context) {
     companion object {
         const val DEFAULT_WARP_PUBKEY = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
         const val DEFAULT_WARP_ENDPOINT = "engage.cloudflareclient.com:2408"
+        val FALLBACK_ENDPOINTS = listOf(
+            "162.159.192.1:2408",
+            "162.159.192.1:500",
+            "162.159.192.1:4500",
+            "162.159.193.10:2408",
+            "162.159.193.10:1701"
+        )
     }
 }
