@@ -50,7 +50,7 @@ data class WarpProfile(
             [Interface]
             PrivateKey = $privateKey
             Address = $addresses
-            DNS = 1.1.1.1, 1.0.0.1, 2606:4700:4700::1111
+            DNS = 1.1.1.1, 1.0.0.1
             MTU = 1280
             IncludedApplications = $packageName
 
@@ -83,6 +83,10 @@ class WarpRegistration(context: Context) {
                 customConfig = custom
             )
         }
+        // Discard any legacy profile that was registered without PATCH warp_enabled=true
+        if (!prefs.getBoolean("warp_activated", false)) {
+            return null
+        }
         val priv = prefs.getString("priv_key", null) ?: return null
         val v4 = prefs.getString("addr_v4", null) ?: return null
         val v6 = prefs.getString("addr_v6", "") ?: ""
@@ -107,8 +111,10 @@ class WarpRegistration(context: Context) {
         prefs.edit().clear().apply()
     }
 
-    suspend fun getOrRegisterProfile(): Result<WarpProfile> = withContext(Dispatchers.IO) {
-        getSavedProfile()?.let { return@withContext Result.success(it) }
+    suspend fun getOrRegisterProfile(forceNew: Boolean = false): Result<WarpProfile> = withContext(Dispatchers.IO) {
+        if (!forceNew) {
+            getSavedProfile()?.let { return@withContext Result.success(it) }
+        }
 
         try {
             val keyPair = KeyPair()
@@ -128,12 +134,13 @@ class WarpRegistration(context: Context) {
                 put("locale", "en_US")
             }
 
+            val mediaType = "application/json; charset=UTF-8".toMediaType()
             val req = Request.Builder()
                 .url("https://api.cloudflareclient.com/v0a2158/reg")
                 .header("User-Agent", "okhttp/3.12.1")
                 .header("CF-Client-Version", "a-6.11-2223")
                 .header("Content-Type", "application/json; charset=UTF-8")
-                .post(bodyJson.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .post(bodyJson.toString().toRequestBody(mediaType))
                 .build()
 
             http.newCall(req).execute().use { resp ->
@@ -144,6 +151,29 @@ class WarpRegistration(context: Context) {
                 }
                 val text = resp.body?.string() ?: throw IllegalStateException("Empty WARP response")
                 val json = JSONObject(text)
+                val deviceId = json.optString("id", "")
+                val token = json.optString("token", "")
+
+                // CRITICAL: Activate WARP routing on this device via PATCH /reg/{id}
+                if (deviceId.isNotBlank() && token.isNotBlank()) {
+                    val patchBody = JSONObject().put("warp_enabled", true).toString()
+                    val patchReq = Request.Builder()
+                        .url("https://api.cloudflareclient.com/v0a2158/reg/$deviceId")
+                        .header("User-Agent", "okhttp/3.12.1")
+                        .header("CF-Client-Version", "a-6.11-2223")
+                        .header("Authorization", "Bearer $token")
+                        .header("Content-Type", "application/json; charset=UTF-8")
+                        .patch(patchBody.toRequestBody(mediaType))
+                        .build()
+                    http.newCall(patchReq).execute().use { patchResp ->
+                        if (!patchResp.isSuccessful) {
+                            return@withContext Result.failure(
+                                IllegalStateException("Cloudflare WARP activation HTTP ${patchResp.code}")
+                            )
+                        }
+                    }
+                }
+
                 val cfg = json.getJSONObject("config")
                 val iface = cfg.getJSONObject("interface")
                 val addrs = iface.getJSONObject("addresses")
@@ -170,6 +200,7 @@ class WarpRegistration(context: Context) {
                     .putString("addr_v6", v6)
                     .putString("peer_pub", peerPub)
                     .putString("endpoint", resolvedEndpoint)
+                    .putBoolean("warp_activated", true)
                     .apply()
 
                 Result.success(WarpProfile(privKey, v4, v6, peerPub, resolvedEndpoint))

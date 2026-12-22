@@ -230,15 +230,23 @@ class WarpVpnManager(private val context: Context) {
     }
 
     private suspend fun verifyTunnelDnsAndTrace(): TraceInfo? {
-        // Give Android's VpnService route table 400ms to bind, then verify real DNS + HTTPS through the tunnel
-        delay(400)
+        // Give Android's VpnService route table 500ms to bind, then verify real DNS + HTTPS
+        // using a fresh client with zero pooled pre-VPN sockets
+        delay(500)
+        val freshHttp = OkHttpClient.Builder()
+            .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+
         for (attempt in 1..2) {
             try {
                 val req = Request.Builder()
                     .url("https://www.cloudflare.com/cdn-cgi/trace")
                     .header("User-Agent", "Brow-Android")
+                    .header("Connection", "close")
                     .build()
-                traceHttp.newCall(req).execute().use { resp ->
+                freshHttp.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val body = resp.body?.string() ?: ""
                         val kv = body.lineSequence()
