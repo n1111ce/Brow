@@ -38,6 +38,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -81,12 +82,15 @@ fun DashboardScreen(
     vpnState: VpnUiState,
     adBlockedCount: Int,
     updateInfo: UpdateInfo?,
+    otaProgress: Float?,
+    otaStatusMessage: String?,
     onOpenUrl: (String) -> Unit,
     onAddSite: (url: String, name: String) -> Unit,
     onAddLink: (url: String, title: String) -> Unit,
     onDeleteSite: (SavedSiteEntity) -> Unit,
     onDeleteLink: (SavedLinkEntity) -> Unit,
     onConnectVpnClick: () -> Unit,
+    onDisconnectVpnClick: () -> Unit,
     onInstallUpdateClick: () -> Unit
 ) {
     var selectedSiteId by remember { mutableStateOf<Long?>(null) }
@@ -94,6 +98,7 @@ fun DashboardScreen(
     var showAddLinkForSite by remember { mutableStateOf<SavedSiteEntity?>(null) }
 
     val selectedSiteWithLinks = sitesWithLinks.find { it.site.id == selectedSiteId }
+    val isVpnBusy = vpnState.status == VpnStatus.CONNECTING || vpnState.status == VpnStatus.REGISTERING
 
     Column(
         modifier = Modifier
@@ -103,92 +108,153 @@ fun DashboardScreen(
     ) {
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Compact Status Banner (WARP VPN + Ad Blocker)
+        // Compact Status Banner (WARP VPN + Ad Blocker + live connect progress)
         Card(
             colors = CardDefaults.cardColors(containerColor = SurfaceSlate),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onConnectVpnClick() }
+                .clickable {
+                    if (isVpnBusy) onDisconnectVpnClick() else onConnectVpnClick()
+                }
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                val vpnColor = when (vpnState.status) {
-                    VpnStatus.CONNECTED -> AccentGreen
-                    VpnStatus.CONNECTING, VpnStatus.REGISTERING -> AccentOrange
-                    VpnStatus.ERROR -> AccentRed
-                    VpnStatus.DISCONNECTED -> TextSecondary
-                }
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(vpnColor.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = "WARP VPN",
-                        tint = vpnColor,
-                        modifier = Modifier.size(20.dp)
+                    val vpnColor = when (vpnState.status) {
+                        VpnStatus.CONNECTED -> AccentGreen
+                        VpnStatus.CONNECTING, VpnStatus.REGISTERING -> AccentOrange
+                        VpnStatus.ERROR -> AccentRed
+                        VpnStatus.DISCONNECTED -> TextSecondary
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(vpnColor.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = "WARP VPN",
+                            tint = vpnColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when (vpnState.status) {
+                                VpnStatus.CONNECTED -> "Cloudflare WARP Active"
+                                VpnStatus.CONNECTING, VpnStatus.REGISTERING -> "Connecting WARP (${vpnState.elapsedSeconds}s)..."
+                                VpnStatus.ERROR -> "WARP Connection Failed"
+                                VpnStatus.DISCONNECTED -> "WARP VPN Off"
+                            },
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = if (isVpnBusy) vpnState.statusMessage else "${vpnState.statusMessage} • $adBlockedCount ads blocked",
+                            color = if (vpnState.status == VpnStatus.ERROR) AccentRed else TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = when {
+                            vpnState.status == VpnStatus.CONNECTED -> "ON"
+                            isVpnBusy -> "CANCEL"
+                            else -> "CONNECT"
+                        },
+                        color = if (isVpnBusy) AccentRed else vpnColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
                     )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (vpnState.status == VpnStatus.CONNECTED) "Cloudflare WARP Active" else "WARP VPN Off",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    )
-                    Text(
-                        text = "${vpnState.statusMessage} • $adBlockedCount ads blocked",
-                        color = TextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                if (isVpnBusy) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { (vpnState.connectProgress ?: 0.1f).coerceIn(0.05f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = AccentOrange,
+                        trackColor = SurfaceElevated
                     )
                 }
-                Text(
-                    text = if (vpnState.status == VpnStatus.CONNECTED) "ON" else "CONNECT",
-                    color = vpnColor,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
             }
         }
 
-        // OTA Update Banner if a new GitHub Release is available
+        // OTA Update Banner if a new GitHub Release is available (single-flight with live progress)
         if (updateInfo?.isUpdateAvailable == true) {
+            val isUpdating = otaProgress != null
+            val pct = ((otaProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
             Spacer(modifier = Modifier.height(10.dp))
             Card(
                 colors = CardDefaults.cardColors(containerColor = AccentOrange.copy(alpha = 0.18f)),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onInstallUpdateClick() }
+                    .clickable(enabled = !isUpdating) { onInstallUpdateClick() }
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = AccentOrange)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Update v${updateInfo.latestVersionName} Ready",
-                            color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
-                        )
-                        Text(
-                            text = "Tap to download & install OTA update",
-                            color = TextSecondary,
-                            fontSize = 12.sp
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = AccentOrange)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isUpdating) {
+                                    "Updating to v${updateInfo.latestVersionName}..."
+                                } else {
+                                    "Update v${updateInfo.latestVersionName} Ready"
+                                },
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = when {
+                                    isUpdating -> otaStatusMessage ?: "Downloading update..."
+                                    otaStatusMessage?.contains("failed", ignoreCase = true) == true -> otaStatusMessage
+                                    updateInfo.deltaDownloadUrl != null -> "Tap to install fast Delta OTA update"
+                                    else -> "Tap to download & install OTA update"
+                                },
+                                color = if (!isUpdating && otaStatusMessage?.contains("failed", ignoreCase = true) == true) AccentRed else TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isUpdating) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "$pct%",
+                                color = AccentOrange,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                    if (isUpdating) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { (otaProgress ?: 0f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = AccentOrange,
+                            trackColor = SurfaceSlate
                         )
                     }
                 }

@@ -116,7 +116,9 @@ data class VpnUiState(
     val exitIp: String? = null,
     val exitCountry: String? = null,
     val exitColo: String? = null,
-    val warpActive: Boolean = false
+    val warpActive: Boolean = false,
+    val connectProgress: Float? = null,
+    val elapsedSeconds: Int = 0
 )
 
 data class UpdateInfo(

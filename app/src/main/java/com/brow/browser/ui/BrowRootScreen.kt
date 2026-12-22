@@ -122,6 +122,7 @@ fun BrowRootScreen(
     val otaStatusMessage by viewModel.otaStatusMessage.collectAsState()
     val contextMenuData by viewModel.contextMenuData.collectAsState()
     val lastBlockedPopup by viewModel.lastBlockedPopup.collectAsState()
+    val isFullscreen by viewModel.isFullscreen.collectAsState()
 
     val activeTab = tabs.find { it.id == activeTabId }
     val activeSession = activeTabId?.let { viewModel.getSession(it) }
@@ -162,6 +163,7 @@ fun BrowRootScreen(
     }
 
     val isKillSwitchBlocking = vpnState.killSwitchEnabled && vpnState.status != VpnStatus.CONNECTED
+    val isImmersiveVideo = isFullscreen && !showDashboard && !isKillSwitchBlocking && activeTab?.loadError == null
 
     if (safeBrowsingState.isLocked) {
         val activeDownloadsCount = downloads.count {
@@ -175,14 +177,20 @@ fun BrowRootScreen(
             onOpenSettings = { showSettingsSheet = true }
         )
     } else {
-    Column(
-        modifier = Modifier
+    val rootModifier = if (isImmersiveVideo) {
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    } else {
+        Modifier
             .fillMaxSize()
             .background(BgObsidian)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
-    ) {
+    }
+    Column(modifier = rootModifier) {
+        if (!isImmersiveVideo) {
         // Single-Row Top Browser Bar (expands full-width with clean icon actions when editing)
         Row(
             modifier = Modifier
@@ -492,6 +500,7 @@ fun BrowRootScreen(
                 )
             }
         }
+        } // end if (!isImmersiveVideo)
 
         // Main Content Area
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -501,6 +510,8 @@ fun BrowRootScreen(
                     vpnState = vpnState,
                     adBlockedCount = adBlockedCount,
                     updateInfo = updateInfo,
+                    otaProgress = otaProgress,
+                    otaStatusMessage = otaStatusMessage,
                     onOpenUrl = { url -> viewModel.openUrlInNewTab(url) },
                     onAddSite = { url, name -> viewModel.addSiteManually(url, name) },
                     onAddLink = { url, title -> viewModel.addLinkManually(url, title) },
@@ -513,14 +524,15 @@ fun BrowRootScreen(
                             onRequestVpnConnect()
                         }
                     },
+                    onDisconnectVpnClick = { viewModel.vpnManager.disconnect() },
                     onInstallUpdateClick = { viewModel.downloadAndInstallUpdate() }
                 )
             } else if (isKillSwitchBlocking) {
                 VpnKillSwitchGate(
-                    vpnStatus = vpnState.status,
-                    statusMessage = vpnState.statusMessage,
+                    vpnState = vpnState,
                     blockedUrl = pendingBlockedUrl ?: activeTab?.url,
                     onConnectClick = onRequestVpnConnect,
+                    onCancelClick = { viewModel.vpnManager.disconnect() },
                     onBackHome = { viewModel.showHomeDashboard() }
                 )
             } else if (activeTab?.loadError != null) {
@@ -817,12 +829,13 @@ private fun ToolbarIcon(
 
 @Composable
 private fun VpnKillSwitchGate(
-    vpnStatus: VpnStatus,
-    statusMessage: String,
+    vpnState: com.brow.browser.data.VpnUiState,
     blockedUrl: String?,
     onConnectClick: () -> Unit,
+    onCancelClick: () -> Unit,
     onBackHome: () -> Unit
 ) {
+    val vpnStatus = vpnState.status
     val isBusy = vpnStatus == VpnStatus.CONNECTING || vpnStatus == VpnStatus.REGISTERING
     Column(
         modifier = Modifier
@@ -852,7 +865,7 @@ private fun VpnKillSwitchGate(
         }
         Spacer(modifier = Modifier.height(18.dp))
         Text(
-            text = "WARP VPN Required",
+            text = if (isBusy) "Connecting WARP (${vpnState.elapsedSeconds}s)" else "WARP VPN Required",
             color = TextPrimary,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold
@@ -874,24 +887,48 @@ private fun VpnKillSwitchGate(
                 maxLines = 2
             )
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = statusMessage,
-            color = if (vpnStatus == VpnStatus.ERROR) AccentRed else TextSecondary,
+            text = vpnState.statusMessage,
+            color = if (vpnStatus == VpnStatus.ERROR) AccentRed else if (isBusy) AccentOrange else TextSecondary,
             fontSize = 12.sp,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(22.dp))
-        Button(
-            onClick = onConnectClick,
-            enabled = !isBusy,
-            colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
-            modifier = Modifier.fillMaxWidth(0.75f).height(48.dp)
-        ) {
-            Text(
-                text = if (isBusy) "Connecting..." else "Connect Cloudflare WARP",
-                fontWeight = FontWeight.Bold
+        if (isBusy) {
+            Spacer(modifier = Modifier.height(10.dp))
+            LinearProgressIndicator(
+                progress = { (vpnState.connectProgress ?: 0.1f).coerceIn(0.05f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth(0.75f)
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = AccentOrange,
+                trackColor = SurfaceElevated
             )
+        }
+        Spacer(modifier = Modifier.height(22.dp))
+        if (isBusy) {
+            Button(
+                onClick = onCancelClick,
+                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                modifier = Modifier.fillMaxWidth(0.75f).height(48.dp)
+            ) {
+                Text(
+                    text = "Cancel Connection",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        } else {
+            Button(
+                onClick = onConnectClick,
+                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                modifier = Modifier.fillMaxWidth(0.75f).height(48.dp)
+            ) {
+                Text(
+                    text = "Connect Cloudflare WARP",
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
         Spacer(modifier = Modifier.height(10.dp))
         TextButton(onClick = onBackHome) {

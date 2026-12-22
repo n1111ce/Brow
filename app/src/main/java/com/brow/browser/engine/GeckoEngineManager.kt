@@ -528,7 +528,8 @@ class GeckoEngineManager(
         onCanGoForwardChange: (Boolean) -> Unit,
         onNewTabRequest: (String) -> Unit,
         onLoadError: (url: String?, errorMessage: String) -> Unit,
-        onContextMenu: (linkUrl: String?, srcUrl: String?, title: String?) -> Unit
+        onContextMenu: (linkUrl: String?, srcUrl: String?, title: String?) -> Unit,
+        onFullScreenChange: (Boolean) -> Unit
     ): GeckoSession {
         sessions[tabId]?.let { return it }
 
@@ -671,6 +672,10 @@ class GeckoEngineManager(
                 if (link != null || src != null) {
                     onContextMenu(link, src, element.title?.takeIf { it.isNotBlank() })
                 }
+            }
+
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                onFullScreenChange(fullScreen)
             }
         }
 

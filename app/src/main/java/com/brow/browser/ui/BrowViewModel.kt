@@ -108,7 +108,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastBlockedPopup = MutableStateFlow<BlockedPopupEvent?>(null)
     val lastBlockedPopup: StateFlow<BlockedPopupEvent?> = _lastBlockedPopup.asStateFlow()
 
+    private val _isFullscreen = MutableStateFlow(false)
+    val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
+
     private var popupDismissJob: kotlinx.coroutines.Job? = null
+    private var otaDownloadJob: kotlinx.coroutines.Job? = null
 
     private val autoInspectedHlsIds = mutableSetOf<String>()
 
@@ -211,6 +215,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             var wasLocked = false
             safeBrowsingState.collect { sb ->
                 if (sb.isLocked) {
+                    if (_isFullscreen.value) {
+                        getActiveSession()?.exitFullScreen()
+                        _isFullscreen.value = false
+                    }
                     geckoEngine.pauseAndMuteAllMedia()
                     wasLocked = true
                 } else if (wasLocked) {
@@ -265,6 +273,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun showHomeDashboard() {
+        if (_isFullscreen.value) {
+            getActiveSession()?.exitFullScreen()
+            _isFullscreen.value = false
+        }
         _showDashboard.value = true
     }
 
@@ -380,11 +392,18 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tabId: String) {
+        if (_isFullscreen.value) {
+            getActiveSession()?.exitFullScreen()
+            _isFullscreen.value = false
+        }
         _activeTabId.value = tabId
         _showDashboard.value = false
     }
 
     fun closeTab(tabId: String) {
+        if (_activeTabId.value == tabId && _isFullscreen.value) {
+            _isFullscreen.value = false
+        }
         geckoEngine.closeSession(tabId)
         _tabs.update { list -> list.filterNot { it.id == tabId } }
         if (_activeTabId.value == tabId) {
@@ -400,6 +419,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeAllTabsForSite(domain: String) {
         val toClose = _tabs.value.filter { it.siteDomain == domain }.map { it.id }
+        if (_activeTabId.value in toClose && _isFullscreen.value) {
+            _isFullscreen.value = false
+        }
         toClose.forEach { geckoEngine.closeSession(it) }
         _tabs.update { list -> list.filterNot { it.siteDomain == domain } }
         if (_activeTabId.value in toClose) {
@@ -415,6 +437,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     fun goBack(): Boolean {
         if (safeBrowsingState.value.isLocked) return false
+        if (_isFullscreen.value) {
+            getActiveSession()?.exitFullScreen()
+            _isFullscreen.value = false
+            return true
+        }
         if (_showDashboard.value) return false
         val active = getActiveTab() ?: return false
         if (active.canGoBack) {
@@ -583,22 +610,26 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadAndInstallUpdate() {
+        if (otaDownloadJob?.isActive == true || _otaProgress.value != null) return
         val info = _updateInfo.value ?: return
         if (info.apkDownloadUrl.isBlank()) return
-        viewModelScope.launch {
-            _otaProgress.value = 0f
-            _otaStatusMessage.value = "Preparing update v${info.latestVersionName}..."
-            val res = otaUpdater.downloadOrPatchUpdate(
-                info = info,
-                onStatus = { status -> _otaStatusMessage.value = status },
-                onProgress = { p -> _otaProgress.value = p }
-            )
-            _otaProgress.value = null
-            res.onSuccess { file ->
-                _otaStatusMessage.value = "Opening installer..."
-                otaUpdater.installApk(file)
-            }.onFailure { err ->
-                _otaStatusMessage.value = "Update failed: ${err.message}"
+        otaDownloadJob = viewModelScope.launch {
+            try {
+                _otaProgress.value = 0f
+                _otaStatusMessage.value = "Preparing update v${info.latestVersionName}..."
+                val res = otaUpdater.downloadOrPatchUpdate(
+                    info = info,
+                    onStatus = { status -> _otaStatusMessage.value = status },
+                    onProgress = { p -> _otaProgress.value = p }
+                )
+                res.onSuccess { file ->
+                    _otaStatusMessage.value = "Opening installer..."
+                    otaUpdater.installApk(file)
+                }.onFailure { err ->
+                    _otaStatusMessage.value = "Update failed: ${err.message}"
+                }
+            } finally {
+                _otaProgress.value = null
             }
         }
     }
@@ -656,6 +687,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                     srcUrl = srcUrl,
                     title = title
                 )
+            },
+            onFullScreenChange = { fullScreen ->
+                if (_activeTabId.value == tabId) {
+                    _isFullscreen.value = fullScreen
+                }
             }
         )
     }

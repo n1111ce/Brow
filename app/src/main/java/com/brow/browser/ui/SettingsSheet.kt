@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -125,13 +126,44 @@ fun SettingsSheet(
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text("Cloudflare WARP VPN", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Spacer(modifier = Modifier.height(4.dp))
+                    val isVpnBusy = vpnState.status == VpnStatus.CONNECTING || vpnState.status == VpnStatus.REGISTERING
                     val statusColor = when (vpnState.status) {
                         VpnStatus.CONNECTED -> AccentGreen
                         VpnStatus.ERROR -> AccentRed
                         VpnStatus.DISCONNECTED -> TextSecondary
                         else -> AccentOrange
                     }
-                    Text(vpnState.statusMessage, color = statusColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = vpnState.statusMessage,
+                            color = statusColor,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isVpnBusy) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${vpnState.elapsedSeconds}s",
+                                color = AccentOrange,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (isVpnBusy) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { (vpnState.connectProgress ?: 0.1f).coerceIn(0.05f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
+                            color = AccentOrange,
+                            trackColor = SurfaceSlate
+                        )
+                    }
                     if (vpnState.status == VpnStatus.CONNECTED && vpnState.exitIp != null) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -150,6 +182,12 @@ fun SettingsSheet(
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
                                 modifier = Modifier.weight(1f)
                             ) { Text("Disconnect") }
+                        } else if (isVpnBusy) {
+                            Button(
+                                onClick = onDisconnectVpn,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Cancel (${vpnState.elapsedSeconds}s)") }
                         } else {
                             Button(
                                 onClick = onConnectVpn,
@@ -422,11 +460,16 @@ fun SettingsSheet(
                             modifier = Modifier.weight(1f)
                         ) { Text("Check Now") }
                         if (updateInfo?.isUpdateAvailable == true) {
+                            val isUpdating = otaProgress != null
+                            val pct = ((otaProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
                             Button(
                                 onClick = onInstallUpdate,
+                                enabled = !isUpdating,
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
                                 modifier = Modifier.weight(1f)
-                            ) { Text("Install v${updateInfo.latestVersionName}") }
+                            ) {
+                                Text(if (isUpdating) "Updating $pct%" else "Install v${updateInfo.latestVersionName}")
+                            }
                         }
                     }
                 }
