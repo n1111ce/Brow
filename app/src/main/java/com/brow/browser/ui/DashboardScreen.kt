@@ -1,5 +1,6 @@
 package com.brow.browser.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
@@ -82,14 +84,18 @@ import com.brow.browser.data.UpdateInfo
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
 import com.brow.browser.ui.theme.AccentCyan
+import com.brow.browser.ui.theme.AccentGold
 import com.brow.browser.ui.theme.AccentGreen
 import com.brow.browser.ui.theme.AccentOrange
+import com.brow.browser.ui.theme.AccentPrimary
 import com.brow.browser.ui.theme.AccentRed
 import com.brow.browser.ui.theme.BgObsidian
+import com.brow.browser.ui.theme.SurfaceBorder
 import com.brow.browser.ui.theme.SurfaceElevated
 import com.brow.browser.ui.theme.SurfaceSlate
 import com.brow.browser.ui.theme.TextPrimary
 import com.brow.browser.ui.theme.TextSecondary
+import com.brow.browser.ui.theme.TextTertiary
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -144,14 +150,16 @@ fun DashboardScreen(
             .background(BgObsidian)
             .padding(horizontal = 16.dp)
     ) {
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        // Compact Status Banner (WARP VPN + Ad Blocker + live connect progress)
+        // Flagship Privacy & Protection Status Card
         Card(
             colors = CardDefaults.cardColors(containerColor = SurfaceSlate),
+            border = BorderStroke(1.dp, SurfaceBorder),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
                 .clickable {
                     if (isVpnBusy) onDisconnectVpnClick() else onConnectVpnClick()
                 }
@@ -159,7 +167,7 @@ fun DashboardScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -167,94 +175,128 @@ fun DashboardScreen(
                 ) {
                     val vpnColor = when (vpnState.status) {
                         VpnStatus.CONNECTED -> AccentGreen
-                        VpnStatus.CONNECTING, VpnStatus.REGISTERING -> AccentOrange
+                        VpnStatus.CONNECTING, VpnStatus.REGISTERING -> AccentGold
                         VpnStatus.ERROR -> AccentRed
                         VpnStatus.DISCONNECTED -> TextSecondary
                     }
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
-                            .background(vpnColor.copy(alpha = 0.16f)),
+                            .background(
+                                if (vpnState.status == VpnStatus.DISCONNECTED) SurfaceElevated
+                                else vpnColor.copy(alpha = 0.14f)
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Shield,
-                            contentDescription = "WARP VPN",
+                            contentDescription = "Private Connection",
                             tint = vpnColor,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when (vpnState.status) {
-                                VpnStatus.CONNECTED -> "Cloudflare WARP Active"
-                                VpnStatus.CONNECTING, VpnStatus.REGISTERING -> "Connecting WARP (${vpnState.elapsedSeconds}s)..."
-                                VpnStatus.ERROR -> "WARP Connection Failed"
-                                VpnStatus.DISCONNECTED -> "WARP VPN Off"
+                                VpnStatus.CONNECTED -> "Protected"
+                                VpnStatus.CONNECTING, VpnStatus.REGISTERING -> "Connecting · ${vpnState.elapsedSeconds}s"
+                                VpnStatus.ERROR -> "Connection Failed"
+                                VpnStatus.DISCONNECTED -> "Private Connection"
                             },
                             color = TextPrimary,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
+                            fontSize = 14.sp,
+                            letterSpacing = (-0.2).sp
                         )
                         Text(
-                            text = if (isVpnBusy) vpnState.statusMessage else "${vpnState.statusMessage} • $adBlockedCount ads blocked",
+                            text = when {
+                                isVpnBusy -> vpnState.statusMessage
+                                vpnState.status == VpnStatus.CONNECTED -> "${vpnState.statusMessage} · $adBlockedCount blocked"
+                                vpnState.status == VpnStatus.ERROR -> vpnState.statusMessage
+                                else -> "Off · $adBlockedCount trackers blocked"
+                            },
                             color = if (vpnState.status == VpnStatus.ERROR) AccentRed else TextSecondary,
                             fontSize = 12.sp,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = when {
-                            vpnState.status == VpnStatus.CONNECTED -> "ON"
-                            isVpnBusy -> "CANCEL"
-                            else -> "CONNECT"
-                        },
-                        color = if (isVpnBusy) AccentRed else vpnColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
-                    )
+                    val pillBg = when {
+                        vpnState.status == VpnStatus.CONNECTED -> AccentGreen.copy(alpha = 0.14f)
+                        isVpnBusy -> SurfaceElevated
+                        else -> TextPrimary
+                    }
+                    val pillTextColor = when {
+                        vpnState.status == VpnStatus.CONNECTED -> AccentGreen
+                        isVpnBusy -> TextSecondary
+                        else -> BgObsidian
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(pillBg)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = when {
+                                vpnState.status == VpnStatus.CONNECTED -> "Active"
+                                isVpnBusy -> "Cancel"
+                                else -> "Connect"
+                            },
+                            color = pillTextColor,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
                 if (isVpnBusy) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     LinearProgressIndicator(
                         progress = { (vpnState.connectProgress ?: 0.1f).coerceIn(0.05f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = AccentOrange,
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = AccentPrimary,
                         trackColor = SurfaceElevated
                     )
                 }
             }
         }
 
-        // OTA Update Banner if a new GitHub Release is available (single-flight with live progress)
+        // Flagship Update Banner (single-flight with live progress)
         if (updateInfo?.isUpdateAvailable == true) {
             val isUpdating = otaProgress != null
             val pct = ((otaProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
             Spacer(modifier = Modifier.height(10.dp))
             Card(
-                colors = CardDefaults.cardColors(containerColor = AccentOrange.copy(alpha = 0.18f)),
+                colors = CardDefaults.cardColors(containerColor = SurfaceSlate),
+                border = BorderStroke(1.dp, AccentPrimary.copy(alpha = 0.45f)),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable(enabled = !isUpdating) { onInstallUpdateClick() }
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = AccentOrange)
+                        Icon(
+                            Icons.Default.SystemUpdate,
+                            contentDescription = null,
+                            tint = AccentPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (isUpdating) {
-                                    "Updating to v${updateInfo.latestVersionName}..."
+                                    "Updating to ${updateInfo.latestVersionName}"
                                 } else {
-                                    "Update v${updateInfo.latestVersionName} Ready"
+                                    "Brow ${updateInfo.latestVersionName} Available"
                                 },
                                 color = TextPrimary,
                                 fontWeight = FontWeight.SemiBold,
@@ -262,14 +304,13 @@ fun DashboardScreen(
                             )
                             Text(
                                 text = when {
-                                    isUpdating -> otaStatusMessage ?: "Downloading update..."
+                                    isUpdating -> otaStatusMessage ?: "Downloading update…"
                                     otaStatusMessage?.contains("failed", ignoreCase = true) == true -> otaStatusMessage
-                                    updateInfo.deltaDownloadUrl != null -> "Tap to install fast Delta OTA update"
-                                    else -> "Tap to download & install OTA update"
+                                    else -> "Tap to install update"
                                 },
                                 color = if (!isUpdating && otaStatusMessage?.contains("failed", ignoreCase = true) == true) AccentRed else TextSecondary,
                                 fontSize = 12.sp,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -277,9 +318,9 @@ fun DashboardScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "$pct%",
-                                color = AccentOrange,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
                             )
                         }
                     }
@@ -289,18 +330,19 @@ fun DashboardScreen(
                             progress = { (otaProgress ?: 0f).coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = AccentOrange,
-                            trackColor = SurfaceSlate
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = AccentPrimary,
+                            trackColor = SurfaceElevated
                         )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
+        // Shortcuts Section Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -309,17 +351,38 @@ fun DashboardScreen(
             Text(
                 text = "Shortcuts",
                 color = TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.3).sp
             )
-            TextButton(onClick = { showAddSiteDialog = true }) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Add Shortcut")
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(SurfaceElevated)
+                    .border(1.dp, SurfaceBorder, RoundedCornerShape(999.dp))
+                    .clickable { showAddSiteDialog = true }
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = "New Shortcut",
+                        tint = TextPrimary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "New",
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         if (sitesWithLinks.isEmpty()) {
             Box(
@@ -328,45 +391,62 @@ fun DashboardScreen(
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Default.Language,
-                        contentDescription = null,
-                        tint = TextSecondary.copy(alpha = 0.5f),
-                        modifier = Modifier.size(56.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(SurfaceSlate)
+                            .border(1.dp, SurfaceBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Language,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "No shortcuts yet",
+                        text = "Your shortcuts live here",
                         color = TextPrimary,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp
+                        fontSize = 16.sp,
+                        letterSpacing = (-0.2).sp
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Add your favorite shortcuts or tap the ★ button\nwhile browsing to save links into lists.",
+                        text = "Pin favorite sites and organize saved videos into custom lists.",
                         color = TextSecondary,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
                     Button(
                         onClick = { showAddSiteDialog = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                        shape = RoundedCornerShape(22.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TextPrimary,
+                            contentColor = BgObsidian
+                        )
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null)
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add First Shortcut")
+                        Text("New Shortcut", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                 }
             }
         } else {
-            // Main Menu: Grid of Shortcut Icons (tap to open lists, long-press to edit shortcut)
+            // Pure, symmetrical Grid of Shortcuts (tap to open lists, long-press to edit)
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 104.dp),
+                columns = GridCells.Adaptive(minSize = 100.dp),
                 contentPadding = PaddingValues(bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 items(sitesWithLinks, key = { it.site.id }) { item ->
@@ -378,30 +458,6 @@ fun DashboardScreen(
                         },
                         onLongClick = { editingShortcut = item.site }
                     )
-                }
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = SurfaceSlate.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .height(116.dp)
-                            .clickable { showAddSiteDialog = true }
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Add Shortcut",
-                                tint = AccentOrange,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text("Add Shortcut", color = TextSecondary, fontSize = 12.sp)
-                        }
-                    }
                 }
             }
         }
@@ -434,44 +490,56 @@ fun DashboardScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp)
-                    .padding(bottom = 26.dp)
+                    .padding(bottom = 28.dp)
             ) {
-                // Header: Shortcut icon, title, Open & Edit buttons
+                // Header: Shortcut icon, title, Edit button
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    AsyncImage(
-                        model = site.iconUrl,
-                        contentDescription = site.displayName,
+                    Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(SurfaceElevated),
-                        contentScale = ContentScale.Crop
-                    )
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(SurfaceElevated)
+                            .border(1.dp, SurfaceBorder, RoundedCornerShape(11.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = site.iconUrl,
+                            contentDescription = site.displayName,
+                            modifier = Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = site.displayName,
                             color = TextPrimary,
                             fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.3).sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${site.domain} • ${allLinks.size} link${if (allLinks.size == 1) "" else "s"}",
+                            text = "${site.domain} · ${allLinks.size} saved",
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
                     }
                     IconButton(onClick = { editingShortcut = site }) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit Shortcut", tint = TextSecondary)
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = "Edit Shortcut",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
@@ -479,26 +547,38 @@ fun DashboardScreen(
                             selectedSiteId = null
                             onOpenUrl(site.homepageUrl)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
-                        modifier = Modifier.weight(1f)
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TextPrimary,
+                            contentColor = BgObsidian
+                        ),
+                        modifier = Modifier.weight(1f).height(42.dp)
                     ) {
-                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Open")
+                        Text("Open Site", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                     FilledTonalButton(
                         onClick = { showAddLinkForSite = site },
-                        modifier = Modifier.weight(1f)
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = SurfaceElevated,
+                            contentColor = TextPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .border(1.dp, SurfaceBorder, RoundedCornerShape(12.dp))
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Link")
+                        Text("Save Link", fontWeight = FontWeight.Medium, fontSize = 13.sp)
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-                // Draggable Named List Tabs Bar (tap to switch, long-press to edit, drag horizontally to reorder)
+                // Draggable Pill List Tabs (Crisp white active pill, subtle bordered inactive pills)
                 val density = LocalDensity.current
                 val swapThresholdPx = with(density) { 56.dp.toPx() }
                 Row(
@@ -519,14 +599,16 @@ fun DashboardScreen(
                             modifier = Modifier
                                 .zIndex(if (dragOffsetX != 0f) 5f else 0f)
                                 .graphicsLayer { translationX = dragOffsetX }
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSelected) AccentOrange else SurfaceElevated)
-                                .then(
-                                    if (dragOffsetX != 0f) {
-                                        Modifier.border(1.dp, AccentCyan, RoundedCornerShape(10.dp))
-                                    } else {
-                                        Modifier
-                                    }
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isSelected) TextPrimary else SurfaceElevated)
+                                .border(
+                                    width = 1.dp,
+                                    color = when {
+                                        dragOffsetX != 0f -> AccentPrimary
+                                        isSelected -> TextPrimary
+                                        else -> SurfaceBorder
+                                    },
+                                    shape = RoundedCornerShape(999.dp)
                                 )
                                 .combinedClickable(
                                     onClick = { selectedListId = listItem.id },
@@ -556,13 +638,13 @@ fun DashboardScreen(
                                         }
                                     )
                                 }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 13.dp, vertical = 7.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = listItem.name,
-                                    color = if (isSelected) Color.White else TextPrimary,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) BgObsidian else TextPrimary,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                     fontSize = 13.sp,
                                     maxLines = 1
                                 )
@@ -570,7 +652,7 @@ fun DashboardScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "$count",
-                                        color = if (isSelected) Color.White.copy(alpha = 0.85f) else TextSecondary,
+                                        color = if (isSelected) BgObsidian.copy(alpha = 0.65f) else TextTertiary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -579,49 +661,57 @@ fun DashboardScreen(
                         }
                     }
 
-                    // + New List button
+                    // + New List pill
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(999.dp))
                             .background(SurfaceElevated)
+                            .border(1.dp, SurfaceBorder, RoundedCornerShape(999.dp))
                             .clickable { showCreateListForSiteId = site.id }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.Add,
                                 contentDescription = "New List",
-                                tint = AccentOrange,
-                                modifier = Modifier.size(16.dp)
+                                tint = TextSecondary,
+                                modifier = Modifier.size(15.dp)
                             )
                             Spacer(modifier = Modifier.width(3.dp))
-                            Text("List", color = AccentOrange, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("List", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Long-press a list to rename • Drag left/right to reorder",
-                    color = TextSecondary.copy(alpha = 0.7f),
-                    fontSize = 10.sp
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-                HorizontalDivider(color = SurfaceElevated)
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+                Spacer(modifier = Modifier.height(12.dp))
 
                 if (activeListLinks.isEmpty()) {
-                    Text(
-                        text = "No saved links in this list yet.\nOpen the shortcut and tap ★ to save links with their video thumbnails.",
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(vertical = 18.dp)
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Nothing saved yet",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Tap ★ while browsing to save pages and video previews here.",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 } else {
                     LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         items(activeListLinks, key = { it.id }) { link ->
@@ -642,26 +732,27 @@ fun DashboardScreen(
         }
     }
 
-    // Add Shortcut Dialog
+    // New Shortcut Dialog
     if (showAddSiteDialog) {
         var urlInput by remember { mutableStateOf("") }
         var nameInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAddSiteDialog = false },
             containerColor = SurfaceSlate,
-            title = { Text("Add Shortcut", color = TextPrimary) },
+            title = { Text("New Shortcut", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = urlInput,
                         onValueChange = { urlInput = it },
-                        label = { Text("Site URL (e.g. youtube.com)") },
+                        label = { Text("Website address") },
+                        placeholder = { Text("youtube.com", color = TextTertiary) },
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
-                        label = { Text("Shortcut name (optional)") },
+                        label = { Text("Name (optional)") },
                         singleLine = true
                     )
                 }
@@ -672,11 +763,11 @@ fun DashboardScreen(
                         onAddSite(urlInput, nameInput)
                         showAddSiteDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
-                ) { Text("Add") }
+                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian)
+                ) { Text("Add", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { showAddSiteDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showAddSiteDialog = false }) { Text("Cancel", color = TextSecondary) }
             }
         )
     }
@@ -689,19 +780,19 @@ fun DashboardScreen(
         AlertDialog(
             onDismissRequest = { editingShortcut = null },
             containerColor = SurfaceSlate,
-            title = { Text("Edit Shortcut", color = TextPrimary) },
+            title = { Text("Edit Shortcut", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
-                        label = { Text("Shortcut Name") },
+                        label = { Text("Name") },
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = urlInput,
                         onValueChange = { urlInput = it },
-                        label = { Text("Homepage URL") },
+                        label = { Text("Address") },
                         singleLine = true
                     )
                 }
@@ -712,8 +803,8 @@ fun DashboardScreen(
                         onUpdateShortcut(target, nameInput, urlInput)
                         editingShortcut = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
-                ) { Text("Save") }
+                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian)
+                ) { Text("Save", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -724,25 +815,26 @@ fun DashboardScreen(
                     }) {
                         Text("Delete", color = AccentRed)
                     }
-                    TextButton(onClick = { editingShortcut = null }) { Text("Cancel") }
+                    TextButton(onClick = { editingShortcut = null }) { Text("Cancel", color = TextSecondary) }
                 }
             }
         )
     }
 
-    // Create New List Tab Dialog
+    // Create New List Dialog
     if (showCreateListForSiteId != null) {
         val targetSiteId = showCreateListForSiteId!!
         var listName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreateListForSiteId = null },
             containerColor = SurfaceSlate,
-            title = { Text("New List Tab", color = TextPrimary) },
+            title = { Text("New List", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
                 OutlinedTextField(
                     value = listName,
                     onValueChange = { listName = it },
-                    label = { Text("List name (e.g. Favorites, Watch Later)") },
+                    label = { Text("List name") },
+                    placeholder = { Text("Watch Later", color = TextTertiary) },
                     singleLine = true
                 )
             },
@@ -752,16 +844,16 @@ fun DashboardScreen(
                         onCreateList(targetSiteId, listName)
                         showCreateListForSiteId = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
-                ) { Text("Create") }
+                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian)
+                ) { Text("Create", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateListForSiteId = null }) { Text("Cancel") }
+                TextButton(onClick = { showCreateListForSiteId = null }) { Text("Cancel", color = TextSecondary) }
             }
         )
     }
 
-    // Long-Press Edit List Tab Dialog (Rename, Move Left/Right, Delete)
+    // Long-Press Edit List Dialog
     if (editingList != null) {
         val targetList = editingList!!
         val siblingLists = selectedSiteWithLinks?.lists.orEmpty()
@@ -770,13 +862,13 @@ fun DashboardScreen(
         AlertDialog(
             onDismissRequest = { editingList = null },
             containerColor = SurfaceSlate,
-            title = { Text("Edit List", color = TextPrimary) },
+            title = { Text("Edit List", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
-                        label = { Text("List Name") },
+                        label = { Text("Name") },
                         singleLine = true
                     )
                     if (siblingLists.size > 1 && currentIdx >= 0) {
@@ -795,7 +887,7 @@ fun DashboardScreen(
                                 },
                                 enabled = currentIdx > 0,
                                 modifier = Modifier.weight(1f)
-                            ) { Text("◀ Move Left", fontSize = 12.sp) }
+                            ) { Text("Move Left", fontSize = 12.sp) }
                             FilledTonalButton(
                                 onClick = {
                                     if (currentIdx < siblingLists.lastIndex) {
@@ -807,7 +899,7 @@ fun DashboardScreen(
                                 },
                                 enabled = currentIdx < siblingLists.lastIndex,
                                 modifier = Modifier.weight(1f)
-                            ) { Text("Move Right ▶", fontSize = 12.sp) }
+                            ) { Text("Move Right", fontSize = 12.sp) }
                         }
                     }
                 }
@@ -818,8 +910,8 @@ fun DashboardScreen(
                         onRenameList(targetList, nameInput)
                         editingList = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
-                ) { Text("Save") }
+                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian)
+                ) { Text("Save", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -831,13 +923,13 @@ fun DashboardScreen(
                             Text("Delete", color = AccentRed)
                         }
                     }
-                    TextButton(onClick = { editingList = null }) { Text("Cancel") }
+                    TextButton(onClick = { editingList = null }) { Text("Cancel", color = TextSecondary) }
                 }
             }
         )
     }
 
-    // Add Link Dialog (saves directly into the currently selected List Tab)
+    // Save Link Dialog
     if (showAddLinkForSite != null) {
         val targetSite = showAddLinkForSite!!
         var urlInput by remember { mutableStateOf("https://${targetSite.domain}/") }
@@ -845,7 +937,7 @@ fun DashboardScreen(
         AlertDialog(
             onDismissRequest = { showAddLinkForSite = null },
             containerColor = SurfaceSlate,
-            title = { Text("Save Link in ${targetSite.displayName}", color = TextPrimary) },
+            title = { Text("Save Link", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -857,7 +949,7 @@ fun DashboardScreen(
                     OutlinedTextField(
                         value = urlInput,
                         onValueChange = { urlInput = it },
-                        label = { Text("Link URL") },
+                        label = { Text("Address") },
                         singleLine = true
                     )
                 }
@@ -868,11 +960,11 @@ fun DashboardScreen(
                         onAddLink(urlInput, titleInput, selectedListId)
                         showAddLinkForSite = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
-                ) { Text("Save") }
+                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian)
+                ) { Text("Save", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { showAddLinkForSite = null }) { Text("Cancel") }
+                TextButton(onClick = { showAddLinkForSite = null }) { Text("Cancel", color = TextSecondary) }
             }
         )
     }
@@ -886,7 +978,7 @@ fun DashboardScreen(
         AlertDialog(
             onDismissRequest = { editingLink = null },
             containerColor = SurfaceSlate,
-            title = { Text("Edit Saved Link", color = TextPrimary) },
+            title = { Text("Edit Link", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -896,7 +988,7 @@ fun DashboardScreen(
                         singleLine = true
                     )
                     if (availableLists.size > 1) {
-                        Text("Move to list:", color = TextSecondary, fontSize = 12.sp)
+                        Text("List", color = TextSecondary, fontSize = 12.sp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -907,16 +999,17 @@ fun DashboardScreen(
                                 val selected = listOption.id == chosenListId
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (selected) AccentOrange else SurfaceElevated)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (selected) TextPrimary else SurfaceElevated)
+                                        .border(1.dp, if (selected) TextPrimary else SurfaceBorder, RoundedCornerShape(999.dp))
                                         .clickable { chosenListId = listOption.id }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .padding(horizontal = 11.dp, vertical = 6.dp)
                                 ) {
                                     Text(
                                         text = listOption.name,
-                                        color = if (selected) Color.White else TextPrimary,
+                                        color = if (selected) BgObsidian else TextPrimary,
                                         fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                                     )
                                 }
                             }
@@ -930,7 +1023,7 @@ fun DashboardScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Reset Thumbnail (re-fetch on next visit)", fontSize = 12.sp)
+                            Text("Refresh Thumbnail on Next Visit", fontSize = 12.sp)
                         }
                     }
                 }
@@ -941,8 +1034,8 @@ fun DashboardScreen(
                         onUpdateLink(targetLink, titleInput, chosenListId)
                         editingLink = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
-                ) { Text("Save") }
+                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian)
+                ) { Text("Save", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -952,7 +1045,7 @@ fun DashboardScreen(
                     }) {
                         Text("Delete", color = AccentRed)
                     }
-                    TextButton(onClick = { editingLink = null }) { Text("Cancel") }
+                    TextButton(onClick = { editingLink = null }) { Text("Cancel", color = TextSecondary) }
                 }
             }
         )
@@ -970,9 +1063,11 @@ private fun SavedLinkThumbnailCard(
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, SurfaceBorder),
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -984,13 +1079,14 @@ private fun SavedLinkThumbnailCard(
                 .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 16:9 Streamable Video Thumbnail (falls back cleanly to shortcut icon if not yet visited)
+            // 16:9 Streamable Video Thumbnail
             Box(
                 modifier = Modifier
-                    .width(104.dp)
-                    .height(60.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(BgObsidian),
+                    .width(108.dp)
+                    .height(62.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(BgObsidian)
+                    .border(0.5.dp, SurfaceBorder, RoundedCornerShape(9.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 if (!link.thumbnailUrl.isNullOrBlank()) {
@@ -1004,23 +1100,23 @@ private fun SavedLinkThumbnailCard(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(4.dp)
-                            .size(20.dp)
+                            .size(18.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.65f)),
+                            .background(Color.Black.copy(alpha = 0.72f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(12.dp)
                         )
                     }
                 } else {
                     AsyncImage(
                         model = fallbackIconUrl,
                         contentDescription = link.title,
-                        modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)),
+                        modifier = Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)),
                         contentScale = ContentScale.Crop
                     )
                 }
@@ -1033,26 +1129,29 @@ private fun SavedLinkThumbnailCard(
                     text = link.title,
                     color = TextPrimary,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
+                    fontSize = 13.5.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = link.url.removePrefix("https://").removePrefix("http://").removePrefix("www."),
-                    color = TextSecondary,
+                    color = TextTertiary,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            IconButton(onClick = onDelete) {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(30.dp)
+            ) {
                 Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = "Remove link",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(18.dp)
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Remove",
+                    tint = TextTertiary,
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
@@ -1068,30 +1167,32 @@ private fun ShortcutIconCard(
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceSlate),
-        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, SurfaceBorder),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier
-            .height(116.dp)
+            .height(112.dp)
+            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Link count badge in top-right corner
             if (item.links.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .clip(CircleShape)
-                        .background(AccentCyan.copy(alpha = 0.2f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                        .padding(7.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(SurfaceElevated)
+                        .border(0.5.dp, SurfaceBorder, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 6.dp, vertical = 1.5.dp)
                 ) {
                     Text(
                         text = "${item.links.size}",
-                        color = AccentCyan,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        color = TextSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -1105,15 +1206,16 @@ private fun ShortcutIconCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(SurfaceElevated),
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(SurfaceElevated)
+                        .border(0.5.dp, SurfaceBorder, RoundedCornerShape(13.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     AsyncImage(
                         model = item.site.iconUrl,
                         contentDescription = item.site.displayName,
-                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)),
+                        modifier = Modifier.size(30.dp).clip(RoundedCornerShape(7.dp)),
                         contentScale = ContentScale.Crop
                     )
                 }
@@ -1121,7 +1223,7 @@ private fun ShortcutIconCard(
                 Text(
                     text = item.site.displayName,
                     color = TextPrimary,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

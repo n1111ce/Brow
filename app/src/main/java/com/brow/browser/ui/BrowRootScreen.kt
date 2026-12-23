@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -82,14 +83,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.ui.theme.AccentCyan
+import com.brow.browser.ui.theme.AccentGold
 import com.brow.browser.ui.theme.AccentGreen
 import com.brow.browser.ui.theme.AccentOrange
+import com.brow.browser.ui.theme.AccentPrimary
 import com.brow.browser.ui.theme.AccentRed
 import com.brow.browser.ui.theme.BgObsidian
+import com.brow.browser.ui.theme.SurfaceBorder
 import com.brow.browser.ui.theme.SurfaceElevated
 import com.brow.browser.ui.theme.SurfaceSlate
 import com.brow.browser.ui.theme.TextPrimary
 import com.brow.browser.ui.theme.TextSecondary
+import com.brow.browser.ui.theme.TextTertiary
 import org.mozilla.geckoview.GeckoView
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -198,79 +203,85 @@ fun BrowRootScreen(
     }
     Column(modifier = rootModifier) {
         if (!isImmersiveVideo) {
-        // Single-Row Top Browser Bar (expands full-width with clean icon actions when editing)
+        // Flagship Single-Row Top Bar with Unified Address Capsule
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SurfaceSlate)
-                .padding(horizontal = 6.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isUrlEditing) {
                 ToolbarIcon(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    tooltip = "Back to toolbar",
+                    tooltip = "Back",
                     tint = TextPrimary,
                     onClick = { collapseUrlEditor() }
                 )
+                Spacer(modifier = Modifier.width(4.dp))
             } else {
                 ToolbarIcon(
                     icon = Icons.Default.Home,
-                    tooltip = "Saved Sites Dashboard",
-                    tint = if (showDashboard) AccentOrange else TextPrimary,
+                    tooltip = "Shortcuts",
+                    tint = if (showDashboard) TextPrimary else TextSecondary,
+                    size = 32.dp,
+                    iconSize = 19.dp,
                     onClick = { viewModel.showHomeDashboard() }
                 )
-
-                val vpnTint = when (vpnState.status) {
-                    VpnStatus.CONNECTED -> AccentGreen
-                    VpnStatus.CONNECTING, VpnStatus.REGISTERING -> AccentOrange
-                    VpnStatus.ERROR -> AccentRed
-                    VpnStatus.DISCONNECTED -> TextSecondary
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(vpnTint.copy(alpha = 0.16f))
-                        .combinedClickable(
-                            onClick = {
-                                if (vpnState.status == VpnStatus.CONNECTED) {
-                                    showSettingsSheet = true
-                                } else {
-                                    onRequestVpnConnect()
-                                }
-                            },
-                            onLongClick = {
-                                Toast.makeText(context, "WARP VPN: ${vpnState.statusMessage}", Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = "WARP VPN",
-                        tint = vpnTint,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
             }
 
-            // Address / Search Textbox (hides https://www. when not editing for maximum clarity!)
+            // Unified Address / Search Pill (Shield integrated inside left, Reload inside right)
+            val pillBorderColor = if (isUrlEditing) AccentPrimary.copy(alpha = 0.65f) else SurfaceBorder
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(19.dp))
                     .background(SurfaceElevated)
+                    .border(1.dp, pillBorderColor, RoundedCornerShape(19.dp))
                     .clickable(enabled = !isUrlEditing) {
                         urlBarText = if (showDashboard) "" else (activeTab?.url ?: "")
                         isUrlEditing = true
                     }
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (!isUrlEditing) {
+                    val vpnTint = when (vpnState.status) {
+                        VpnStatus.CONNECTED -> AccentGreen
+                        VpnStatus.CONNECTING, VpnStatus.REGISTERING -> AccentGold
+                        VpnStatus.ERROR -> AccentRed
+                        VpnStatus.DISCONNECTED -> TextTertiary
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = {
+                                    if (vpnState.status == VpnStatus.CONNECTED) {
+                                        showSettingsSheet = true
+                                    } else {
+                                        onRequestVpnConnect()
+                                    }
+                                },
+                                onLongClick = {
+                                    Toast.makeText(context, vpnState.statusMessage, Toast.LENGTH_SHORT).show()
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = "Private Connection",
+                            tint = vpnTint,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart
@@ -281,7 +292,7 @@ fun BrowRootScreen(
                             onValueChange = { urlBarText = it },
                             singleLine = true,
                             textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
-                            cursorBrush = SolidColor(AccentOrange),
+                            cursorBrush = SolidColor(AccentPrimary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(
                                 onGo = {
@@ -300,7 +311,7 @@ fun BrowRootScreen(
                                 },
                             decorationBox = { inner ->
                                 if (urlBarText.isEmpty()) {
-                                    Text("Search or enter URL...", color = TextSecondary, fontSize = 13.sp)
+                                    Text("Search or enter address", color = TextTertiary, fontSize = 13.sp)
                                 }
                                 inner()
                             }
@@ -308,34 +319,46 @@ fun BrowRootScreen(
                     } else {
                         val displayUrl = if (showDashboard) "" else formatDisplayUrl(activeTab?.url ?: "")
                         Text(
-                            text = displayUrl.ifBlank { "Search or enter URL..." },
-                            color = if (displayUrl.isBlank()) TextSecondary else TextPrimary,
+                            text = displayUrl.ifBlank { "Search or enter address" },
+                            color = if (displayUrl.isBlank()) TextTertiary else TextPrimary,
                             fontSize = 13.sp,
+                            fontWeight = if (displayUrl.isBlank()) FontWeight.Normal else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+
                 if (isUrlEditing && urlBarText.isNotEmpty()) {
                     ToolbarIcon(
                         icon = Icons.Default.Close,
-                        tooltip = "Clear URL",
+                        tooltip = "Clear",
                         tint = TextSecondary,
-                        size = 26.dp,
-                        iconSize = 16.dp,
+                        size = 24.dp,
+                        iconSize = 15.dp,
                         onClick = { urlBarText = "" }
+                    )
+                } else if (!isUrlEditing && !showDashboard && activeTab != null) {
+                    ToolbarIcon(
+                        icon = Icons.Default.Refresh,
+                        tooltip = "Reload",
+                        tint = TextSecondary,
+                        size = 24.dp,
+                        iconSize = 15.dp,
+                        onClick = { viewModel.reload() }
                     )
                 }
             }
 
             if (isUrlEditing) {
-                // Only clean icons beside the expanded textbox (no second bar!)
                 val targetUrl = urlBarText.ifBlank { activeTab?.url ?: "" }
-                Spacer(modifier = Modifier.width(2.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 ToolbarIcon(
                     icon = Icons.Default.ContentCopy,
                     tooltip = "Copy link",
-                    tint = if (targetUrl.isNotBlank()) TextPrimary else TextSecondary.copy(alpha = 0.4f),
+                    tint = if (targetUrl.isNotBlank()) TextPrimary else TextTertiary,
+                    size = 32.dp,
+                    iconSize = 18.dp,
                     onClick = {
                         if (targetUrl.isNotBlank()) {
                             viewModel.copyUrlToClipboard(targetUrl)
@@ -345,8 +368,10 @@ fun BrowRootScreen(
                 )
                 ToolbarIcon(
                     icon = Icons.Default.Share,
-                    tooltip = "Share link",
-                    tint = if (targetUrl.isNotBlank()) TextPrimary else TextSecondary.copy(alpha = 0.4f),
+                    tooltip = "Share",
+                    tint = if (targetUrl.isNotBlank()) TextPrimary else TextTertiary,
+                    size = 32.dp,
+                    iconSize = 18.dp,
                     onClick = {
                         if (targetUrl.isNotBlank()) {
                             collapseUrlEditor()
@@ -358,6 +383,8 @@ fun BrowRootScreen(
                     icon = Icons.Default.ContentPaste,
                     tooltip = "Paste & Go",
                     tint = TextPrimary,
+                    size = 32.dp,
+                    iconSize = 18.dp,
                     onClick = {
                         val clip = viewModel.readClipboardText()
                         if (!clip.isNullOrBlank()) {
@@ -370,49 +397,48 @@ fun BrowRootScreen(
                     }
                 )
             } else {
-                // Mark as Ad (1-tap closes & permanently blocks this ad domain), Save Star, Reload
+                Spacer(modifier = Modifier.width(4.dp))
                 if (!showDashboard && activeTab != null) {
                     ToolbarIcon(
-                        icon = Icons.Default.Block,
-                        tooltip = "Mark page as Ad (permanently block & close tab)",
-                        tint = AccentRed.copy(alpha = 0.85f),
-                        iconSize = 19.dp,
-                        onClick = { viewModel.markActiveTabAsAd() }
-                    )
-                    ToolbarIcon(
                         icon = if (isCurrentPageSaved) Icons.Default.Star else Icons.Outlined.StarBorder,
-                        tooltip = if (isCurrentPageSaved) "Saved (tap to remove)" else "Save link to Site",
-                        tint = if (isCurrentPageSaved) AccentOrange else TextSecondary,
+                        tooltip = if (isCurrentPageSaved) "Saved to Shortcuts" else "Save to Shortcuts",
+                        tint = if (isCurrentPageSaved) AccentGold else TextSecondary,
+                        size = 32.dp,
+                        iconSize = 19.dp,
                         onClick = { viewModel.toggleSaveCurrentPage() }
                     )
                     ToolbarIcon(
-                        icon = Icons.Default.Refresh,
-                        tooltip = "Reload page",
-                        tint = TextPrimary,
-                        iconSize = 19.dp,
-                        onClick = { viewModel.reload() }
+                        icon = Icons.Default.Block,
+                        tooltip = "Block domain as ad",
+                        tint = TextSecondary,
+                        size = 30.dp,
+                        iconSize = 17.dp,
+                        onClick = { viewModel.markActiveTabAsAd() }
                     )
                 }
 
-                // Video / HLS Downloader button with live badge
+                // Media Downloads button with subtle indicator badge
                 Box {
                     ToolbarIcon(
                         icon = Icons.Default.Download,
-                        tooltip = "Video & HLS Downloader",
-                        tint = if (detectedMedia.isNotEmpty()) AccentCyan else TextPrimary,
+                        tooltip = "Downloads",
+                        tint = if (detectedMedia.isNotEmpty()) TextPrimary else TextSecondary,
+                        size = 32.dp,
+                        iconSize = 19.dp,
                         onClick = { showMediaSheet = true }
                     )
                     if (detectedMedia.isNotEmpty()) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
+                                .padding(top = 2.dp, end = 2.dp)
                                 .clip(CircleShape)
-                                .background(AccentOrange)
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                .background(AccentPrimary)
+                                .padding(horizontal = 4.dp, vertical = 0.5.dp)
                         ) {
                             Text(
                                 text = "${detectedMedia.size}",
-                                color = TextPrimary,
+                                color = Color.White,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -420,17 +446,18 @@ fun BrowRootScreen(
                     }
                 }
 
-                // Site-Separated Tabs Counter Button
+                // Tabs Counter Pill
                 Box(
                     modifier = Modifier
-                        .padding(horizontal = 4.dp)
-                        .size(28.dp)
+                        .padding(horizontal = 3.dp)
+                        .size(24.dp)
                         .clip(RoundedCornerShape(7.dp))
                         .background(SurfaceElevated)
+                        .border(1.dp, SurfaceBorder, RoundedCornerShape(7.dp))
                         .combinedClickable(
                             onClick = { showTabsSheet = true },
                             onLongClick = {
-                                Toast.makeText(context, "Tabs grouped by site", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Tabs", Toast.LENGTH_SHORT).show()
                             }
                         ),
                     contentAlignment = Alignment.Center
@@ -438,44 +465,60 @@ fun BrowRootScreen(
                     Text(
                         text = "${tabs.size}",
                         color = TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 
-                // Control Center
-                ToolbarIcon(
-                    icon = Icons.Default.Tune,
-                    tooltip = "Control Center (VPN, Extensions, OTA, Debug)",
-                    tint = if (updateInfo?.isUpdateAvailable == true) AccentOrange else TextPrimary,
-                    onClick = { showSettingsSheet = true }
-                )
+                // Settings with subtle update dot
+                Box {
+                    ToolbarIcon(
+                        icon = Icons.Default.Tune,
+                        tooltip = "Settings",
+                        tint = TextSecondary,
+                        size = 32.dp,
+                        iconSize = 18.dp,
+                        onClick = { showSettingsSheet = true }
+                    )
+                    if (updateInfo?.isUpdateAvailable == true) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 5.dp, end = 5.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(AccentPrimary)
+                        )
+                    }
+                }
             }
         }
 
-        // Loading progress bar
+        // Loading indicator or crisp hairline chrome divider
         if (!showDashboard && activeTab != null && activeTab.isLoading) {
             LinearProgressIndicator(
                 progress = { (activeTab.progress / 100f).coerceIn(0.05f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
-                color = AccentOrange,
+                modifier = Modifier.fillMaxWidth().height(1.5.dp),
+                color = AccentPrimary,
                 trackColor = SurfaceSlate
             )
+        } else {
+            HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
         }
 
-        // Interactive Blocked Popup Banner (Open once, Allow site, or Dismiss)
+        // Subtle Blocked Popup Bar
         if (lastBlockedPopup != null && !showDashboard) {
             val popup = lastBlockedPopup!!
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(SurfaceElevated)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .background(SurfaceSlate)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Blocked: ${popup.popupDomain}",
-                    color = TextPrimary,
+                    text = "Popup blocked · ${popup.popupDomain}",
+                    color = TextSecondary,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -484,28 +527,29 @@ fun BrowRootScreen(
                 TextButton(
                     onClick = { viewModel.openBlockedPopupOnce() },
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.height(28.dp)
                 ) {
-                    Text("Open", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Open", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
                 if (popup.sourceDomain.isNotBlank()) {
                     TextButton(
                         onClick = { viewModel.allowPopupsForBlockedSource() },
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.height(30.dp)
+                        modifier = Modifier.height(28.dp)
                     ) {
-                        Text("Allow site", color = AccentOrange, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Always Allow", color = AccentPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 ToolbarIcon(
                     icon = Icons.Default.Close,
                     tooltip = "Dismiss",
-                    tint = TextSecondary,
-                    size = 26.dp,
-                    iconSize = 16.dp,
+                    tint = TextTertiary,
+                    size = 24.dp,
+                    iconSize = 15.dp,
                     onClick = { viewModel.dismissBlockedPopup() }
                 )
             }
+            HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
         }
         } // end if (!isImmersiveVideo)
 
@@ -554,15 +598,16 @@ fun BrowRootScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(BgObsidian)
-                        .padding(28.dp),
+                        .padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = "Couldn't load page",
+                        text = "Page Unavailable",
                         color = TextPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.3).sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
@@ -571,19 +616,23 @@ fun BrowRootScreen(
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = { viewModel.reload() },
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                            shape = RoundedCornerShape(22.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TextPrimary,
+                                contentColor = BgObsidian
+                            )
                         ) {
-                            Text("Retry", fontWeight = FontWeight.Bold)
+                            Text("Try Again", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
                         TextButton(onClick = {
                             viewModel.vpnManager.disconnect()
                             onRequestVpnConnect()
                         }) {
-                            Text("Reconnect WARP", color = AccentCyan)
+                            Text("Reconnect VPN", color = TextSecondary, fontSize = 13.sp)
                         }
                     }
                 }
@@ -595,7 +644,7 @@ fun BrowRootScreen(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            coverUntilFirstPaint(0xFF0B0E14.toInt())
+                            coverUntilFirstPaint(0xFF09090B.toInt())
                             setDynamicToolbarMaxHeight(0)
                             activeSession.setActive(true)
                             setSession(activeSession)
@@ -886,7 +935,7 @@ fun BrowRootScreen(
 
                 ContextMenuActionRow(
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
-                    label = "Open in new tab",
+                    label = "Open in New Tab",
                     onClick = {
                         viewModel.dismissContextMenu()
                         viewModel.openUrlInNewTab(primaryUrl)
@@ -894,7 +943,7 @@ fun BrowRootScreen(
                 )
                 ContextMenuActionRow(
                     icon = Icons.Default.Tab,
-                    label = "Open in background tab",
+                    label = "Open in Background",
                     onClick = {
                         viewModel.dismissContextMenu()
                         viewModel.openUrlInBackgroundTab(primaryUrl)
@@ -902,7 +951,7 @@ fun BrowRootScreen(
                 )
                 ContextMenuActionRow(
                     icon = Icons.Default.ContentCopy,
-                    label = "Copy link address",
+                    label = "Copy Link",
                     onClick = {
                         viewModel.dismissContextMenu()
                         viewModel.copyUrlToClipboard(primaryUrl)
@@ -910,7 +959,7 @@ fun BrowRootScreen(
                 )
                 ContextMenuActionRow(
                     icon = Icons.Default.Share,
-                    label = "Share link",
+                    label = "Share",
                     onClick = {
                         viewModel.dismissContextMenu()
                         viewModel.shareUrl(primaryUrl)
@@ -918,11 +967,11 @@ fun BrowRootScreen(
                 )
                 ContextMenuActionRow(
                     icon = Icons.Outlined.StarBorder,
-                    label = "Save link to Site Dashboard",
+                    label = "Save to Shortcuts",
                     onClick = {
                         viewModel.dismissContextMenu()
                         viewModel.addLinkManually(primaryUrl, data.title ?: "")
-                        Toast.makeText(context, "Saved link to dashboard", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Saved to Shortcuts", Toast.LENGTH_SHORT).show()
                     }
                 )
             }
@@ -941,20 +990,21 @@ private fun ContextMenuActionRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 13.dp),
+            .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = TextPrimary,
-            modifier = Modifier.size(20.dp)
+            tint = TextSecondary,
+            modifier = Modifier.size(19.dp)
         )
         Spacer(modifier = Modifier.width(14.dp))
         Text(
             text = label,
             color = TextPrimary,
-            fontSize = 15.sp
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium
         )
     }
 }
@@ -1005,98 +1055,110 @@ private fun VpnKillSwitchGate(
         modifier = Modifier
             .fillMaxSize()
             .background(BgObsidian)
-            .padding(28.dp),
+            .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .size(72.dp)
+                .size(64.dp)
                 .clip(CircleShape)
-                .background(AccentOrange.copy(alpha = 0.16f)),
+                .background(SurfaceElevated)
+                .border(1.dp, SurfaceBorder, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (isBusy) {
-                CircularProgressIndicator(color = AccentOrange, modifier = Modifier.size(36.dp))
+                CircularProgressIndicator(
+                    color = TextPrimary,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(28.dp)
+                )
             } else {
                 Icon(
                     imageVector = Icons.Default.Shield,
                     contentDescription = null,
-                    tint = AccentOrange,
-                    modifier = Modifier.size(38.dp)
+                    tint = TextPrimary,
+                    modifier = Modifier.size(28.dp)
                 )
             }
         }
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(20.dp))
         Text(
-            text = if (isBusy) "Connecting WARP (${vpnState.elapsedSeconds}s)" else "WARP VPN Required",
+            text = if (isBusy) "Connecting · ${vpnState.elapsedSeconds}s" else "Private Connection Required",
             color = TextPrimary,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold
+            fontSize = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.3).sp
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Strict Kill Switch is active. Pages will not load until Cloudflare WARP is connected.",
+            text = "Kill Switch pauses browsing until your connection is encrypted.",
             color = TextSecondary,
             fontSize = 14.sp,
             textAlign = TextAlign.Center
         )
         if (!blockedUrl.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Waiting: $blockedUrl",
-                color = AccentCyan,
+                text = formatDisplayUrl(blockedUrl),
+                color = TextTertiary,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
-                maxLines = 2
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
         Text(
             text = vpnState.statusMessage,
-            color = if (vpnStatus == VpnStatus.ERROR) AccentRed else if (isBusy) AccentOrange else TextSecondary,
+            color = if (vpnStatus == VpnStatus.ERROR) AccentRed else TextSecondary,
             fontSize = 12.sp,
             textAlign = TextAlign.Center
         )
         if (isBusy) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             LinearProgressIndicator(
                 progress = { (vpnState.connectProgress ?: 0.1f).coerceIn(0.05f, 1f) },
                 modifier = Modifier
-                    .fillMaxWidth(0.75f)
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = AccentOrange,
+                    .fillMaxWidth(0.68f)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = AccentPrimary,
                 trackColor = SurfaceElevated
             )
         }
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(26.dp))
         if (isBusy) {
             Button(
                 onClick = onCancelClick,
-                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
-                modifier = Modifier.fillMaxWidth(0.75f).height(48.dp)
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SurfaceElevated,
+                    contentColor = TextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth(0.68f)
+                    .height(46.dp)
+                    .border(1.dp, SurfaceBorder, RoundedCornerShape(24.dp))
             ) {
-                Text(
-                    text = "Cancel Connection",
-                    fontWeight = FontWeight.Bold
-                )
+                Text(text = "Cancel", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
         } else {
             Button(
                 onClick = onConnectClick,
-                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
-                modifier = Modifier.fillMaxWidth(0.75f).height(48.dp)
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TextPrimary,
+                    contentColor = BgObsidian
+                ),
+                modifier = Modifier.fillMaxWidth(0.68f).height(46.dp)
             ) {
-                Text(
-                    text = "Connect Cloudflare WARP",
-                    fontWeight = FontWeight.Bold
-                )
+                Text(text = "Connect", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
         TextButton(onClick = onBackHome) {
-            Text("Back to Saved Sites", color = TextSecondary)
+            Text("Return to Shortcuts", color = TextSecondary, fontSize = 13.sp)
         }
     }
 }
@@ -1126,58 +1188,71 @@ private fun SafeBrowsingLockGate(
             .background(BgObsidian)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(28.dp),
+            .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .size(76.dp)
+                .size(64.dp)
                 .clip(CircleShape)
-                .background(AccentCyan.copy(alpha = 0.16f)),
+                .background(SurfaceElevated)
+                .border(1.dp, SurfaceBorder, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Default.Bluetooth,
-                contentDescription = "Bluetooth Safe Browsing",
-                tint = AccentCyan,
-                modifier = Modifier.size(38.dp)
+                contentDescription = "Safe Browsing",
+                tint = TextPrimary,
+                modifier = Modifier.size(28.dp)
             )
         }
         Spacer(modifier = Modifier.height(20.dp))
         Text(
-            text = "Safe Browsing Active",
+            text = "Locked",
             color = TextPrimary,
             fontSize = 22.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.3).sp
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Connect \"$deviceName\" via Bluetooth to view Brow.\nStreaming audio & video have been paused.",
+            text = "Connect $deviceName via Bluetooth to resume browsing.",
             color = TextSecondary,
             fontSize = 14.sp,
             textAlign = TextAlign.Center
         )
         if (activeDownloadsCount > 0) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "$activeDownloadsCount background download${if (activeDownloadsCount == 1) "" else "s"} still running",
-                color = AccentGreen,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(AccentGreen.copy(alpha = 0.12f))
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = "$activeDownloadsCount download${if (activeDownloadsCount == 1) "" else "s"} active in background",
+                    color = AccentGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(28.dp))
         Button(
             onClick = onRecheck,
-            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
-            modifier = Modifier.fillMaxWidth(0.7f).height(46.dp)
+            shape = RoundedCornerShape(24.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = TextPrimary,
+                contentColor = BgObsidian
+            ),
+            modifier = Modifier.fillMaxWidth(0.65f).height(46.dp)
         ) {
-            Text("Recheck Connection", color = BgObsidian, fontWeight = FontWeight.Bold)
+            Text("Check Again", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         }
         Spacer(modifier = Modifier.height(10.dp))
         TextButton(onClick = onOpenSettings) {
-            Text("Safe Browsing Settings", color = TextSecondary, fontSize = 12.sp)
+            Text("Settings", color = TextSecondary, fontSize = 13.sp)
         }
     }
 }

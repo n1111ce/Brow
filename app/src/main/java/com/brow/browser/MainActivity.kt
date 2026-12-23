@@ -70,8 +70,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(0xFF151B26.toInt()),
-            navigationBarStyle = SystemBarStyle.dark(0xFF0B0E14.toInt())
+            statusBarStyle = SystemBarStyle.dark(0xFF111114.toInt()),
+            navigationBarStyle = SystemBarStyle.dark(0xFF09090B.toInt())
         )
         super.onCreate(savedInstanceState)
 
@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
                     AlertDialog(
                         onDismissRequest = { crashLogToShow = null },
                         containerColor = SurfaceSlate,
-                        title = { Text("Previous Crash Log", color = TextPrimary) },
+                        title = { Text("Diagnostic Report", color = TextPrimary) },
                         text = {
                             Text(
                                 text = logText.take(2500),
@@ -138,13 +138,13 @@ class MainActivity : ComponentActivity() {
                         confirmButton = {
                             Button(onClick = {
                                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Brow Crash Log", logText))
-                                Toast.makeText(this@MainActivity, "Copied crash log", Toast.LENGTH_SHORT).show()
+                                cm.setPrimaryClip(ClipData.newPlainText("Brow Diagnostic Report", logText))
+                                Toast.makeText(this@MainActivity, "Report copied", Toast.LENGTH_SHORT).show()
                                 crashLogToShow = null
-                            }) { Text("Copy") }
+                            }) { Text("Copy Report") }
                         },
                         dismissButton = {
-                            TextButton(onClick = { crashLogToShow = null }) { Text("Close") }
+                            TextButton(onClick = { crashLogToShow = null }) { Text("Dismiss") }
                         }
                     )
                 }

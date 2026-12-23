@@ -379,7 +379,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         geckoEngine.setDisableInfiniteScroll(disabled)
         Toast.makeText(
             app,
-            if (disabled) "Infinite scroll disabled (reload page to restore 1, 2, 3... pages)" else "Infinite scroll allowed",
+            if (disabled) "Classic pagination enabled · Reload page to apply" else "Continuous scrolling enabled",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -415,7 +415,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         popupDismissJob?.cancel()
         if (event.sourceDomain.isNotBlank()) {
             adBlockRuleStore.allowPopupOrigin(event.sourceDomain)
-            Toast.makeText(app, "Allowed popups for ${event.sourceDomain}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(app, "Popups allowed for ${event.sourceDomain}", Toast.LENGTH_SHORT).show()
         }
         openUrlInNewTab(event.popupUrl)
     }
@@ -427,7 +427,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAllowedPopupOrigins() {
         adBlockRuleStore.clearAllowedPopupOrigins()
-        Toast.makeText(app, "Cleared allowed popup sites", Toast.LENGTH_SHORT).show()
+        Toast.makeText(app, "Reset allowed popup sites", Toast.LENGTH_SHORT).show()
     }
 
     fun getActiveTab(): TabItem? {
@@ -478,7 +478,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     fun clearLearnedAdDomains() {
         adBlockRuleStore.clearAll()
         geckoEngine.syncCustomBlockedDomains()
-        Toast.makeText(app, "Cleared learned ad domains", Toast.LENGTH_SHORT).show()
+        Toast.makeText(app, "Reset custom blocked domains", Toast.LENGTH_SHORT).show()
     }
 
     fun markActiveTabAsAd() {
@@ -492,7 +492,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         geckoEngine.syncCustomBlockedDomains()
         closeTab(active.id)
         val summary = if (added.isNotEmpty()) added.joinToString(", ") else active.siteDomain
-        Toast.makeText(app, "Blocked ad: $summary", Toast.LENGTH_LONG).show()
+        Toast.makeText(app, "Domain blocked: $summary", Toast.LENGTH_LONG).show()
     }
 
     fun toggleKillSwitch(enabled: Boolean) {
@@ -529,7 +529,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val url = BrowRepository.normalizeUrl(rawInput)
         if (vpnManager.isBlockingTraffic()) {
             _pendingBlockedUrl.value = url
-            Toast.makeText(app, "Connect WARP VPN to load new tab", Toast.LENGTH_SHORT).show()
+            Toast.makeText(app, "Connect Private Connection to load page", Toast.LENGTH_SHORT).show()
             return
         }
         val tabId = UUID.randomUUID().toString()
@@ -538,7 +538,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         _tabs.update { it + tab }
         val session = ensureSession(tabId)
         session.loadUri(url)
-        Toast.makeText(app, "Opened in background tab ($domain)", Toast.LENGTH_SHORT).show()
+        Toast.makeText(app, "Opened in background · $domain", Toast.LENGTH_SHORT).show()
     }
 
     fun dismissContextMenu() {
@@ -787,7 +787,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSavedLinkThumbnail(link: SavedLinkEntity) {
         viewModelScope.launch {
             repo.clearLinkThumbnail(link)
-            Toast.makeText(app, "Thumbnail cleared — open link to fetch newest thumbnail", Toast.LENGTH_SHORT).show()
+            Toast.makeText(app, "Thumbnail reset · Open link to refresh", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -830,7 +830,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { variants ->
                 _hlsVariantsMap.update { it + (media.id to variants) }
             }.onFailure { err ->
-                Toast.makeText(app, "HLS inspect failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, "Could not load stream qualities: ${err.message}", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -842,7 +842,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             customName = active?.title ?: "",
             fallbackPageUrl = active?.url ?: ""
         )
-        Toast.makeText(app, "Downloading video...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(app, "Saving video…", Toast.LENGTH_SHORT).show()
     }
 
     fun downloadHls(media: DetectedMedia, variantUrl: String, label: String = "") {
@@ -855,7 +855,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             customName = name,
             fallbackPageUrl = active?.url ?: ""
         )
-        Toast.makeText(app, "Downloading HLS stream...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(app, "Saving stream…", Toast.LENGTH_SHORT).show()
     }
 
     fun retryDownload(task: DownloadTask) = downloadManager.retryTask(task)
@@ -867,20 +867,20 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkForUpdates(silent: Boolean = false) {
         viewModelScope.launch {
-            if (!silent) _otaStatusMessage.value = "Checking GitHub Releases..."
+            if (!silent) _otaStatusMessage.value = "Checking for updates…"
             val res = otaUpdater.checkForUpdate()
             res.onSuccess { info ->
                 _updateInfo.value = info
                 if (!silent) {
                     _otaStatusMessage.value = if (info.isUpdateAvailable) {
-                        "Update v${info.latestVersionName} available!"
+                        "Version ${info.latestVersionName} is available"
                     } else {
-                        "You are on the latest version"
+                        "Brow is up to date"
                     }
                 }
             }.onFailure { err ->
                 if (!silent) {
-                    _otaStatusMessage.value = "Check failed: ${err.message}"
+                    _otaStatusMessage.value = "Could not check for updates: ${err.message}"
                 }
             }
         }
@@ -893,14 +893,14 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         otaDownloadJob = viewModelScope.launch {
             try {
                 _otaProgress.value = 0f
-                _otaStatusMessage.value = "Preparing update v${info.latestVersionName}..."
+                _otaStatusMessage.value = "Preparing ${info.latestVersionName}…"
                 val res = otaUpdater.downloadOrPatchUpdate(
                     info = info,
                     onStatus = { status -> _otaStatusMessage.value = status },
                     onProgress = { p -> _otaProgress.value = p }
                 )
                 res.onSuccess { file ->
-                    _otaStatusMessage.value = "Opening installer..."
+                    _otaStatusMessage.value = "Opening installer…"
                     otaUpdater.installApk(file)
                 }.onFailure { err ->
                     _otaStatusMessage.value = "Update failed: ${err.message}"

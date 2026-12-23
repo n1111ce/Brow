@@ -83,7 +83,7 @@ class GeckoEngineManager(
         AddonUiState(
             id = UBLOCK_ID,
             name = "uBlock Origin",
-            statusText = "Toggle ON to install official Firefox extension"
+            statusText = "Tap to enable"
         )
     )
     val ublockState: StateFlow<AddonUiState> = _ublockState.asStateFlow()
@@ -91,8 +91,8 @@ class GeckoEngineManager(
     private val _adguardState = MutableStateFlow(
         AddonUiState(
             id = ADGUARD_ID,
-            name = "AdGuard AdBlocker",
-            statusText = "Toggle ON to install official Firefox extension"
+            name = "AdGuard",
+            statusText = "Tap to enable"
         )
     )
     val adguardState: StateFlow<AddonUiState> = _adguardState.asStateFlow()
@@ -161,18 +161,18 @@ class GeckoEngineManager(
                                 isInstalled = true,
                                 isEnabled = enabled,
                                 isBusy = false,
-                                statusText = if (enabled) "Active (Firefox extension)" else "Installed • Disabled"
+                                statusText = if (enabled) "Active" else "Off"
                             )
                         } else if (id.equals(ADGUARD_ID, ignoreCase = true) || id.contains("adguard", ignoreCase = true)) {
                             installedAddons[ADGUARD_ID] = ext
                             val enabled = ext.metaData.enabled
                             _adguardState.value = AddonUiState(
                                 id = ADGUARD_ID,
-                                name = "AdGuard AdBlocker",
+                                name = "AdGuard",
                                 isInstalled = true,
                                 isEnabled = enabled,
                                 isBusy = false,
-                                statusText = if (enabled) "Active (Firefox extension)" else "Installed • Disabled"
+                                statusText = if (enabled) "Active" else "Off"
                             )
                         }
                     }
@@ -189,7 +189,7 @@ class GeckoEngineManager(
     fun setAddonEnabled(addonId: String, enable: Boolean) {
         val stateFlow = if (addonId == UBLOCK_ID) _ublockState else _adguardState
         val xpiUrl = if (addonId == UBLOCK_ID) UBLOCK_XPI_URL else ADGUARD_XPI_URL
-        val displayName = if (addonId == UBLOCK_ID) "uBlock Origin" else "AdGuard AdBlocker"
+        val displayName = if (addonId == UBLOCK_ID) "uBlock Origin" else "AdGuard"
 
         if (stateFlow.value.isBusy) return
 
@@ -198,7 +198,7 @@ class GeckoEngineManager(
             stateFlow.update {
                 it.copy(
                     isBusy = true,
-                    statusText = if (enable) "Enabling $displayName..." else "Disabling $displayName..."
+                    statusText = if (enable) "Enabling…" else "Turning off…"
                 )
             }
             val op = if (enable) {
@@ -215,14 +215,14 @@ class GeckoEngineManager(
                         isInstalled = true,
                         isEnabled = enable,
                         isBusy = false,
-                        statusText = if (enable) "Active (Firefox extension)" else "Installed • Disabled"
+                        statusText = if (enable) "Active" else "Off"
                     )
                 },
                 { err ->
                     stateFlow.update {
                         it.copy(
                             isBusy = false,
-                            statusText = "Failed: ${err?.message ?: "Try again"}"
+                            statusText = "Could not update: ${err?.message ?: "Try again"}"
                         )
                     }
                 }
@@ -231,7 +231,7 @@ class GeckoEngineManager(
             stateFlow.update {
                 it.copy(
                     isBusy = true,
-                    statusText = "Downloading $displayName from Mozilla..."
+                    statusText = "Installing extension…"
                 )
             }
             runtime.webExtensionController.install(xpiUrl).accept(
@@ -248,7 +248,7 @@ class GeckoEngineManager(
                                     isInstalled = true,
                                     isEnabled = true,
                                     isBusy = false,
-                                    statusText = "Active (Firefox extension)"
+                                    statusText = "Active"
                                 )
                             },
                             { _ ->
@@ -258,13 +258,13 @@ class GeckoEngineManager(
                                     isInstalled = true,
                                     isEnabled = true,
                                     isBusy = false,
-                                    statusText = "Active (Firefox extension)"
+                                    statusText = "Active"
                                 )
                             }
                         )
                     } else {
                         stateFlow.update {
-                            it.copy(isBusy = false, statusText = "Install returned empty")
+                            it.copy(isBusy = false, statusText = "Installation incomplete")
                         }
                     }
                 },
@@ -273,7 +273,7 @@ class GeckoEngineManager(
                         it.copy(
                             isBusy = false,
                             isEnabled = false,
-                            statusText = "Install failed (connect VPN/internet first): ${err?.message ?: "Error"}"
+                            statusText = "Check internet connection and retry"
                         )
                     }
                 }

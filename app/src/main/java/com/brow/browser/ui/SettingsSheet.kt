@@ -1,7 +1,10 @@
 package com.brow.browser.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -27,6 +31,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -48,14 +53,28 @@ import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
 import com.brow.browser.safebrowsing.PairedBtDevice
 import com.brow.browser.safebrowsing.SafeBrowsingState
-import com.brow.browser.ui.theme.AccentCyan
+import com.brow.browser.ui.theme.AccentGold
 import com.brow.browser.ui.theme.AccentGreen
-import com.brow.browser.ui.theme.AccentOrange
+import com.brow.browser.ui.theme.AccentPrimary
 import com.brow.browser.ui.theme.AccentRed
+import com.brow.browser.ui.theme.BgObsidian
+import com.brow.browser.ui.theme.SurfaceBorder
 import com.brow.browser.ui.theme.SurfaceElevated
+import com.brow.browser.ui.theme.SurfaceHover
 import com.brow.browser.ui.theme.SurfaceSlate
 import com.brow.browser.ui.theme.TextPrimary
 import com.brow.browser.ui.theme.TextSecondary
+import com.brow.browser.ui.theme.TextTertiary
+
+@Composable
+private fun browSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = BgObsidian,
+    checkedTrackColor = TextPrimary,
+    checkedBorderColor = TextPrimary,
+    uncheckedThumbColor = TextSecondary,
+    uncheckedTrackColor = SurfaceSlate,
+    uncheckedBorderColor = SurfaceBorder
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,142 +127,193 @@ fun SettingsSheet(
         LazyColumn(
             state = listState,
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 30.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             item(key = "header") {
-                Text(
-                    text = "Brow Control Center",
-                    color = TextPrimary,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Column(modifier = Modifier.padding(bottom = 2.dp)) {
+                    Text(
+                        text = "Settings",
+                        color = TextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.3).sp
+                    )
+                    Text(
+                        text = "Privacy, playback & updates",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
             }
 
-            // 1. Built-in Cloudflare WARP VPN Section
+            // 1. Private Connection (Cloudflare WARP)
             item(key = "vpn") {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("Cloudflare WARP VPN", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    val isVpnBusy = vpnState.status == VpnStatus.CONNECTING || vpnState.status == VpnStatus.REGISTERING
-                    val statusColor = when (vpnState.status) {
-                        VpnStatus.CONNECTED -> AccentGreen
-                        VpnStatus.ERROR -> AccentRed
-                        VpnStatus.DISCONNECTED -> TextSecondary
-                        else -> AccentOrange
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = vpnState.statusMessage,
-                            color = statusColor,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (isVpnBusy) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${vpnState.elapsedSeconds}s",
-                                color = AccentOrange,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    border = BorderStroke(1.dp, SurfaceBorder),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        val isVpnBusy = vpnState.status == VpnStatus.CONNECTING || vpnState.status == VpnStatus.REGISTERING
+                        val statusColor = when (vpnState.status) {
+                            VpnStatus.CONNECTED -> AccentGreen
+                            VpnStatus.ERROR -> AccentRed
+                            VpnStatus.DISCONNECTED -> TextTertiary
+                            else -> AccentGold
                         }
-                    }
-                    if (isVpnBusy) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { (vpnState.connectProgress ?: 0.1f).coerceIn(0.05f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
-                            color = AccentOrange,
-                            trackColor = SurfaceSlate
-                        )
-                    }
-                    if (vpnState.status == VpnStatus.CONNECTED && vpnState.exitIp != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(statusColor)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    "Private Connection",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp
+                                )
+                            }
+                            if (isVpnBusy) {
+                                Text(
+                                    text = "${vpnState.elapsedSeconds}s",
+                                    color = AccentGold,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Location: ${vpnState.exitCountry ?: "Unknown"} (${vpnState.exitColo ?: "CF"})  •  IP: ${vpnState.exitIp}" +
-                                if (vpnState.warpActive) "  •  WARP Verified" else "",
-                            color = AccentCyan,
+                            text = vpnState.statusMessage,
+                            color = if (vpnState.status == VpnStatus.DISCONNECTED) TextSecondary else statusColor,
                             fontSize = 12.sp
                         )
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (vpnState.status == VpnStatus.CONNECTED) {
-                            Button(
-                                onClick = onDisconnectVpn,
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Disconnect") }
-                        } else if (isVpnBusy) {
-                            Button(
-                                onClick = onDisconnectVpn,
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Cancel (${vpnState.elapsedSeconds}s)") }
-                        } else {
-                            Button(
-                                onClick = onConnectVpn,
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Connect WARP") }
-                        }
-                        FilledTonalButton(
-                            onClick = { showCustomWgDialog = true },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Custom WG") }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Strict Kill Switch", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text(
-                                "Block all web pages if WARP VPN is not connected",
-                                color = TextSecondary,
-                                fontSize = 11.sp
+                        if (isVpnBusy) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { (vpnState.connectProgress ?: 0.1f).coerceIn(0.05f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = AccentGold,
+                                trackColor = SurfaceBorder
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Switch(
-                            checked = vpnState.killSwitchEnabled,
-                            onCheckedChange = onToggleKillSwitch
-                        )
-                    }
+                        if (vpnState.status == VpnStatus.CONNECTED && vpnState.exitIp != null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "${vpnState.exitCountry ?: "Encrypted"} (${vpnState.exitColo ?: "CF"})  ·  ${vpnState.exitIp}",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
 
-                    if (vpnState.isCustomConfig) {
-                        TextButton(onClick = onResetAutoWarp) {
-                            Text("Reset to Auto Cloudflare WARP", color = AccentCyan, fontSize = 12.sp)
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (vpnState.status == VpnStatus.CONNECTED) {
+                                FilledTonalButton(
+                                    onClick = onDisconnectVpn,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = SurfaceHover,
+                                        contentColor = TextPrimary
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Disconnect", fontWeight = FontWeight.Medium) }
+                            } else if (isVpnBusy) {
+                                FilledTonalButton(
+                                    onClick = onDisconnectVpn,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = SurfaceHover,
+                                        contentColor = AccentRed
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Cancel (${vpnState.elapsedSeconds}s)", fontWeight = FontWeight.Medium) }
+                            } else {
+                                Button(
+                                    onClick = onConnectVpn,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = TextPrimary,
+                                        contentColor = BgObsidian
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Connect", fontWeight = FontWeight.SemiBold) }
+                            }
+                            FilledTonalButton(
+                                onClick = { showCustomWgDialog = true },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = SurfaceHover,
+                                    contentColor = TextPrimary
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Custom Profile", fontWeight = FontWeight.Medium) }
+                        }
+
+                        HorizontalDivider(
+                            color = SurfaceBorder,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Kill Switch", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Pause browsing whenever Private Connection is off",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Switch(
+                                checked = vpnState.killSwitchEnabled,
+                                onCheckedChange = onToggleKillSwitch,
+                                colors = browSwitchColors()
+                            )
+                        }
+
+                        if (vpnState.isCustomConfig) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            TextButton(
+                                onClick = onResetAutoWarp,
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text("Restore automatic Cloudflare WARP", color = AccentPrimary, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
             }
-            }
 
-            // 2. Safe Browsing (Bluetooth Device Lock)
+            // 2. Safe Browsing (Trusted Bluetooth Device)
             item(key = "safe_browsing") {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    border = BorderStroke(1.dp, SurfaceBorder),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column(modifier = Modifier.padding(16.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -251,18 +321,18 @@ fun SettingsSheet(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Safe Browsing (Bluetooth Lock)",
+                                    "Safe Browsing",
                                     color = TextPrimary,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     fontSize = 15.sp
                                 )
                                 Text(
-                                    "Only view browser & play audio/video when your chosen Bluetooth device is connected",
+                                    "Lock screen and pause media when your trusted Bluetooth device disconnects",
                                     color = TextSecondary,
-                                    fontSize = 11.sp
+                                    fontSize = 12.sp
                                 )
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Switch(
                                 checked = safeBrowsingState.enabled,
                                 onCheckedChange = { enable ->
@@ -270,179 +340,190 @@ fun SettingsSheet(
                                         onRequestBluetoothPermission()
                                     }
                                     onToggleSafeBrowsing(enable)
-                                }
+                                },
+                                colors = browSwitchColors()
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
                         val deviceLabel = safeBrowsingState.targetDeviceName
                         val statusText = when {
                             !safeBrowsingState.hasBluetoothPermission -> "Bluetooth permission required"
-                            deviceLabel.isNullOrBlank() -> "No Bluetooth device selected"
-                            safeBrowsingState.isTargetConnected -> "$deviceLabel • Connected"
-                            else -> "$deviceLabel • Disconnected"
+                            deviceLabel.isNullOrBlank() -> "No trusted device selected"
+                            safeBrowsingState.isTargetConnected -> "$deviceLabel  ·  Connected"
+                            else -> "$deviceLabel  ·  Disconnected"
                         }
                         val statusColor = when {
-                            !safeBrowsingState.hasBluetoothPermission -> AccentOrange
-                            deviceLabel.isNullOrBlank() -> TextSecondary
+                            !safeBrowsingState.hasBluetoothPermission -> AccentGold
+                            deviceLabel.isNullOrBlank() -> TextTertiary
                             safeBrowsingState.isTargetConnected -> AccentGreen
                             else -> AccentRed
                         }
                         Text(text = statusText, color = statusColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
                         FilledTonalButton(
                             onClick = {
                                 onRequestBluetoothPermission()
                                 showBtPickerDialog = true
                             },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = SurfaceHover,
+                                contentColor = TextPrimary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(if (deviceLabel.isNullOrBlank()) "Pick Bluetooth Device" else "Change Bluetooth Device")
+                            Text(
+                                if (deviceLabel.isNullOrBlank()) "Select Device" else "Change Device",
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
             }
 
-            // 3. Ad Blockers & Extensions (uBlock Origin + AdGuard + Brow Fast Blocker)
+            // 3. Content Blocking
             item(key = "adblockers") {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        "Ad Blockers & Extensions",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    )
-
-                    // uBlock Origin toggle
-                    AddonToggleRow(
-                        addon = ublockState,
-                        onToggle = onToggleUblock
-                    )
-
-                    HorizontalDivider(color = SurfaceSlate)
-
-                    // AdGuard AdBlocker toggle
-                    AddonToggleRow(
-                        addon = adguardState,
-                        onToggle = onToggleAdguard
-                    )
-
-                    HorizontalDivider(color = SurfaceSlate)
-
-                    // Built-in Brow Fast Blocker toggle
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Brow Fast Blocker",
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                "$adBlockedCount ads/trackers blocked this session",
-                                color = AccentGreen,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Switch(
-                            checked = adBlockEnabled,
-                            onCheckedChange = onToggleAdBlock
-                        )
-                    }
-
-                    HorizontalDivider(color = SurfaceSlate)
-
-                    // Cross-Domain Ad Popup Blocker toggle
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Block Ad Popups",
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                "Stop pages from opening cross-domain ad tabs on click",
-                                color = TextSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
-                        Switch(
-                            checked = blockPopups,
-                            onCheckedChange = onToggleBlockPopups
-                        )
-                    }
-
-                    if (learnedAdDomainsCount > 0) {
-                        HorizontalDivider(color = SurfaceSlate)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Learned Ad Domains: $learnedAdDomainsCount",
-                                color = AccentCyan,
-                                fontSize = 12.sp
-                            )
-                            TextButton(onClick = onClearLearnedAdDomains) {
-                                Text("Clear", color = AccentRed, fontSize = 12.sp)
-                            }
-                        }
-                    }
-
-                    if (allowedPopupOriginsCount > 0) {
-                        HorizontalDivider(color = SurfaceSlate)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Popups Allowed Sites: $allowedPopupOriginsCount",
-                                color = AccentGreen,
-                                fontSize = 12.sp
-                            )
-                            TextButton(onClick = onClearAllowedPopupOrigins) {
-                                Text("Clear", color = AccentRed, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            }
-            }
-
-            // Browsing & Playback Controls
-            item(key = "browsing_playback") {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    border = BorderStroke(1.dp, SurfaceBorder),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Text(
-                            "Browsing & Playback",
+                            "Content Blocking",
                             color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+
+                        AddonToggleRow(
+                            addon = ublockState,
+                            onToggle = onToggleUblock
+                        )
+
+                        HorizontalDivider(color = SurfaceBorder)
+
+                        AddonToggleRow(
+                            addon = adguardState,
+                            onToggle = onToggleAdguard
+                        )
+
+                        HorizontalDivider(color = SurfaceBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Built-in Shield",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    "$adBlockedCount trackers & ads blocked",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Switch(
+                                checked = adBlockEnabled,
+                                onCheckedChange = onToggleAdBlock,
+                                colors = browSwitchColors()
+                            )
+                        }
+
+                        HorizontalDivider(color = SurfaceBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Popup Protection",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    "Block unwanted redirects into new tabs",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Switch(
+                                checked = blockPopups,
+                                onCheckedChange = onToggleBlockPopups,
+                                colors = browSwitchColors()
+                            )
+                        }
+
+                        if (learnedAdDomainsCount > 0) {
+                            HorizontalDivider(color = SurfaceBorder)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Custom blocked domains ($learnedAdDomainsCount)",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                                TextButton(onClick = onClearLearnedAdDomains) {
+                                    Text("Reset", color = AccentRed, fontSize = 12.sp)
+                                }
+                            }
+                        }
+
+                        if (allowedPopupOriginsCount > 0) {
+                            HorizontalDivider(color = SurfaceBorder)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Allowed popup sites ($allowedPopupOriginsCount)",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                                TextButton(onClick = onClearAllowedPopupOrigins) {
+                                    Text("Reset", color = AccentRed, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Browsing & Media
+            item(key = "browsing_playback") {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    border = BorderStroke(1.dp, SurfaceBorder),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            "Browsing & Media",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -454,30 +535,31 @@ fun SettingsSheet(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Background Video Playback",
+                                    "Background Playback",
                                     color = TextPrimary,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 14.sp
                                 )
                                 Text(
                                     if (allowBackgroundVideo) {
-                                        "Videos & audio keep playing when you leave Brow or switch tabs"
+                                        "Keep audio and video playing when switching tabs or apps"
                                     } else {
-                                        "Pause videos automatically when you leave Brow or switch tabs"
+                                        "Pause media automatically when switching tabs or apps"
                                     },
                                     color = TextSecondary,
-                                    fontSize = 11.sp
+                                    fontSize = 12.sp
                                 )
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Switch(
                                 checked = allowBackgroundVideo,
-                                onCheckedChange = onToggleAllowBackgroundVideo
+                                onCheckedChange = onToggleAllowBackgroundVideo,
+                                colors = browSwitchColors()
                             )
                         }
 
                         HorizontalDivider(
-                            color = SurfaceSlate,
+                            color = SurfaceBorder,
                             modifier = Modifier.padding(vertical = 10.dp)
                         )
 
@@ -488,102 +570,127 @@ fun SettingsSheet(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Disable Infinite Scroll",
+                                    "Classic Pagination",
                                     color = TextPrimary,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 14.sp
                                 )
                                 Text(
-                                    "Keep classic 1, 2, 3… page numbers instead of auto-appending endless pages",
+                                    "Prefer numbered pages over endless auto-scrolling",
                                     color = TextSecondary,
-                                    fontSize = 11.sp
+                                    fontSize = 12.sp
                                 )
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Switch(
                                 checked = disableInfiniteScroll,
-                                onCheckedChange = onToggleDisableInfiniteScroll
+                                onCheckedChange = onToggleDisableInfiniteScroll,
+                                colors = browSwitchColors()
                             )
                         }
                     }
                 }
             }
 
-            // 3. OTA Live Update Section
+            // 5. Software Update
             item(key = "ota") {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("OTA Live Updates", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text(
-                        text = "Current: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
-                        color = TextSecondary,
-                        fontSize = 12.sp
-                    )
-                    if (!otaStatusMessage.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(otaStatusMessage, color = AccentCyan, fontSize = 12.sp)
-                    }
-                    if (otaProgress != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        LinearProgressIndicator(
-                            progress = { otaProgress },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = AccentOrange
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    border = BorderStroke(1.dp, SurfaceBorder),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Software Update", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            color = TextSecondary,
+                            fontSize = 12.sp
                         )
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = onCheckUpdates,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Check Now") }
-                        if (updateInfo?.isUpdateAvailable == true) {
-                            val isUpdating = otaProgress != null
-                            val pct = ((otaProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
-                            Button(
-                                onClick = onInstallUpdate,
-                                enabled = !isUpdating,
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                        if (!otaStatusMessage.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(otaStatusMessage, color = TextSecondary, fontSize = 12.sp)
+                        }
+                        if (otaProgress != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { otaProgress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = AccentPrimary,
+                                trackColor = SurfaceBorder
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = onCheckUpdates,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = SurfaceHover,
+                                    contentColor = TextPrimary
+                                ),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
-                            ) {
-                                Text(if (isUpdating) "Updating $pct%" else "Install v${updateInfo.latestVersionName}")
+                            ) { Text("Check for Updates", fontWeight = FontWeight.Medium) }
+                            if (updateInfo?.isUpdateAvailable == true) {
+                                val isUpdating = otaProgress != null
+                                val pct = ((otaProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                                Button(
+                                    onClick = onInstallUpdate,
+                                    enabled = !isUpdating,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = TextPrimary,
+                                        contentColor = BgObsidian
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        if (isUpdating) "Downloading $pct%" else "Install ${updateInfo.latestVersionName}",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
-            }
 
-            // 4. Privacy-Preserving Debug Site Button
+            // 6. Diagnostics
             item(key = "debug_site") {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    border = BorderStroke(1.dp, SurfaceBorder),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            "Debug Site",
+                            "Diagnostics",
                             color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "Strips all site names, text, URLs, class/ID names, and scripts, then exports and shares an anonymized .txt file.",
+                            "Export an anonymized page structure snapshot with all URLs, text, and identifiers removed.",
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         FilledTonalButton(
                             onClick = onDebugSite,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = SurfaceHover,
+                                contentColor = TextPrimary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Debug Site (Export & Share .txt)")
+                            Text("Export Anonymized Snapshot", fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -596,7 +703,7 @@ fun SettingsSheet(
         AlertDialog(
             onDismissRequest = { showCustomWgDialog = false },
             containerColor = SurfaceSlate,
-            title = { Text("Paste WireGuard Config", color = TextPrimary) },
+            title = { Text("Custom WireGuard Profile", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
                 OutlinedTextField(
                     value = configText,
@@ -614,11 +721,14 @@ fun SettingsSheet(
                         }
                         showCustomWgDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
-                ) { Text("Save") }
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TextPrimary,
+                        contentColor = BgObsidian
+                    )
+                ) { Text("Save Profile", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { showCustomWgDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showCustomWgDialog = false }) { Text("Cancel", color = TextSecondary) }
             }
         )
     }
@@ -627,29 +737,33 @@ fun SettingsSheet(
         AlertDialog(
             onDismissRequest = { showBtPickerDialog = false },
             containerColor = SurfaceSlate,
-            title = { Text("Select Bluetooth Device", color = TextPrimary) },
+            title = { Text("Trusted Bluetooth Device", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
             text = {
                 if (!safeBrowsingState.hasBluetoothPermission) {
                     Text(
-                        "Grant Bluetooth permission first, then tap Pick Bluetooth Device again.",
+                        "Allow Bluetooth access first, then tap Select Device again.",
                         color = TextSecondary,
                         fontSize = 13.sp
                     )
                 } else if (safeBrowsingState.pairedDevices.isEmpty()) {
                     Text(
-                        "No paired Bluetooth devices found. Turn Bluetooth ON and pair your earbuds/device in Samsung Settings first.",
+                        "No paired Bluetooth devices found. Pair your headphones or watch in system Settings first.",
                         color = TextSecondary,
                         fontSize = 13.sp
                     )
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         safeBrowsingState.pairedDevices.forEach { dev ->
                             val isSelected = dev.address.equals(safeBrowsingState.targetDeviceAddress, ignoreCase = true)
                             Card(
                                 colors = CardDefaults.cardColors(
-                                    containerColor = if (isSelected) AccentOrange.copy(alpha = 0.2f) else SurfaceElevated
+                                    containerColor = if (isSelected) SurfaceHover else SurfaceElevated
                                 ),
-                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) TextPrimary.copy(alpha = 0.45f) else SurfaceBorder
+                                ),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
@@ -661,12 +775,12 @@ fun SettingsSheet(
                                     Text(
                                         text = dev.name,
                                         color = TextPrimary,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                         fontSize = 14.sp
                                     )
                                     Text(
                                         text = dev.address,
-                                        color = TextSecondary,
+                                        color = TextTertiary,
                                         fontSize = 11.sp
                                     )
                                 }
@@ -676,7 +790,7 @@ fun SettingsSheet(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showBtPickerDialog = false }) { Text("Close") }
+                TextButton(onClick = { showBtPickerDialog = false }) { Text("Done", color = TextPrimary) }
             }
         )
     }
@@ -701,21 +815,22 @@ private fun AddonToggleRow(
             )
             Text(
                 text = addon.statusText,
-                color = if (addon.isEnabled) AccentGreen else TextSecondary,
+                color = if (addon.isEnabled) AccentGreen else TextTertiary,
                 fontSize = 12.sp
             )
         }
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(10.dp))
         if (addon.isBusy) {
             CircularProgressIndicator(
-                color = AccentOrange,
+                color = TextPrimary,
                 strokeWidth = 2.dp,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(22.dp)
             )
         } else {
             Switch(
                 checked = addon.isEnabled,
-                onCheckedChange = onToggle
+                onCheckedChange = onToggle,
+                colors = browSwitchColors()
             )
         }
     }

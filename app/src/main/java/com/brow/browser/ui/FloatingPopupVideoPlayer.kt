@@ -254,7 +254,7 @@ fun FloatingPopupVideoPlayer(
                     return
                 }
                 isBuffering = false
-                errorText = "Stream error (${error.errorCodeName})"
+                errorText = "Unable to play stream"
             }
         }
         exoPlayer.addListener(listener)
@@ -339,10 +339,10 @@ fun FloatingPopupVideoPlayer(
                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                 .width(clampedWidthDp.dp)
                 .height(playerHeightDp.dp)
-                .shadow(14.dp, RoundedCornerShape(14.dp))
+                .shadow(16.dp, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color.Black)
-                .border(1.dp, AccentCyan.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
                 .pointerInput(containerW, containerH, minWidthDp, maxWidthDp, videoAspectRatio) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         val oldW = playerWidthDp.coerceIn(minWidthDp, maxWidthDp)
@@ -388,10 +388,10 @@ fun FloatingPopupVideoPlayer(
 
             if (isBuffering && errorText == null) {
                 CircularProgressIndicator(
-                    color = AccentOrange,
-                    strokeWidth = 2.5.dp,
+                    color = Color.White.copy(alpha = 0.9f),
+                    strokeWidth = 2.dp,
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(26.dp)
                         .align(Alignment.Center)
                 )
             }
@@ -400,16 +400,16 @@ fun FloatingPopupVideoPlayer(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .padding(10.dp),
+                        .background(Color.Black.copy(alpha = 0.82f))
+                        .padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
                         text = errorText!!,
-                        color = AccentRed,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 2
                     )
                 }
@@ -419,8 +419,8 @@ fun FloatingPopupVideoPlayer(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                        .background(Color.Black.copy(alpha = 0.44f))
+                        .padding(horizontal = 7.dp, vertical = 6.dp)
                 ) {
                     // Top bar: Title + Resize + Close
                     Row(
@@ -433,7 +433,7 @@ fun FloatingPopupVideoPlayer(
                             text = video.title,
                             color = TextPrimary,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(start = 4.dp)
@@ -472,7 +472,7 @@ fun FloatingPopupVideoPlayer(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(AccentOrange.copy(alpha = 0.9f))
+                                    .background(Color.White.copy(alpha = 0.94f))
                                     .clickable {
                                         if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                                     },
@@ -481,8 +481,8 @@ fun FloatingPopupVideoPlayer(
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = if (isPlaying) "Pause" else "Play",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
+                                    tint = Color.Black,
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                             PopupControlIcon(
@@ -520,7 +520,7 @@ fun FloatingPopupVideoPlayer(
                         ) {
                             PopupScrubberBar(
                                 fraction = displayFraction,
-                                activeColor = AccentOrange,
+                                activeColor = Color.White,
                                 enabled = durationMs > 0L,
                                 onScrubStart = { f ->
                                     isScrubbing = true
@@ -546,8 +546,8 @@ fun FloatingPopupVideoPlayer(
                             if (durationMs > 0L) {
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "${formatTimeMs(displayPosMs)}/${formatTimeMs(durationMs)}",
-                                    color = Color.White.copy(alpha = 0.9f),
+                                    text = "${formatTimeMs(displayPosMs)} / ${formatTimeMs(durationMs)}",
+                                    color = Color.White.copy(alpha = 0.88f),
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -597,9 +597,9 @@ fun FloatingPopupVideoPlayer(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "${(effectiveVol * 100f).roundToInt()}%",
-                                color = AccentCyan,
+                                color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -627,11 +627,11 @@ fun FloatingPopupVideoPlayer(
             ) {
                 Canvas(
                     modifier = Modifier
-                        .size(16.dp)
+                        .size(15.dp)
                         .padding(end = 4.dp, bottom = 4.dp)
                 ) {
-                    val stroke = 2.dp.toPx()
-                    val gripColor = AccentCyan.copy(alpha = if (showControls) 0.95f else 0.55f)
+                    val stroke = 1.75.dp.toPx()
+                    val gripColor = Color.White.copy(alpha = if (showControls) 0.75f else 0.35f)
                     drawLine(
                         color = gripColor,
                         start = androidx.compose.ui.geometry.Offset(size.width * 0.25f, size.height),

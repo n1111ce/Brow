@@ -566,15 +566,16 @@
       "display:inline-flex",
       "align-items:center",
       "justify-content:center",
-      "padding:6px 10px",
+      "padding:6px 11px",
       "border-radius:999px",
-      "background:rgba(11,14,20,0.88)",
-      "color:#FFFFFF",
-      "box-shadow:0 4px 14px rgba(0,0,0,0.45)",
+      "background:rgba(15,15,18,0.84)",
+      "color:#F4F4F6",
+      "border:1px solid rgba(255,255,255,0.22)",
+      "box-shadow:0 6px 18px rgba(0,0,0,0.42)",
       "cursor:pointer",
       "pointer-events:auto !important",
-      "backdrop-filter:blur(6px)",
-      "-webkit-backdrop-filter:blur(6px)",
+      "backdrop-filter:blur(10px)",
+      "-webkit-backdrop-filter:blur(10px)",
       "line-height:1",
       "margin:0",
       "touch-action:manipulation"
@@ -586,9 +587,9 @@
     popupBtn.className = "brow-hover-popup-btn";
     popupBtn.setAttribute("aria-label", "Open popup video");
     popupBtn.innerHTML =
-      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#00D2FF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><rect x="2" y="3" width="20" height="14" rx="2"/><rect x="12" y="10" width="8" height="5" rx="1" fill="#00D2FF"/></svg>' +
-      '<span style="margin-left:5px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.2px;white-space:nowrap">Popup</span>';
-    popupBtn.style.cssText = baseBtnCss + ";border:1px solid rgba(0,210,255,0.85)";
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#F4F4F6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><rect x="2" y="3" width="20" height="14" rx="2"/><rect x="12" y="10" width="8" height="5" rx="1" fill="#F4F4F6"/></svg>' +
+      '<span style="margin-left:5px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:600;letter-spacing:-0.1px;white-space:nowrap">Popup</span>';
+    popupBtn.style.cssText = baseBtnCss;
 
     const triggerPopup = (ev) => {
       ev.preventDefault();
@@ -604,7 +605,7 @@
       const title = resolveVideoTitle(video);
       const currentTimeMs = Math.max(0, Math.floor((video.currentTime || 0) * 1000));
       const labelSpan = popupBtn.querySelector("span");
-      if (labelSpan) labelSpan.textContent = "Opening...";
+      if (labelSpan) labelSpan.textContent = "Opening…";
       setTimeout(() => {
         if (labelSpan) labelSpan.textContent = "Popup";
       }, 1200);
@@ -628,11 +629,11 @@
     const dlBtn = document.createElement("button");
     dlBtn.type = "button";
     dlBtn.className = "brow-hover-dl-btn";
-    dlBtn.setAttribute("aria-label", "Download video");
+    dlBtn.setAttribute("aria-label", "Save video");
     dlBtn.innerHTML =
-      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#FF6B2C" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
-      '<span style="margin-left:5px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.2px;white-space:nowrap">Download</span>';
-    dlBtn.style.cssText = baseBtnCss + ";border:1px solid rgba(255,107,44,0.85)";
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#F4F4F6" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
+      '<span style="margin-left:5px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:600;letter-spacing:-0.1px;white-space:nowrap">Save</span>';
+    dlBtn.style.cssText = baseBtnCss;
 
     const triggerDownload = (ev) => {
       ev.preventDefault();
@@ -647,9 +648,9 @@
       const poster = resolveVideoPoster(video);
       const title = resolveVideoTitle(video);
       const labelSpan = dlBtn.querySelector("span");
-      if (labelSpan) labelSpan.textContent = "Saving...";
+      if (labelSpan) labelSpan.textContent = "Saving…";
       setTimeout(() => {
-        if (labelSpan) labelSpan.textContent = "Download";
+        if (labelSpan) labelSpan.textContent = "Save";
       }, 1400);
       try {
         browser.runtime.sendMessage({
