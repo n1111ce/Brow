@@ -84,6 +84,35 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         sites.any { swl -> swl.links.any { it.url == normalized || it.url == currentUrl } }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val isCurrentPageDefaultLink: StateFlow<Boolean> = combine(
+        sitesWithLinks,
+        tabs,
+        activeTabId
+    ) { sites, tabList, activeId ->
+        val currentUrl = tabList.find { it.id == activeId }?.url ?: return@combine false
+        if (currentUrl.isBlank()) return@combine false
+        val normCurrent = normalizeComparableUrl(currentUrl)
+        sites.any { swl -> normalizeComparableUrl(swl.site.homepageUrl) == normCurrent }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private val _shortcutSliderSiteId = MutableStateFlow<Long?>(null)
+    val shortcutSliderSiteId: StateFlow<Long?> = _shortcutSliderSiteId.asStateFlow()
+
+    private var speculativeDefaultTabId: String? = null
+
+    private fun normalizeComparableUrl(raw: String): String {
+        val normalized = BrowRepository.normalizeUrl(raw).trim()
+        return try {
+            val uri = android.net.Uri.parse(normalized)
+            val host = (uri.host ?: "").lowercase().removePrefix("www.").removePrefix("m.").removePrefix("mobile.")
+            val path = (uri.path ?: "").trimEnd('/')
+            val query = uri.query?.let { "?$it" } ?: ""
+            "$host$path$query"
+        } catch (_: Exception) {
+            normalized.trimEnd('/').lowercase()
+        }
+    }
+
     private val _showDashboard = MutableStateFlow(true)
     val showDashboard: StateFlow<Boolean> = _showDashboard.asStateFlow()
 
@@ -523,11 +552,15 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openUrlInNewTab(rawInput: String) {
+        openUrlInNewTabInternal(rawInput)
+    }
+
+    private fun openUrlInNewTabInternal(rawInput: String): String? {
         val url = BrowRepository.normalizeUrl(rawInput)
         if (vpnManager.isBlockingTraffic()) {
             _pendingBlockedUrl.value = url
             _showDashboard.value = false
-            return
+            return null
         }
         val parentId = if (!_showDashboard.value) _activeTabId.value else null
         val tabId = UUID.randomUUID().toString()
@@ -541,6 +574,55 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         _showDashboard.value = false
         val session = ensureSession(tabId)
         session.loadUri(url)
+        return tabId
+    }
+
+    /**
+     * Tapping a Shortcut tile starts buffering its default link live behind the Shortcut slider.
+     * - Dismissing the slider lands immediately on the buffered default link.
+     * - Picking another saved link closes the speculative default tab and opens the chosen link.
+     */
+    fun openShortcutWithSlider(site: SavedSiteEntity) {
+        val createdTabId = openUrlInNewTabInternal(site.homepageUrl)
+        speculativeDefaultTabId = createdTabId
+        _shortcutSliderSiteId.value = site.id
+    }
+
+    fun dismissShortcutSlider() {
+        _shortcutSliderSiteId.value = null
+        speculativeDefaultTabId = null
+    }
+
+    fun openLinkFromShortcutSlider(url: String) {
+        _shortcutSliderSiteId.value = null
+        val defaultTabId = speculativeDefaultTabId
+        speculativeDefaultTabId = null
+        openUrlInNewTabInternal(url)
+        if (defaultTabId != null) {
+            closeTab(defaultTabId)
+        }
+    }
+
+    fun openShortcutEditorForCurrentPage() {
+        val active = getActiveTab() ?: return
+        if (active.url.isBlank()) return
+        val normalized = BrowRepository.normalizeUrl(active.url)
+        val domain = BrowRepository.extractDomain(normalized)
+        viewModelScope.launch {
+            val existing = sitesWithLinks.value.firstOrNull { it.site.domain == domain }?.site
+            val site = existing ?: repo.addSiteOnly(normalized, "")
+            speculativeDefaultTabId = null
+            _shortcutSliderSiteId.value = site.id
+        }
+    }
+
+    fun setCurrentPageAsShortcutDefault(site: SavedSiteEntity) {
+        val active = getActiveTab() ?: return
+        if (active.url.isBlank()) return
+        viewModelScope.launch {
+            repo.updateSite(site, site.displayName, active.url)
+            Toast.makeText(app, "Default link updated", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun openUrlInBackgroundTab(rawInput: String) {

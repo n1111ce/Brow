@@ -120,6 +120,8 @@ fun BrowRootScreen(
     val tabs by viewModel.tabs.collectAsState()
     val activeTabId by viewModel.activeTabId.collectAsState()
     val isCurrentPageSaved by viewModel.isCurrentPageSaved.collectAsState()
+    val isCurrentPageDefaultLink by viewModel.isCurrentPageDefaultLink.collectAsState()
+    val shortcutSliderSiteId by viewModel.shortcutSliderSiteId.collectAsState()
     val showDashboard by viewModel.showDashboard.collectAsState()
     val pendingBlockedUrl by viewModel.pendingBlockedUrl.collectAsState()
     val updateInfo by viewModel.updateInfo.collectAsState()
@@ -218,16 +220,6 @@ fun BrowRootScreen(
                     tooltip = "Back",
                     tint = TextPrimary,
                     onClick = { collapseUrlEditor() }
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-            } else {
-                ToolbarIcon(
-                    icon = Icons.Default.Home,
-                    tooltip = "Shortcuts",
-                    tint = if (showDashboard) TextPrimary else TextSecondary,
-                    size = 32.dp,
-                    iconSize = 19.dp,
-                    onClick = { viewModel.showHomeDashboard() }
                 )
                 Spacer(modifier = Modifier.width(4.dp))
             }
@@ -400,21 +392,24 @@ fun BrowRootScreen(
             } else {
                 Spacer(modifier = Modifier.width(4.dp))
                 if (!showDashboard && activeTab != null) {
+                    val starFilled = isCurrentPageDefaultLink || isCurrentPageSaved
+                    val starTint = when {
+                        isCurrentPageDefaultLink -> AccentGreen
+                        isCurrentPageSaved -> AccentGold
+                        else -> TextSecondary
+                    }
                     ToolbarIcon(
-                        icon = if (isCurrentPageSaved) Icons.Default.Star else Icons.Outlined.StarBorder,
-                        tooltip = if (isCurrentPageSaved) "Saved to Shortcuts" else "Save to Shortcuts",
-                        tint = if (isCurrentPageSaved) AccentGold else TextSecondary,
+                        icon = if (starFilled) Icons.Default.Star else Icons.Outlined.StarBorder,
+                        tooltip = when {
+                            isCurrentPageDefaultLink -> "Default shortcut link · Hold to edit"
+                            isCurrentPageSaved -> "Saved · Hold to edit shortcut"
+                            else -> "Save · Hold to edit shortcut"
+                        },
+                        tint = starTint,
                         size = 32.dp,
                         iconSize = 19.dp,
-                        onClick = { viewModel.toggleSaveCurrentPage() }
-                    )
-                    ToolbarIcon(
-                        icon = Icons.Default.Block,
-                        tooltip = "Block domain as ad",
-                        tint = TextSecondary,
-                        size = 30.dp,
-                        iconSize = 17.dp,
-                        onClick = { viewModel.markActiveTabAsAd() }
+                        onClick = { viewModel.toggleSaveCurrentPage() },
+                        onLongClick = { viewModel.openShortcutEditorForCurrentPage() }
                     )
                 }
 
@@ -470,6 +465,16 @@ fun BrowRootScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+
+                // Shortcuts (Home) button on right side
+                ToolbarIcon(
+                    icon = Icons.Default.Home,
+                    tooltip = "Shortcuts",
+                    tint = if (showDashboard) TextPrimary else TextSecondary,
+                    size = 32.dp,
+                    iconSize = 19.dp,
+                    onClick = { viewModel.showHomeDashboard() }
+                )
 
                 // Settings with subtle update dot
                 Box {
@@ -564,19 +569,11 @@ fun BrowRootScreen(
                     updateInfo = updateInfo,
                     otaProgress = otaProgress,
                     otaStatusMessage = otaStatusMessage,
-                    onOpenUrl = { url -> viewModel.openUrlInNewTab(url) },
+                    onShortcutClick = { site -> viewModel.openShortcutWithSlider(site) },
                     onAddSite = { url, name -> viewModel.addSiteManually(url, name) },
                     onUpdateShortcut = { site, newName, newUrl -> viewModel.updateShortcut(site, newName, newUrl) },
                     onReorderShortcuts = { ordered -> viewModel.reorderShortcuts(ordered) },
-                    onAddLink = { url, title, listId -> viewModel.addLinkManually(url, title, listId) },
-                    onUpdateLink = { link, newTitle, newListId -> viewModel.updateSavedLink(link, newTitle, newListId) },
-                    onClearLinkThumbnail = { link -> viewModel.clearSavedLinkThumbnail(link) },
                     onDeleteSite = { viewModel.deleteSite(it) },
-                    onDeleteLink = { viewModel.deleteLink(it) },
-                    onCreateList = { siteId, name -> viewModel.createShortcutList(siteId, name) },
-                    onRenameList = { list, newName -> viewModel.renameShortcutList(list, newName) },
-                    onReorderLists = { ordered -> viewModel.reorderShortcutLists(ordered) },
-                    onDeleteList = { list -> viewModel.deleteShortcutList(list) },
                     onConnectVpnClick = {
                         if (vpnState.status == VpnStatus.CONNECTED) {
                             showSettingsSheet = true
@@ -767,6 +764,29 @@ fun BrowRootScreen(
                 viewModel.triggerDebugSite()
             },
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    val activeShortcutSlider = sitesWithLinks.find { it.site.id == shortcutSliderSiteId }
+    if (activeShortcutSlider != null && !safeBrowsingState.isLocked) {
+        val sameSiteAsActiveTab = !showDashboard && activeTab != null &&
+            activeTab.siteDomain == activeShortcutSlider.site.domain
+        ShortcutSliderSheet(
+            siteWithLinks = activeShortcutSlider,
+            canSetCurrentAsDefault = sameSiteAsActiveTab && !isCurrentPageDefaultLink,
+            isCurrentPageDefault = sameSiteAsActiveTab && isCurrentPageDefaultLink,
+            onSetCurrentAsDefault = { site -> viewModel.setCurrentPageAsShortcutDefault(site) },
+            onOpenLink = { url -> viewModel.openLinkFromShortcutSlider(url) },
+            onUpdateShortcut = { site, newName, newUrl -> viewModel.updateShortcut(site, newName, newUrl) },
+            onDeleteSite = { viewModel.deleteSite(it) },
+            onUpdateLink = { link, newTitle, newListId -> viewModel.updateSavedLink(link, newTitle, newListId) },
+            onClearLinkThumbnail = { link -> viewModel.clearSavedLinkThumbnail(link) },
+            onDeleteLink = { viewModel.deleteLink(it) },
+            onCreateList = { siteId, name -> viewModel.createShortcutList(siteId, name) },
+            onRenameList = { list, newName -> viewModel.renameShortcutList(list, newName) },
+            onReorderLists = { ordered -> viewModel.reorderShortcutLists(ordered) },
+            onDeleteList = { list -> viewModel.deleteShortcutList(list) },
+            onDismiss = { viewModel.dismissShortcutSlider() }
         )
     }
 
@@ -1019,7 +1039,8 @@ private fun ToolbarIcon(
     tint: Color,
     size: androidx.compose.ui.unit.Dp = 34.dp,
     iconSize: androidx.compose.ui.unit.Dp = 20.dp,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     Box(
@@ -1029,7 +1050,11 @@ private fun ToolbarIcon(
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
-                    Toast.makeText(context, tooltip, Toast.LENGTH_SHORT).show()
+                    if (onLongClick != null) {
+                        onLongClick()
+                    } else {
+                        Toast.makeText(context, tooltip, Toast.LENGTH_SHORT).show()
+                    }
                 }
             ),
         contentAlignment = Alignment.Center
