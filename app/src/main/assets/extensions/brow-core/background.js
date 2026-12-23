@@ -4,12 +4,23 @@ let port = null;
 let adBlockEnabled = true;
 let killSwitchActive = false;
 let vpnConnected = true;
+let disableInfiniteScroll = true;
 let blockedCount = 0;
 let customBlockedDomains = [];
 
 // Track captured request headers for media downloads (Referer, Cookie, User-Agent, Origin)
 const recentHeaders = new Map();
 const seenMedia = new Set();
+const frameLatestMedia = new Map(); // "${tabId}:${frameId}" -> mediaObj
+const tabLatestMedia = new Map();   // tabId -> mediaObj
+
+function broadcastContentConfig() {
+  contentPorts.forEach((p) => {
+    try {
+      p.postMessage({ type: "contentConfig", disableInfiniteScroll: disableInfiniteScroll });
+    } catch (e) {}
+  });
+}
 
 function connectNative() {
   try {
@@ -20,11 +31,17 @@ function connectNative() {
         if (typeof msg.adBlockEnabled === "boolean") adBlockEnabled = msg.adBlockEnabled;
         if (typeof msg.killSwitchActive === "boolean") killSwitchActive = msg.killSwitchActive;
         if (typeof msg.vpnConnected === "boolean") vpnConnected = msg.vpnConnected;
+        if (typeof msg.disableInfiniteScroll === "boolean") {
+          disableInfiniteScroll = msg.disableInfiniteScroll;
+          broadcastContentConfig();
+        }
         if (Array.isArray(msg.customBlockedDomains)) {
           customBlockedDomains = msg.customBlockedDomains.map((d) => String(d).toLowerCase());
         }
       } else if (msg.type === "resetMedia") {
         seenMedia.clear();
+        frameLatestMedia.clear();
+        tabLatestMedia.clear();
       } else if (msg.type === "debugSite") {
         if (activeContentPort) {
           try {
@@ -36,9 +53,10 @@ function connectNative() {
           postToNative({ type: "debugSiteResult", report: "No active web page open to debug." });
         }
       } else if (msg.type === "pauseAllMedia") {
+        const shouldMute = msg.mute !== false;
         contentPorts.forEach((p) => {
           try {
-            p.postMessage({ type: "pauseAllMedia" });
+            p.postMessage({ type: "pauseAllMedia", mute: shouldMute });
           } catch (e) {}
         });
       } else if (msg.type === "browserFetch" && msg.reqId && msg.url) {
@@ -296,8 +314,26 @@ function classifyMediaUrl(urlStr, contentType) {
 
 const tabThumbnails = new Map(); // tabId -> thumbnailUrl
 
-function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "", thumbnailUrl = "", tabId = -1) {
+function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "", thumbnailUrl = "", tabId = -1, frameId = 0) {
   if (!urlStr || !urlStr.startsWith("http")) return;
+  const hdrs = recentHeaders.get(urlStr) || {};
+  const resolvedPageUrl = pageUrl || hdrs.Referer || hdrs.referer || "";
+  const matchedThumb = thumbnailUrl || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "";
+  const mediaRecord = {
+    url: urlStr,
+    kind: kind,
+    contentType: contentType || "",
+    sizeBytes: sizeBytes || -1,
+    pageUrl: resolvedPageUrl,
+    headers: hdrs,
+    qualityLabel: qualityLabel || "",
+    thumbnailUrl: matchedThumb
+  };
+  if (tabId >= 0) {
+    frameLatestMedia.set(`${tabId}:${frameId}`, mediaRecord);
+    tabLatestMedia.set(tabId, mediaRecord);
+  }
+
   const alreadySeen = seenMedia.has(urlStr);
   if (alreadySeen && !forceUpdateHeaders) return;
   seenMedia.add(urlStr);
@@ -305,9 +341,6 @@ function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateH
     const first = seenMedia.values().next().value;
     seenMedia.delete(first);
   }
-  const hdrs = recentHeaders.get(urlStr) || {};
-  const resolvedPageUrl = pageUrl || hdrs.Referer || hdrs.referer || "";
-  const matchedThumb = thumbnailUrl || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "";
   postToNative({
     type: "mediaDetected",
     url: urlStr,
@@ -341,6 +374,10 @@ browser.webRequest.onBeforeRequest.addListener(
       seenMedia.clear();
       if (typeof details.tabId === "number" && details.tabId >= 0) {
         tabThumbnails.delete(details.tabId);
+        tabLatestMedia.delete(details.tabId);
+        for (const k of Array.from(frameLatestMedia.keys())) {
+          if (k.startsWith(details.tabId + ":")) frameLatestMedia.delete(k);
+        }
       }
     }
 
@@ -388,7 +425,8 @@ browser.webRequest.onBeforeSendHeaders.addListener(
           true,
           "",
           "",
-          typeof details.tabId === "number" ? details.tabId : -1
+          typeof details.tabId === "number" ? details.tabId : -1,
+          typeof details.frameId === "number" ? details.frameId : 0
         );
       }
     }
@@ -424,7 +462,8 @@ browser.webRequest.onHeadersReceived.addListener(
         true,
         "",
         "",
-        typeof details.tabId === "number" ? details.tabId : -1
+        typeof details.tabId === "number" ? details.tabId : -1,
+        typeof details.frameId === "number" ? details.frameId : 0
       );
     }
     return {};
@@ -442,6 +481,9 @@ browser.runtime.onConnect.addListener((cPort) => {
     if (!cPort.sender || cPort.sender.frameId === 0) {
       activeContentPort = cPort;
     }
+    try {
+      cPort.postMessage({ type: "contentConfig", disableInfiniteScroll: disableInfiniteScroll });
+    } catch (e) {}
     cPort.onMessage.addListener((msg) => {
       if (msg && msg.type === "debugSiteResult" && msg.report) {
         postToNative({ type: "debugSiteResult", report: msg.report });
@@ -454,12 +496,13 @@ browser.runtime.onConnect.addListener((cPort) => {
   }
 });
 
-// 4. Listen for <video>, player quality sources, and page thumbnails from content.js
+// 4. Listen for <video>, player quality sources, page thumbnails, and floating direct downloads from content.js
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (!msg) return;
   const senderUrl = (sender && sender.url) || "";
   const tabId = (sender && sender.tab && typeof sender.tab.id === "number") ? sender.tab.id : -1;
-  const isTopFrame = !sender || sender.frameId === 0;
+  const frameId = (sender && typeof sender.frameId === "number") ? sender.frameId : 0;
+  const isTopFrame = !sender || frameId === 0;
 
   if (msg.type === "pageThumbnail" && msg.url && tabId >= 0) {
     // Prefer top-frame or video-poster thumbnail for this exact tabId
@@ -480,7 +523,51 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       true,
       msg.qualityLabel || "",
       msg.thumbnailUrl || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "",
-      tabId
+      tabId,
+      frameId
     );
+  } else if (msg.type === "directVideoDownload") {
+    const directUrl = (msg.url && (msg.url.startsWith("http://") || msg.url.startsWith("https://"))) ? msg.url : "";
+    const resolvedThumb = msg.poster || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "";
+    if (directUrl) {
+      const kind = classifyMediaUrl(directUrl, "") || "VIDEO";
+      const hdrs = recentHeaders.get(directUrl) || {};
+      postToNative({
+        type: "directDownloadRequest",
+        url: directUrl,
+        kind: kind,
+        contentType: "",
+        sizeBytes: -1,
+        pageUrl: msg.pageUrl || senderUrl || hdrs.Referer || "",
+        headers: hdrs,
+        qualityLabel: msg.qualityLabel || "",
+        thumbnailUrl: resolvedThumb,
+        title: msg.title || ""
+      });
+    } else {
+      // Blob/MSE player: resolve the exact stream captured in this frame (or tab fallback)
+      const matched =
+        (tabId >= 0 ? frameLatestMedia.get(`${tabId}:${frameId}`) : null) ||
+        (tabId >= 0 ? tabLatestMedia.get(tabId) : null);
+      if (matched && matched.url) {
+        postToNative({
+          type: "directDownloadRequest",
+          url: matched.url,
+          kind: matched.kind || "HLS",
+          contentType: matched.contentType || "",
+          sizeBytes: matched.sizeBytes || -1,
+          pageUrl: matched.pageUrl || msg.pageUrl || senderUrl || "",
+          headers: matched.headers || {},
+          qualityLabel: matched.qualityLabel || "",
+          thumbnailUrl: resolvedThumb || matched.thumbnailUrl || "",
+          title: msg.title || ""
+        });
+      } else {
+        postToNative({
+          type: "directDownloadNotFound",
+          title: msg.title || ""
+        });
+      }
+    }
   }
 });

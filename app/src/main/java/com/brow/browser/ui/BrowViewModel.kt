@@ -108,6 +108,23 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastBlockedPopup = MutableStateFlow<BlockedPopupEvent?>(null)
     val lastBlockedPopup: StateFlow<BlockedPopupEvent?> = _lastBlockedPopup.asStateFlow()
 
+    private val browserPrefs = app.getSharedPreferences("brow_browser_prefs", Context.MODE_PRIVATE)
+
+    private val _allowBackgroundVideo = MutableStateFlow(browserPrefs.getBoolean("allow_background_video", false))
+    val allowBackgroundVideo: StateFlow<Boolean> = _allowBackgroundVideo.asStateFlow()
+
+    private val _disableInfiniteScroll = MutableStateFlow(browserPrefs.getBoolean("disable_infinite_scroll", true))
+    val disableInfiniteScroll: StateFlow<Boolean> = _disableInfiniteScroll.asStateFlow()
+
+    data class DirectDownloadPickerState(
+        val media: DetectedMedia,
+        val title: String,
+        val variants: List<HlsVariant>
+    )
+
+    private val _directDownloadPicker = MutableStateFlow<DirectDownloadPickerState?>(null)
+    val directDownloadPicker: StateFlow<DirectDownloadPickerState?> = _directDownloadPicker.asStateFlow()
+
     private val _isFullscreen = MutableStateFlow(false)
     val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
 
@@ -228,8 +245,96 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Sync persisted Disable Infinite Scroll preference into GeckoView extension
+        geckoEngine.setDisableInfiniteScroll(_disableInfiniteScroll.value)
+
+        // Hovering paused-video Download button: download directly or open focused resolution picker
+        viewModelScope.launch {
+            geckoEngine.directDownloadFlow.collect { event ->
+                if (event.notFound || event.media == null) {
+                    Toast.makeText(
+                        app,
+                        "Play video for 1 second first so Brow can detect its stream",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@collect
+                }
+                val media = event.media
+                val active = getActiveTab()
+                val title = event.title.ifBlank { active?.title?.ifBlank { "video" } ?: "video" }
+                val pageUrl = media.pageUrl.ifBlank { active?.url ?: "" }
+
+                if (media.kind == MediaKind.HLS) {
+                    Toast.makeText(app, "Checking resolutions for $title...", Toast.LENGTH_SHORT).show()
+                    val variants = downloadManager.inspectHlsVariants(media, fallbackPageUrl = pageUrl)
+                        .getOrDefault(emptyList())
+                    if (variants.size > 1) {
+                        _directDownloadPicker.value = DirectDownloadPickerState(
+                            media = media,
+                            title = title,
+                            variants = variants
+                        )
+                    } else {
+                        val chosenUrl = variants.firstOrNull()?.url ?: media.url
+                        val label = variants.firstOrNull()?.label ?: ""
+                        val name = if (label.isNotBlank()) "${title}_$label" else title
+                        downloadManager.startHlsDownload(
+                            media = media,
+                            variantUrl = chosenUrl,
+                            customName = name,
+                            fallbackPageUrl = pageUrl
+                        )
+                        Toast.makeText(app, "Downloading $title...", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    downloadManager.startDirectDownload(
+                        media = media,
+                        customName = title,
+                        fallbackPageUrl = pageUrl
+                    )
+                    Toast.makeText(app, "Downloading $title...", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
         // Silent OTA check on startup
         checkForUpdates(silent = true)
+    }
+
+    fun dismissDirectDownloadPicker() {
+        _directDownloadPicker.value = null
+    }
+
+    fun toggleAllowBackgroundVideo(enabled: Boolean) {
+        browserPrefs.edit().putBoolean("allow_background_video", enabled).apply()
+        _allowBackgroundVideo.value = enabled
+    }
+
+    fun toggleDisableInfiniteScroll(disabled: Boolean) {
+        browserPrefs.edit().putBoolean("disable_infinite_scroll", disabled).apply()
+        _disableInfiniteScroll.value = disabled
+        geckoEngine.setDisableInfiniteScroll(disabled)
+        Toast.makeText(
+            app,
+            if (disabled) "Infinite scroll disabled (reload page to restore 1, 2, 3... pages)" else "Infinite scroll allowed",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun onAppBackgrounded() {
+        if (safeBrowsingState.value.isLocked) {
+            geckoEngine.pauseAndMuteAllMedia()
+            return
+        }
+        if (!_allowBackgroundVideo.value) {
+            geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = true)
+        }
+    }
+
+    fun onAppForegrounded() {
+        if (!safeBrowsingState.value.isLocked) {
+            geckoEngine.resumeActiveSession(_activeTabId.value)
+        }
     }
 
     fun openBlockedPopupOnce() {
@@ -276,6 +381,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         if (_isFullscreen.value) {
             getActiveSession()?.exitFullScreen()
             _isFullscreen.value = false
+        }
+        if (!_allowBackgroundVideo.value) {
+            geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)
         }
         _showDashboard.value = true
     }
@@ -395,6 +503,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         if (_isFullscreen.value) {
             getActiveSession()?.exitFullScreen()
             _isFullscreen.value = false
+        }
+        if (!_allowBackgroundVideo.value && _activeTabId.value != null && _activeTabId.value != tabId) {
+            geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)
         }
         _activeTabId.value = tabId
         _showDashboard.value = false

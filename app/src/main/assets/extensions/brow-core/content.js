@@ -402,18 +402,294 @@
     return lines.join("\n");
   }
 
+  // =========================================================================
+  // 1. Disable Infinite Scroll (Restore Classic 1, 2, 3... Pagination)
+  // =========================================================================
+  let disableInfiniteScroll = true;
+  let infiniteScrollGuardInjected = false;
+
+  function injectInfiniteScrollPageGuard() {
+    if (infiniteScrollGuardInjected || window !== window.top) return;
+    infiniteScrollGuardInjected = true;
+    try {
+      const s = document.createElement("script");
+      s.textContent = `(function(){
+        if (window.__browNoInfScrollInstalled) return;
+        window.__browNoInfScrollInstalled = true;
+        window.__browDisableInfiniteScroll = true;
+        const SENTINEL_RE = /(infinite[-_]?scroll|auto[-_]?pag|endless|load[-_]?more[-_]?trigger|pagination[-_]?sentinel|next[-_]?page[-_]?trigger|scroll[-_]?loader|ias[-_]?trigger)/i;
+        const origObserve = window.IntersectionObserver && IntersectionObserver.prototype.observe;
+        if (origObserve) {
+          IntersectionObserver.prototype.observe = function(target) {
+            try {
+              if (window.__browDisableInfiniteScroll && target && target.nodeType === 1) {
+                const sig = ((target.id || "") + " " + (typeof target.className === "string" ? target.className : "") + " " + (target.getAttribute("data-infinite-scroll") || "")).trim();
+                if (SENTINEL_RE.test(sig)) return;
+              }
+            } catch (e) {}
+            return origObserve.call(this, target);
+          };
+        }
+      })();`;
+      (document.head || document.documentElement).appendChild(s);
+      s.remove();
+    } catch (e) {}
+  }
+
+  function setPageInfiniteScrollFlag(disabled) {
+    disableInfiniteScroll = disabled;
+    try {
+      const win = window.wrappedJSObject || window;
+      win.__browDisableInfiniteScroll = disabled;
+    } catch (e) {}
+    if (disabled) {
+      injectInfiniteScrollPageGuard();
+      restoreHiddenPagination();
+    }
+  }
+
+  function looksLikePagination(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const links = el.querySelectorAll("a[href]");
+    if (links.length < 2 || links.length > 40) return false;
+    let numericCount = 0;
+    let pageHrefCount = 0;
+    for (let i = 0; i < links.length; i++) {
+      const txt = (links[i].textContent || "").trim();
+      const href = links[i].getAttribute("href") || "";
+      if (/^\d{1,4}$/.test(txt)) numericCount++;
+      if (/([?&](page|p|pg|offset)=|\/page\/\d+)/i.test(href)) pageHrefCount++;
+    }
+    return numericCount >= 2 || pageHrefCount >= 2;
+  }
+
+  function restoreHiddenPagination() {
+    if (!disableInfiniteScroll || window !== window.top) return;
+    try {
+      const candidates = document.querySelectorAll(
+        'nav, .pagination, .pager, .paginator, .page-numbers, .nav-links, .pages, [role="navigation"], [aria-label*="page" i], [aria-label*="pagination" i]'
+      );
+      candidates.forEach((el) => {
+        if (!looksLikePagination(el)) return;
+        const cs = window.getComputedStyle(el);
+        if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") {
+          el.style.setProperty("display", "flex", "important");
+          el.style.setProperty("flex-wrap", "wrap", "important");
+          el.style.setProperty("visibility", "visible", "important");
+          el.style.setProperty("opacity", "1", "important");
+        }
+      });
+    } catch (e) {}
+  }
+
+  // =========================================================================
+  // 2. Hovering Download Button on Paused Video Players
+  // =========================================================================
+  const videoButtons = new Map(); // HTMLVideoElement -> HTMLButtonElement
+  let rafReposition = 0;
+
+  function resolveDirectVideoSrc(video) {
+    const candidates = [];
+    if (video.currentSrc) candidates.push(video.currentSrc);
+    if (video.src) candidates.push(video.src);
+    video.querySelectorAll("source").forEach((s) => {
+      const u = s.src || s.getAttribute("src");
+      if (u) candidates.push(u);
+    });
+    for (const raw of candidates) {
+      if (!raw) continue;
+      let abs = raw.trim();
+      if (abs.startsWith("//")) abs = location.protocol + abs;
+      if (abs.startsWith("http://") || abs.startsWith("https://")) {
+        return abs;
+      }
+    }
+    return "";
+  }
+
+  function resolveVideoTitle(video) {
+    try {
+      const direct = video.getAttribute("title") || video.getAttribute("aria-label") || "";
+      if (direct.trim()) return direct.trim().slice(0, 80);
+      let node = video.parentElement;
+      for (let depth = 0; depth < 4 && node; depth++) {
+        const heading = node.querySelector("h1, h2, h3, h4, .title, [class*='title']");
+        if (heading && heading.textContent && heading.textContent.trim().length > 2) {
+          return heading.textContent.trim().slice(0, 80);
+        }
+        node = node.parentElement;
+      }
+      return (document.title || "video").trim().slice(0, 80);
+    } catch (e) {
+      return "video";
+    }
+  }
+
+  function resolveVideoPoster(video) {
+    try {
+      const p = video.getAttribute("poster");
+      if (p) return new URL(p, location.href).href;
+    } catch (e) {}
+    return "";
+  }
+
+  function createHoverDownloadButton(video) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "brow-hover-dl-btn";
+    btn.setAttribute("aria-label", "Download video");
+    btn.innerHTML =
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
+      '<span style="margin-left:5px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.2px;white-space:nowrap">Download</span>';
+    btn.style.cssText = [
+      "position:fixed !important",
+      "z-index:2147483647 !important",
+      "display:none",
+      "align-items:center",
+      "justify-content:center",
+      "padding:6px 11px",
+      "border-radius:999px",
+      "border:1px solid rgba(255,107,44,0.85)",
+      "background:rgba(11,14,20,0.88)",
+      "color:#FFFFFF",
+      "box-shadow:0 4px 14px rgba(0,0,0,0.45)",
+      "cursor:pointer",
+      "pointer-events:auto !important",
+      "backdrop-filter:blur(6px)",
+      "-webkit-backdrop-filter:blur(6px)",
+      "line-height:1",
+      "margin:0",
+      "touch-action:manipulation"
+    ].join(";");
+
+    const triggerDownload = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      const url = resolveDirectVideoSrc(video);
+      const isBlob = !url && (
+        (video.currentSrc || "").startsWith("blob:") ||
+        (video.src || "").startsWith("blob:") ||
+        video.readyState >= 1
+      );
+      const poster = resolveVideoPoster(video);
+      const title = resolveVideoTitle(video);
+      const labelSpan = btn.querySelector("span");
+      if (labelSpan) labelSpan.textContent = "Saving...";
+      setTimeout(() => {
+        if (labelSpan) labelSpan.textContent = "Download";
+      }, 1400);
+      try {
+        browser.runtime.sendMessage({
+          type: "directVideoDownload",
+          url: url,
+          isBlob: isBlob,
+          poster: poster,
+          title: title,
+          pageUrl: location.href
+        });
+      } catch (e) {}
+    };
+
+    btn.addEventListener("click", triggerDownload, true);
+    btn.addEventListener("pointerdown", (e) => { e.stopPropagation(); }, true);
+    btn.addEventListener("touchstart", (e) => { e.stopPropagation(); }, { capture: true, passive: true });
+    (document.body || document.documentElement).appendChild(btn);
+    return btn;
+  }
+
+  function updateHoverDownloadButtons() {
+    rafReposition = 0;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+
+    // Clean up detached videos
+    for (const [vid, btn] of Array.from(videoButtons.entries())) {
+      if (!vid.isConnected) {
+        try { btn.remove(); } catch (e) {}
+        videoButtons.delete(vid);
+      }
+    }
+
+    const videos = document.querySelectorAll("video");
+    videos.forEach((vid) => {
+      let btn = videoButtons.get(vid);
+      const hasMedia = !!(vid.currentSrc || vid.src || vid.querySelector("source") || vid.readyState >= 1 || vid.currentTime > 0);
+      if (!vid.paused || !hasMedia) {
+        if (btn) btn.style.display = "none";
+        return;
+      }
+
+      const rect = vid.getBoundingClientRect();
+      const visible =
+        rect.width >= 120 &&
+        rect.height >= 80 &&
+        rect.bottom > 40 &&
+        rect.top < vh - 40 &&
+        rect.right > 40 &&
+        rect.left < vw - 40;
+
+      if (!visible) {
+        if (btn) btn.style.display = "none";
+        return;
+      }
+
+      if (!btn) {
+        btn = createHoverDownloadButton(vid);
+        videoButtons.set(vid, btn);
+      }
+
+      btn.style.display = "inline-flex";
+      const btnW = btn.offsetWidth || 104;
+      const topPx = Math.max(8, Math.min(vh - 44, rect.top + 10));
+      const leftPx = Math.max(8, Math.min(vw - btnW - 8, rect.right - btnW - 10));
+      btn.style.top = topPx + "px";
+      btn.style.left = leftPx + "px";
+    });
+  }
+
+  function scheduleButtonUpdate() {
+    if (rafReposition) return;
+    rafReposition = window.requestAnimationFrame(updateHoverDownloadButtons);
+  }
+
+  // Capture-phase media events fire for all <video> elements in this frame
+  ["pause", "play", "playing", "loadedmetadata", "loadeddata", "emptied", "ended"].forEach((evtName) => {
+    document.addEventListener(evtName, (e) => {
+      if (e.target && e.target.tagName === "VIDEO") {
+        scheduleButtonUpdate();
+      }
+    }, true);
+  });
+  window.addEventListener("scroll", scheduleButtonUpdate, { passive: true, capture: true });
+  window.addEventListener("resize", scheduleButtonUpdate, { passive: true });
+  setTimeout(scheduleButtonUpdate, 700);
+  setTimeout(restoreHiddenPagination, 800);
+
+  // Also refresh buttons & pagination on DOM mutations
+  const uiObserver = new MutationObserver(() => {
+    scheduleButtonUpdate();
+    if (disableInfiniteScroll) restoreHiddenPagination();
+  });
+  uiObserver.observe(document.documentElement, { childList: true, subtree: true });
+
   // Connect every frame to background.js so pauseAllMedia stops video/audio in nested iframes too;
   // only top frame responds to debugSite requests.
   try {
     const cPort = browser.runtime.connect({ name: "browContent" });
     cPort.onMessage.addListener((msg) => {
       if (!msg) return;
-      if (msg.type === "pauseAllMedia") {
+      if (msg.type === "contentConfig") {
+        if (typeof msg.disableInfiniteScroll === "boolean") {
+          setPageInfiniteScrollFlag(msg.disableInfiniteScroll);
+        }
+      } else if (msg.type === "pauseAllMedia") {
+        const shouldMute = msg.mute !== false;
         try {
           document.querySelectorAll("video, audio").forEach((m) => {
             try {
               m.pause();
-              m.muted = true;
+              if (shouldMute) m.muted = true;
             } catch (e) {}
           });
         } catch (e) {}

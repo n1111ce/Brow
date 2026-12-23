@@ -123,6 +123,9 @@ fun BrowRootScreen(
     val contextMenuData by viewModel.contextMenuData.collectAsState()
     val lastBlockedPopup by viewModel.lastBlockedPopup.collectAsState()
     val isFullscreen by viewModel.isFullscreen.collectAsState()
+    val allowBackgroundVideo by viewModel.allowBackgroundVideo.collectAsState()
+    val disableInfiniteScroll by viewModel.disableInfiniteScroll.collectAsState()
+    val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
 
     val activeTab = tabs.find { it.id == activeTabId }
     val activeSession = activeTabId?.let { viewModel.getSession(it) }
@@ -655,6 +658,8 @@ fun BrowRootScreen(
             ublockState = ublockState,
             adguardState = adguardState,
             blockPopups = blockPopups,
+            allowBackgroundVideo = allowBackgroundVideo,
+            disableInfiniteScroll = disableInfiniteScroll,
             learnedAdDomainsCount = learnedAdDomains.size,
             allowedPopupOriginsCount = allowedPopupOrigins.size,
             updateInfo = updateInfo,
@@ -672,6 +677,8 @@ fun BrowRootScreen(
             onToggleUblock = { viewModel.toggleUblock(it) },
             onToggleAdguard = { viewModel.toggleAdguard(it) },
             onToggleBlockPopups = { viewModel.toggleBlockPopups(it) },
+            onToggleAllowBackgroundVideo = { viewModel.toggleAllowBackgroundVideo(it) },
+            onToggleDisableInfiniteScroll = { viewModel.toggleDisableInfiniteScroll(it) },
             onClearLearnedAdDomains = { viewModel.clearLearnedAdDomains() },
             onClearAllowedPopupOrigins = { viewModel.clearAllowedPopupOrigins() },
             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
@@ -681,6 +688,70 @@ fun BrowRootScreen(
                 viewModel.triggerDebugSite()
             },
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    // Focused Resolution Picker triggered by the Hovering Download button on a paused HLS video
+    if (directDownloadPicker != null && !safeBrowsingState.isLocked) {
+        val picker = directDownloadPicker!!
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.dismissDirectDownloadPicker() },
+            containerColor = SurfaceSlate,
+            title = {
+                Text(
+                    text = "Choose Quality",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = picker.title,
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    picker.variants.forEach { variant ->
+                        Button(
+                            onClick = {
+                                viewModel.downloadHls(picker.media, variant.url, variant.label)
+                                viewModel.dismissDirectDownloadPicker()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = variant.label,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = "Download",
+                                    color = AccentOrange,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissDirectDownloadPicker() }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
         )
     }
 

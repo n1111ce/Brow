@@ -67,6 +67,8 @@ fun SettingsSheet(
     ublockState: AddonUiState,
     adguardState: AddonUiState,
     blockPopups: Boolean,
+    allowBackgroundVideo: Boolean,
+    disableInfiniteScroll: Boolean,
     learnedAdDomainsCount: Int,
     allowedPopupOriginsCount: Int,
     updateInfo: UpdateInfo?,
@@ -84,6 +86,8 @@ fun SettingsSheet(
     onToggleUblock: (Boolean) -> Unit,
     onToggleAdguard: (Boolean) -> Unit,
     onToggleBlockPopups: (Boolean) -> Unit,
+    onToggleAllowBackgroundVideo: (Boolean) -> Unit,
+    onToggleDisableInfiniteScroll: (Boolean) -> Unit,
     onClearLearnedAdDomains: () -> Unit,
     onClearAllowedPopupOrigins: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -425,6 +429,84 @@ fun SettingsSheet(
                     }
                 }
             }
+            }
+
+            // Browsing & Playback Controls
+            item(key = "browsing_playback") {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            "Browsing & Playback",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Background Video Playback",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    if (allowBackgroundVideo) {
+                                        "Videos & audio keep playing when you leave Brow or switch tabs"
+                                    } else {
+                                        "Pause videos automatically when you leave Brow or switch tabs"
+                                    },
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = allowBackgroundVideo,
+                                onCheckedChange = onToggleAllowBackgroundVideo
+                            )
+                        }
+
+                        HorizontalDivider(
+                            color = SurfaceSlate,
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Disable Infinite Scroll",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    "Keep classic 1, 2, 3… page numbers instead of auto-appending endless pages",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = disableInfiniteScroll,
+                                onCheckedChange = onToggleDisableInfiniteScroll
+                            )
+                        }
+                    }
+                }
             }
 
             // 3. OTA Live Update Section

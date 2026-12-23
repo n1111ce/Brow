@@ -154,3 +154,9 @@ data class BlockedPopupEvent(
     val popupDomain: String,
     val sourceDomain: String
 )
+
+data class DirectDownloadEvent(
+    val media: DetectedMedia?,
+    val title: String,
+    val notFound: Boolean = false
+)

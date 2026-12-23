@@ -53,6 +53,7 @@ class GeckoEngineManager(
     private var adBlockEnabled: Boolean = true
     private var killSwitchActive: Boolean = false
     private var vpnConnected: Boolean = true
+    private var disableInfiniteScroll: Boolean = true
 
     private val _adBlockedCount = MutableStateFlow(0)
     val adBlockedCount: StateFlow<Int> = _adBlockedCount.asStateFlow()
@@ -65,6 +66,9 @@ class GeckoEngineManager(
 
     private val _popupBlockedFlow = MutableSharedFlow<BlockedPopupEvent>(extraBufferCapacity = 4)
     val popupBlockedFlow: SharedFlow<BlockedPopupEvent> = _popupBlockedFlow.asSharedFlow()
+
+    private val _directDownloadFlow = MutableSharedFlow<com.brow.browser.data.DirectDownloadEvent>(extraBufferCapacity = 4)
+    val directDownloadFlow: SharedFlow<com.brow.browser.data.DirectDownloadEvent> = _directDownloadFlow.asSharedFlow()
 
     private val _ublockState = MutableStateFlow(
         AddonUiState(
@@ -380,6 +384,47 @@ class GeckoEngineManager(
                     }
                 }
             }
+            "directDownloadRequest" -> {
+                val url = json.optString("url", "")
+                if (url.isBlank()) return
+                val kind = when (json.optString("kind", "VIDEO").uppercase()) {
+                    "HLS" -> MediaKind.HLS
+                    "DASH" -> MediaKind.DASH
+                    else -> MediaKind.VIDEO
+                }
+                val headersObj = json.optJSONObject("headers")
+                val headers = mutableMapOf<String, String>()
+                if (headersObj != null) {
+                    val keys = headersObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        headers[k] = headersObj.optString(k, "")
+                    }
+                }
+                val quality = json.optString("qualityLabel", "").ifBlank { null }
+                val thumb = json.optString("thumbnailUrl", "").ifBlank { null }
+                val title = json.optString("title", "").ifBlank { "video" }
+                val item = DetectedMedia(
+                    id = UUID.randomUUID().toString(),
+                    url = url,
+                    kind = kind,
+                    contentType = json.optString("contentType", ""),
+                    sizeBytes = json.optLong("sizeBytes", -1L),
+                    pageUrl = json.optString("pageUrl", ""),
+                    headers = headers,
+                    qualityLabel = quality,
+                    thumbnailUrl = thumb
+                )
+                _directDownloadFlow.tryEmit(
+                    com.brow.browser.data.DirectDownloadEvent(media = item, title = title)
+                )
+            }
+            "directDownloadNotFound" -> {
+                val title = json.optString("title", "").ifBlank { "video" }
+                _directDownloadFlow.tryEmit(
+                    com.brow.browser.data.DirectDownloadEvent(media = null, title = title, notFound = true)
+                )
+            }
         }
     }
 
@@ -452,6 +497,11 @@ class GeckoEngineManager(
         pushConfigToExtension()
     }
 
+    fun setDisableInfiniteScroll(disabled: Boolean) {
+        disableInfiniteScroll = disabled
+        pushConfigToExtension()
+    }
+
     /**
      * Immediately pauses and mutes all streaming video/audio across all open tabs & iframes
      * when Safe Browsing locks (e.g., Bluetooth device disconnected), while keeping sessions
@@ -459,13 +509,42 @@ class GeckoEngineManager(
      */
     fun pauseAndMuteAllMedia() {
         try {
-            nativePort?.postMessage(JSONObject().put("type", "pauseAllMedia"))
+            nativePort?.postMessage(
+                JSONObject().apply {
+                    put("type", "pauseAllMedia")
+                    put("mute", true)
+                }
+            )
         } catch (_: Exception) {
         }
         sessions.values.forEach { session ->
             try {
                 session.setActive(false)
             } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Pauses all playing video/audio without muting them (used when background video playback
+     * is disabled and the user leaves Brow or switches tabs).
+     */
+    fun pauseAllMediaWithoutMuting(deactivateSessions: Boolean = true) {
+        try {
+            nativePort?.postMessage(
+                JSONObject().apply {
+                    put("type", "pauseAllMedia")
+                    put("mute", false)
+                }
+            )
+        } catch (_: Exception) {
+        }
+        if (deactivateSessions) {
+            sessions.values.forEach { session ->
+                try {
+                    session.setActive(false)
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -511,6 +590,7 @@ class GeckoEngineManager(
                 put("adBlockEnabled", adBlockEnabled)
                 put("killSwitchActive", killSwitchActive)
                 put("vpnConnected", vpnConnected)
+                put("disableInfiniteScroll", disableInfiniteScroll)
                 put("customBlockedDomains", customArray)
             }
             port.postMessage(payload)
