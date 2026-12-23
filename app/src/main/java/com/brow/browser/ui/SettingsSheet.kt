@@ -87,6 +87,7 @@ fun SettingsSheet(
     blockPopups: Boolean,
     allowBackgroundVideo: Boolean,
     disableInfiniteScroll: Boolean,
+    desktopMode: Boolean,
     learnedAdDomainsCount: Int,
     allowedPopupOriginsCount: Int,
     updateInfo: UpdateInfo?,
@@ -104,6 +105,7 @@ fun SettingsSheet(
     onToggleBlockPopups: (Boolean) -> Unit,
     onToggleAllowBackgroundVideo: (Boolean) -> Unit,
     onToggleDisableInfiniteScroll: (Boolean) -> Unit,
+    onToggleDesktopMode: (Boolean) -> Unit,
     onClearLearnedAdDomains: () -> Unit,
     onClearAllowedPopupOrigins: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -476,6 +478,41 @@ fun SettingsSheet(
                             fontSize = 15.sp
                         )
                         Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Desktop Site",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    if (desktopMode) {
+                                        "Requesting desktop layouts for web pages"
+                                    } else {
+                                        "Request desktop layouts instead of mobile sites"
+                                    },
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Switch(
+                                checked = desktopMode,
+                                onCheckedChange = onToggleDesktopMode,
+                                colors = browSwitchColors()
+                            )
+                        }
+
+                        HorizontalDivider(
+                            color = SurfaceBorder,
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

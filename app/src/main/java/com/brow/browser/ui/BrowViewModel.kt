@@ -116,6 +116,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _disableInfiniteScroll = MutableStateFlow(browserPrefs.getBoolean("disable_infinite_scroll", true))
     val disableInfiniteScroll: StateFlow<Boolean> = _disableInfiniteScroll.asStateFlow()
 
+    private val _desktopMode = MutableStateFlow(browserPrefs.getBoolean("desktop_mode", false))
+    val desktopMode: StateFlow<Boolean> = _desktopMode.asStateFlow()
+
     data class DirectDownloadPickerState(
         val media: DetectedMedia,
         val title: String,
@@ -154,6 +157,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val autoInspectedHlsIds = mutableSetOf<String>()
 
     init {
+        geckoEngine.setDesktopMode(_desktopMode.value)
         // Sync VPN & AdBlock state to the GeckoView built-in WebExtension
         viewModelScope.launch {
             vpnState.collect { vpn ->
@@ -380,6 +384,20 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         Toast.makeText(
             app,
             if (disabled) "Classic pagination enabled · Reload page to apply" else "Continuous scrolling enabled",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun toggleDesktopMode(enabled: Boolean) {
+        browserPrefs.edit().putBoolean("desktop_mode", enabled).apply()
+        _desktopMode.value = enabled
+        geckoEngine.setDesktopMode(enabled)
+        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        }
+        Toast.makeText(
+            app,
+            if (enabled) "Desktop site enabled" else "Mobile site enabled",
             Toast.LENGTH_SHORT
         ).show()
     }

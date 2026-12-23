@@ -130,6 +130,7 @@ fun BrowRootScreen(
     val isFullscreen by viewModel.isFullscreen.collectAsState()
     val allowBackgroundVideo by viewModel.allowBackgroundVideo.collectAsState()
     val disableInfiniteScroll by viewModel.disableInfiniteScroll.collectAsState()
+    val desktopMode by viewModel.desktopMode.collectAsState()
     val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
     val saveToListPrompt by viewModel.saveToListPrompt.collectAsState()
     val popupVideo by viewModel.popupVideo.collectAsState()
@@ -738,6 +739,7 @@ fun BrowRootScreen(
             blockPopups = blockPopups,
             allowBackgroundVideo = allowBackgroundVideo,
             disableInfiniteScroll = disableInfiniteScroll,
+            desktopMode = desktopMode,
             learnedAdDomainsCount = learnedAdDomains.size,
             allowedPopupOriginsCount = allowedPopupOrigins.size,
             updateInfo = updateInfo,
@@ -755,6 +757,7 @@ fun BrowRootScreen(
             onToggleBlockPopups = { viewModel.toggleBlockPopups(it) },
             onToggleAllowBackgroundVideo = { viewModel.toggleAllowBackgroundVideo(it) },
             onToggleDisableInfiniteScroll = { viewModel.toggleDisableInfiniteScroll(it) },
+            onToggleDesktopMode = { viewModel.toggleDesktopMode(it) },
             onClearLearnedAdDomains = { viewModel.clearLearnedAdDomains() },
             onClearAllowedPopupOrigins = { viewModel.clearAllowedPopupOrigins() },
             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },

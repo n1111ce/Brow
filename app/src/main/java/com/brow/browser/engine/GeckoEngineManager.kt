@@ -54,6 +54,7 @@ class GeckoEngineManager(
     private var killSwitchActive: Boolean = false
     private var vpnConnected: Boolean = true
     private var disableInfiniteScroll: Boolean = true
+    private var desktopMode: Boolean = false
 
     private val _adBlockedCount = MutableStateFlow(0)
     val adBlockedCount: StateFlow<Int> = _adBlockedCount.asStateFlow()
@@ -573,6 +574,27 @@ class GeckoEngineManager(
         pushConfigToExtension()
     }
 
+    fun setDesktopMode(enabled: Boolean) {
+        desktopMode = enabled
+        val uaMode = if (enabled) {
+            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        }
+        val vpMode = if (enabled) {
+            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        }
+        sessions.values.forEach { session ->
+            try {
+                session.settings.userAgentMode = uaMode
+                session.settings.viewportMode = vpMode
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /**
      * Immediately pauses and mutes all streaming video/audio across all open tabs & iframes
      * when Safe Browsing locks (e.g., Bluetooth device disconnected), while keeping sessions
@@ -690,8 +712,14 @@ class GeckoEngineManager(
 
         val sessionSettings = GeckoSessionSettings.Builder()
             .useTrackingProtection(true)
-            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
-            .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+            .userAgentMode(
+                if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            )
+            .viewportMode(
+                if (desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            )
             .build()
 
         val session = GeckoSession(sessionSettings)
