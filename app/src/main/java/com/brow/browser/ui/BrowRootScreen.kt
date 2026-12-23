@@ -634,6 +634,7 @@ fun BrowRootScreen(
     if (popupVideo != null && !safeBrowsingState.isLocked) {
         FloatingPopupVideoPlayer(
             video = popupVideo!!,
+            geckoEngine = viewModel.geckoEngine,
             forcePausedAndMuted = safeBrowsingState.isLocked,
             pauseForBackground = isAppInBackground && !allowBackgroundVideo,
             externalPauseToken = popupExternalPauseToken,

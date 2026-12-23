@@ -71,25 +71,33 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.brow.browser.data.MediaKind
 import com.brow.browser.data.PopupVideoState
+import com.brow.browser.engine.GeckoEngineManager
 import com.brow.browser.ui.theme.AccentCyan
 import com.brow.browser.ui.theme.AccentOrange
 import com.brow.browser.ui.theme.AccentRed
 import com.brow.browser.ui.theme.SurfaceSlate
 import com.brow.browser.ui.theme.TextPrimary
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
 @Composable
 fun FloatingPopupVideoPlayer(
     video: PopupVideoState,
+    geckoEngine: GeckoEngineManager,
     forcePausedAndMuted: Boolean,
     pauseForBackground: Boolean,
     externalPauseToken: Int,
@@ -111,31 +119,38 @@ fun FloatingPopupVideoPlayer(
     // Native video aspect ratio (width / height), updated dynamically from ExoPlayer onVideoSizeChanged
     var videoAspectRatio by remember(video.id) { mutableFloatStateOf(16f / 9f) }
 
-    var triedHlsFallback by remember(video.id) { mutableStateOf(false) }
+    var useGeckoBridge by remember(video.id) { mutableStateOf(false) }
+    var triedHlsFallback by remember(video.id, useGeckoBridge) { mutableStateOf(false) }
 
-    val exoPlayer = remember(video.id) {
-        val okHttp = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+    val exoPlayer = remember(video.id, useGeckoBridge) {
+        val dataSourceFactory: DataSource.Factory = if (useGeckoBridge) {
+            val ref = video.headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+                ?: video.pageUrl
+            GeckoBridgeDataSourceFactory(geckoEngine = geckoEngine, referer = ref)
+        } else {
+            val okHttp = OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
 
-        val requestHeaders = buildMap {
-            putAll(video.headers)
-            if (keys.none { it.equals("Referer", ignoreCase = true) } && video.pageUrl.isNotBlank()) {
-                put("Referer", video.pageUrl)
+            val requestHeaders = buildMap {
+                putAll(video.headers)
+                if (keys.none { it.equals("Referer", ignoreCase = true) } && video.pageUrl.isNotBlank()) {
+                    put("Referer", video.pageUrl)
+                }
+                if (keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                    put(
+                        "User-Agent",
+                        "Mozilla/5.0 (Android 14; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
+                    )
+                }
             }
-            if (keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                put(
-                    "User-Agent",
-                    "Mozilla/5.0 (Android 14; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
-                )
-            }
+
+            OkHttpDataSource.Factory(okHttp)
+                .setDefaultRequestProperties(requestHeaders)
         }
-
-        val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
-            .setDefaultRequestProperties(requestHeaders)
 
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(dataSourceFactory)
@@ -198,7 +213,21 @@ fun FloatingPopupVideoPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                // Extensionless HLS streams can fail progressive container parsing; retry once as HLS!
+                // 1. If OkHttp was rejected by Cloudflare/CDN (403/HTML -> container/manifest error),
+                //    automatically switch to Firefox's own Gecko network stack (full TLS + HttpOnly cookies)!
+                val isProtectedOrMalformed =
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE
+                if (isProtectedOrMalformed && !useGeckoBridge && geckoEngine.isBrowserFetchAvailable()) {
+                    isBuffering = true
+                    errorText = null
+                    useGeckoBridge = true
+                    return
+                }
+
+                // 2. Extensionless HLS streams can still fail progressive container parsing; retry once as HLS
                 if (
                     error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
                     !triedHlsFallback &&
@@ -560,5 +589,84 @@ private fun PopupControlIcon(
             tint = Color.White,
             modifier = Modifier.size(iconSize)
         )
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class GeckoBridgeDataSourceFactory(
+    private val geckoEngine: GeckoEngineManager,
+    private val referer: String
+) : DataSource.Factory {
+    override fun createDataSource(): DataSource = GeckoBridgeDataSource(geckoEngine, referer)
+}
+
+@OptIn(UnstableApi::class)
+private class GeckoBridgeDataSource(
+    private val geckoEngine: GeckoEngineManager,
+    private val referer: String
+) : BaseDataSource(true) {
+
+    private var currentUri: Uri? = null
+    private var data: ByteArray = ByteArray(0)
+    private var readPosition: Int = 0
+    private var bytesRemaining: Int = 0
+    private var opened: Boolean = false
+
+    override fun open(dataSpec: DataSpec): Long {
+        transferInitializing(dataSpec)
+        currentUri = dataSpec.uri
+        val url = dataSpec.uri.toString()
+        val rangeHeader = when {
+            dataSpec.length != C.LENGTH_UNSET.toLong() ->
+                "bytes=${dataSpec.position}-${dataSpec.position + dataSpec.length - 1}"
+            dataSpec.position > 0L ->
+                "bytes=${dataSpec.position}-"
+            else -> null
+        }
+
+        val fetched = runBlocking {
+            geckoEngine.fetchBytesViaBrowser(url, referer, rangeHeader)
+        }.getOrElse { err ->
+            throw IOException(err.message ?: "Browser fetch failed", err)
+        }
+
+        // Detect HTML error/challenge pages instead of letting Media3 fail with a cryptic parser error
+        if (fetched.size >= 14) {
+            val head = String(fetched, 0, min(64, fetched.size), Charsets.UTF_8).trimStart().lowercase()
+            if (head.startsWith("<!doctype html") || head.startsWith("<html")) {
+                throw IOException("Stream returned HTML instead of video")
+            }
+        }
+
+        data = fetched
+        readPosition = 0
+        bytesRemaining = fetched.size
+        opened = true
+        transferStarted(dataSpec)
+        return bytesRemaining.toLong()
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (bytesRemaining == 0) return C.RESULT_END_OF_INPUT
+        val toRead = min(length, bytesRemaining)
+        System.arraycopy(data, readPosition, buffer, offset, toRead)
+        readPosition += toRead
+        bytesRemaining -= toRead
+        bytesTransferred(toRead)
+        return toRead
+    }
+
+    override fun getUri(): Uri? = currentUri
+
+    override fun close() {
+        currentUri = null
+        data = ByteArray(0)
+        readPosition = 0
+        bytesRemaining = 0
+        if (opened) {
+            opened = false
+            transferEnded()
+        }
     }
 }

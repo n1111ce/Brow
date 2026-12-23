@@ -67,7 +67,7 @@ function connectNative() {
           } catch (e) {}
         });
       } else if (msg.type === "browserFetch" && msg.reqId && msg.url) {
-        handleBrowserFetch(msg.reqId, msg.url, msg.referer || "", !!msg.asBase64);
+        handleBrowserFetch(msg.reqId, msg.url, msg.referer || "", !!msg.asBase64, msg.range || "");
       }
     });
     port.onDisconnect.addListener(() => {
@@ -90,7 +90,7 @@ function arrayBufferToBase64(buffer) {
   return btoa(chunks.join(""));
 }
 
-async function handleBrowserFetch(reqId, url, referer, asBase64) {
+async function handleBrowserFetch(reqId, url, referer, asBase64, rangeHeader) {
   try {
     const opts = {
       method: "GET",
@@ -99,6 +99,9 @@ async function handleBrowserFetch(reqId, url, referer, asBase64) {
     };
     if (referer && (referer.startsWith("http://") || referer.startsWith("https://"))) {
       opts.referrer = referer;
+    }
+    if (rangeHeader) {
+      opts.headers = { Range: rangeHeader };
     }
     const resp = await fetch(url, opts);
     if (!resp.ok) {

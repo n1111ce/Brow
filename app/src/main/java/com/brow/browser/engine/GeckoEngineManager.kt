@@ -509,8 +509,12 @@ class GeckoEngineManager(
         return performBrowserFetch(url, referer, asBase64 = false)
     }
 
-    suspend fun fetchBytesViaBrowser(url: String, referer: String?): Result<ByteArray> {
-        return performBrowserFetch(url, referer, asBase64 = true).mapCatching { b64 ->
+    suspend fun fetchBytesViaBrowser(
+        url: String,
+        referer: String?,
+        rangeHeader: String? = null
+    ): Result<ByteArray> {
+        return performBrowserFetch(url, referer, asBase64 = true, rangeHeader = rangeHeader).mapCatching { b64 ->
             Base64.decode(b64, Base64.DEFAULT)
         }
     }
@@ -518,7 +522,8 @@ class GeckoEngineManager(
     private suspend fun performBrowserFetch(
         url: String,
         referer: String?,
-        asBase64: Boolean
+        asBase64: Boolean,
+        rangeHeader: String? = null
     ): Result<String> {
         val port = nativePort ?: return Result.failure(IllegalStateException("Browser bridge not ready"))
         val reqId = UUID.randomUUID().toString()
@@ -531,6 +536,9 @@ class GeckoEngineManager(
                 put("url", url)
                 put("referer", referer ?: "")
                 put("asBase64", asBase64)
+                if (!rangeHeader.isNullOrBlank()) {
+                    put("range", rangeHeader)
+                }
             }
             port.postMessage(payload)
             withTimeout(45_000L) { deferred.await() }
