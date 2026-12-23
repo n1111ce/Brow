@@ -4,10 +4,12 @@ import android.net.Uri
 import android.view.TextureView
 import android.view.ViewGroup
 import androidx.annotation.OptIn
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -206,15 +208,26 @@ fun FloatingPopupVideoPlayer(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val containerW = constraints.maxWidth.toFloat()
         val containerH = constraints.maxHeight.toFloat()
+        val containerWDp = with(density) { containerW.toDp().value }
+        val containerHDp = with(density) { containerH.toDp().value }
 
-        val targetW = if (isExpanded) 320.dp else 224.dp
-        val targetH = if (isExpanded) 180.dp else 126.dp
-        val playerWPx = with(density) { targetW.toPx() }
-        val playerHPx = with(density) { targetH.toPx() }
-        val marginPx = with(density) { 10.dp.toPx() }
+        val minWidthDp = 160f
+        val maxWidthDp = minOf(
+            (containerWDp - 16f).coerceAtLeast(220f),
+            ((containerHDp - 32f) * (16f / 9f)).coerceAtLeast(220f)
+        )
+
+        var playerWidthDp by remember { mutableFloatStateOf(232f.coerceIn(minWidthDp, maxWidthDp)) }
+        val playerHeightDp = playerWidthDp * (9f / 16f)
+        val playerWPx = with(density) { playerWidthDp.dp.toPx() }
+        val playerHPx = with(density) { playerHeightDp.dp.toPx() }
+        val marginPx = with(density) { 8.dp.toPx() }
 
         var offsetX by remember { mutableFloatStateOf((containerW - playerWPx - marginPx).coerceAtLeast(marginPx)) }
         var offsetY by remember { mutableFloatStateOf((containerH - playerHPx - with(density) { 84.dp.toPx() }).coerceAtLeast(marginPx)) }
+
+        // Sync isExpanded indicator for top-right quick-resize button
+        isExpanded = playerWidthDp >= (minWidthDp + maxWidthDp) * 0.55f
 
         // Keep floating window inside screen bounds if resized or rotated
         LaunchedEffect(containerW, containerH, playerWPx, playerHPx) {
@@ -225,19 +238,29 @@ fun FloatingPopupVideoPlayer(
         Box(
             modifier = Modifier
                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-                .width(targetW)
-                .height(targetH)
+                .width(playerWidthDp.dp)
+                .height(playerHeightDp.dp)
                 .shadow(14.dp, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color.Black)
                 .border(1.dp, AccentCyan.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
-                .pointerInput(containerW, containerH, playerWPx, playerHPx) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        offsetX = (offsetX + dragAmount.x)
-                            .coerceIn(marginPx, (containerW - playerWPx - marginPx).coerceAtLeast(marginPx))
-                        offsetY = (offsetY + dragAmount.y)
-                            .coerceIn(marginPx, (containerH - playerHPx - marginPx).coerceAtLeast(marginPx))
+                .pointerInput(containerW, containerH, minWidthDp, maxWidthDp) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val oldW = playerWidthDp
+                        val newW = (oldW * zoom).coerceIn(minWidthDp, maxWidthDp)
+                        val oldWPx = oldW * density.density
+                        val oldHPx = (oldW * 9f / 16f) * density.density
+                        val newWPx = newW * density.density
+                        val newHPx = (newW * 9f / 16f) * density.density
+
+                        // Keep zoom centered around the popup center while applying pan
+                        val centerShiftX = (oldWPx - newWPx) / 2f
+                        val centerShiftY = (oldHPx - newHPx) / 2f
+                        playerWidthDp = newW
+                        offsetX = (offsetX + pan.x + centerShiftX)
+                            .coerceIn(marginPx, (containerW - newWPx - marginPx).coerceAtLeast(marginPx))
+                        offsetY = (offsetY + pan.y + centerShiftY)
+                            .coerceIn(marginPx, (containerH - newHPx - marginPx).coerceAtLeast(marginPx))
                     }
                 }
                 .clickable(
@@ -319,7 +342,9 @@ fun FloatingPopupVideoPlayer(
                         PopupControlIcon(
                             icon = if (isExpanded) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull,
                             contentDescription = "Resize popup",
-                            onClick = { isExpanded = !isExpanded }
+                            onClick = {
+                                playerWidthDp = if (isExpanded) 232f.coerceIn(minWidthDp, maxWidthDp) else (maxWidthDp * 0.94f).coerceIn(minWidthDp, maxWidthDp)
+                            }
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         PopupControlIcon(
@@ -373,12 +398,12 @@ fun FloatingPopupVideoPlayer(
                         }
                     }
 
-                    // Bottom bar: Mute toggle + progress bar
+                    // Bottom bar: Mute toggle + progress bar (leaves corner clear for drag-resize grip)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 2.dp),
+                            .padding(start = 2.dp, end = 26.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         PopupControlIcon(
@@ -403,6 +428,49 @@ fun FloatingPopupVideoPlayer(
                             trackColor = SurfaceSlate.copy(alpha = 0.7f)
                         )
                     }
+                }
+            }
+
+            // Always-grabbable Bottom-Right Corner Resize Handle (drag outward/inward to zoom popup)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(28.dp)
+                    .pointerInput(containerW, containerH, minWidthDp, maxWidthDp) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            val deltaDp = (dragAmount.x + dragAmount.y * 0.75f) / density.density
+                            val newW = (playerWidthDp + deltaDp).coerceIn(minWidthDp, maxWidthDp)
+                            val newWPx = newW * density.density
+                            val newHPx = (newW * 9f / 16f) * density.density
+                            playerWidthDp = newW
+                            offsetX = offsetX.coerceIn(marginPx, (containerW - newWPx - marginPx).coerceAtLeast(marginPx))
+                            offsetY = offsetY.coerceIn(marginPx, (containerH - newHPx - marginPx).coerceAtLeast(marginPx))
+                        }
+                    },
+                contentAlignment = Alignment.BottomEnd
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .padding(end = 4.dp, bottom = 4.dp)
+                ) {
+                    val stroke = 2.dp.toPx()
+                    val gripColor = AccentCyan.copy(alpha = if (showControls) 0.95f else 0.55f)
+                    drawLine(
+                        color = gripColor,
+                        start = androidx.compose.ui.geometry.Offset(size.width * 0.25f, size.height),
+                        end = androidx.compose.ui.geometry.Offset(size.width, size.height * 0.25f),
+                        strokeWidth = stroke,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    )
+                    drawLine(
+                        color = gripColor,
+                        start = androidx.compose.ui.geometry.Offset(size.width * 0.62f, size.height),
+                        end = androidx.compose.ui.geometry.Offset(size.width, size.height * 0.62f),
+                        strokeWidth = stroke,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    )
                 }
             }
         }
