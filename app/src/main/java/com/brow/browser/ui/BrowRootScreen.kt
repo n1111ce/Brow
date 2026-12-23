@@ -745,8 +745,6 @@ fun BrowRootScreen(
             onConnectVpn = onRequestVpnConnect,
             onDisconnectVpn = { viewModel.vpnManager.disconnect() },
             onToggleKillSwitch = { viewModel.toggleKillSwitch(it) },
-            onSaveCustomWgConfig = { viewModel.vpnManager.saveCustomWireGuardConfig(it) },
-            onResetAutoWarp = { viewModel.vpnManager.resetToAutoWarp() },
             onToggleSafeBrowsing = { viewModel.safeBrowsingManager.setEnabled(it) },
             onSelectBluetoothDevice = { viewModel.safeBrowsingManager.selectTargetDevice(it) },
             onRequestBluetoothPermission = onRequestBluetoothPermission,

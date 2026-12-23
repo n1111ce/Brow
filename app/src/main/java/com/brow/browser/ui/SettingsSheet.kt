@@ -29,7 +29,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -96,8 +95,6 @@ fun SettingsSheet(
     onConnectVpn: () -> Unit,
     onDisconnectVpn: () -> Unit,
     onToggleKillSwitch: (Boolean) -> Unit,
-    onSaveCustomWgConfig: (String) -> Unit,
-    onResetAutoWarp: () -> Unit,
     onToggleSafeBrowsing: (Boolean) -> Unit,
     onSelectBluetoothDevice: (PairedBtDevice) -> Unit,
     onRequestBluetoothPermission: () -> Unit,
@@ -114,7 +111,6 @@ fun SettingsSheet(
     onDebugSite: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var showCustomWgDialog by remember { mutableStateOf(false) }
     var showBtPickerDialog by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
@@ -157,51 +153,58 @@ fun SettingsSheet(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         val isVpnBusy = vpnState.status == VpnStatus.CONNECTING || vpnState.status == VpnStatus.REGISTERING
+                        val isVpnOn = vpnState.status == VpnStatus.CONNECTED || isVpnBusy
                         val statusColor = when (vpnState.status) {
                             VpnStatus.CONNECTED -> AccentGreen
                             VpnStatus.ERROR -> AccentRed
                             VpnStatus.DISCONNECTED -> TextTertiary
                             else -> AccentGold
                         }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(statusColor)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(statusColor)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        "Private Connection",
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    "Private Connection",
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp
+                                    text = if (isVpnBusy) {
+                                        "${vpnState.statusMessage}  ·  ${vpnState.elapsedSeconds}s"
+                                    } else {
+                                        vpnState.statusMessage
+                                    },
+                                    color = if (vpnState.status == VpnStatus.DISCONNECTED) TextSecondary else statusColor,
+                                    fontSize = 12.sp
                                 )
                             }
-                            if (isVpnBusy) {
-                                Text(
-                                    text = "${vpnState.elapsedSeconds}s",
-                                    color = AccentGold,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Switch(
+                                checked = isVpnOn,
+                                onCheckedChange = { enable ->
+                                    if (enable) onConnectVpn() else onDisconnectVpn()
+                                },
+                                colors = browSwitchColors()
+                            )
                         }
 
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = vpnState.statusMessage,
-                            color = if (vpnState.status == VpnStatus.DISCONNECTED) TextSecondary else statusColor,
-                            fontSize = 12.sp
-                        )
-
                         if (isVpnBusy) {
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             LinearProgressIndicator(
                                 progress = { (vpnState.connectProgress ?: 0.1f).coerceIn(0.05f, 1f) },
                                 modifier = Modifier
@@ -212,58 +215,14 @@ fun SettingsSheet(
                                 trackColor = SurfaceBorder
                             )
                         }
+
                         if (vpnState.status == VpnStatus.CONNECTED && vpnState.exitIp != null) {
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = "${vpnState.exitCountry ?: "Encrypted"} (${vpnState.exitColo ?: "CF"})  ·  ${vpnState.exitIp}",
                                 color = TextSecondary,
                                 fontSize = 12.sp
                             )
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (vpnState.status == VpnStatus.CONNECTED) {
-                                FilledTonalButton(
-                                    onClick = onDisconnectVpn,
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = SurfaceHover,
-                                        contentColor = TextPrimary
-                                    ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Disconnect", fontWeight = FontWeight.Medium) }
-                            } else if (isVpnBusy) {
-                                FilledTonalButton(
-                                    onClick = onDisconnectVpn,
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = SurfaceHover,
-                                        contentColor = AccentRed
-                                    ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Cancel (${vpnState.elapsedSeconds}s)", fontWeight = FontWeight.Medium) }
-                            } else {
-                                Button(
-                                    onClick = onConnectVpn,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = TextPrimary,
-                                        contentColor = BgObsidian
-                                    ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Connect", fontWeight = FontWeight.SemiBold) }
-                            }
-                            FilledTonalButton(
-                                onClick = { showCustomWgDialog = true },
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = SurfaceHover,
-                                    contentColor = TextPrimary
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Custom Profile", fontWeight = FontWeight.Medium) }
                         }
 
                         HorizontalDivider(
@@ -290,16 +249,6 @@ fun SettingsSheet(
                                 onCheckedChange = onToggleKillSwitch,
                                 colors = browSwitchColors()
                             )
-                        }
-
-                        if (vpnState.isCustomConfig) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            TextButton(
-                                onClick = onResetAutoWarp,
-                                contentPadding = PaddingValues(0.dp)
-                            ) {
-                                Text("Restore automatic Cloudflare WARP", color = AccentPrimary, fontSize = 12.sp)
-                            }
                         }
                     }
                 }
@@ -696,41 +645,6 @@ fun SettingsSheet(
                 }
             }
         }
-    }
-
-    if (showCustomWgDialog) {
-        var configText by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showCustomWgDialog = false },
-            containerColor = SurfaceSlate,
-            title = { Text("Custom WireGuard Profile", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
-            text = {
-                OutlinedTextField(
-                    value = configText,
-                    onValueChange = { configText = it },
-                    label = { Text("[Interface] ... [Peer] ...") },
-                    minLines = 6,
-                    maxLines = 12
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (configText.isNotBlank()) {
-                            onSaveCustomWgConfig(configText)
-                        }
-                        showCustomWgDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = TextPrimary,
-                        contentColor = BgObsidian
-                    )
-                ) { Text("Save Profile", fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCustomWgDialog = false }) { Text("Cancel", color = TextSecondary) }
-            }
-        )
     }
 
     if (showBtPickerDialog) {
