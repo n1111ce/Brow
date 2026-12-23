@@ -8,8 +8,9 @@ let disableInfiniteScroll = true;
 let blockedCount = 0;
 let customBlockedDomains = [];
 
-// Track captured request headers for media downloads (Referer, Cookie, User-Agent, Origin)
+// Track captured request headers and response Content-Types for media downloads & popup player
 const recentHeaders = new Map();
+const recentContentTypes = new Map();
 const seenMedia = new Set();
 const frameLatestMedia = new Map(); // "${tabId}:${frameId}" -> mediaObj
 const tabLatestMedia = new Map();   // tabId -> mediaObj
@@ -502,6 +503,13 @@ browser.webRequest.onHeadersReceived.addListener(
       if (name === "content-type") contentType = h.value || "";
       if (name === "content-length") contentLength = parseInt(h.value || "-1", 10);
     }
+    if (contentType) {
+      recentContentTypes.set(url, contentType);
+      if (recentContentTypes.size > 300) {
+        const firstKey = recentContentTypes.keys().next().value;
+        recentContentTypes.delete(firstKey);
+      }
+    }
     const kind = classifyMediaUrl(url, contentType);
     if (kind) {
       // Ignore tiny video beacons (< 40 KB) unless HLS/DASH
@@ -560,8 +568,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   const isTopFrame = !sender || frameId === 0;
 
   if (msg.type === "pageThumbnail" && msg.url && tabId >= 0) {
-    // Prefer top-frame or video-poster thumbnail for this exact tabId
-    if (isTopFrame || !tabThumbnails.has(tabId)) {
+    // Always accept the newest valid thumbnail so stale/failed placeholders are replaced immediately
+    if (isTopFrame || tabThumbnails.get(tabId) !== msg.url) {
       tabThumbnails.set(tabId, msg.url);
       postToNative({ type: "pageThumbnail", url: msg.url, pageUrl: senderUrl });
     }
@@ -569,11 +577,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     if (msg.thumbnailUrl && tabId >= 0 && (isTopFrame || !tabThumbnails.has(tabId))) {
       tabThumbnails.set(tabId, msg.thumbnailUrl);
     }
-    const kind = classifyMediaUrl(msg.url, "") || "VIDEO";
+    const kind = classifyMediaUrl(msg.url, recentContentTypes.get(msg.url) || "") || "VIDEO";
     reportMedia(
       msg.url,
       kind,
-      "",
+      recentContentTypes.get(msg.url) || "",
       -1,
       senderUrl,
       true,
@@ -586,13 +594,14 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     const directUrl = (msg.url && (msg.url.startsWith("http://") || msg.url.startsWith("https://"))) ? msg.url : "";
     const resolvedThumb = msg.poster || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "";
     if (directUrl) {
-      const kind = classifyMediaUrl(directUrl, "") || "VIDEO";
+      const ct = recentContentTypes.get(directUrl) || "";
+      const kind = classifyMediaUrl(directUrl, ct) || "VIDEO";
       const hdrs = recentHeaders.get(directUrl) || {};
       postToNative({
         type: "directDownloadRequest",
         url: directUrl,
         kind: kind,
-        contentType: "",
+        contentType: ct,
         sizeBytes: -1,
         pageUrl: msg.pageUrl || senderUrl || hdrs.Referer || "",
         headers: hdrs,
@@ -629,7 +638,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     const directUrl = (msg.url && (msg.url.startsWith("http://") || msg.url.startsWith("https://"))) ? msg.url : "";
     const startMs = typeof msg.startPositionMs === "number" ? msg.startPositionMs : 0;
     if (directUrl) {
-      const kind = classifyMediaUrl(directUrl, "") || "VIDEO";
+      const ct = recentContentTypes.get(directUrl) || "";
+      const kind = classifyMediaUrl(directUrl, ct) || "VIDEO";
       const hdrs = recentHeaders.get(directUrl) || {};
       postToNative({
         type: "popupVideoPlayer",

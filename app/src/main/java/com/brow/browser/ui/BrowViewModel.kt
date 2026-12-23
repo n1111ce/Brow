@@ -784,6 +784,13 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearSavedLinkThumbnail(link: SavedLinkEntity) {
+        viewModelScope.launch {
+            repo.clearLinkThumbnail(link)
+            Toast.makeText(app, "Thumbnail cleared — open link to fetch newest thumbnail", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun createShortcutList(siteId: Long, name: String) {
         viewModelScope.launch {
             repo.createList(siteId, name)

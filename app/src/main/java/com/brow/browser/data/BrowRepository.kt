@@ -60,10 +60,20 @@ class BrowRepository(private val dao: SavedSiteDao) {
     suspend fun updateLinkThumbnailIfSaved(url: String, thumbnailUrl: String) {
         if (url.isBlank() || thumbnailUrl.isBlank()) return
         val normalized = normalizeUrl(url)
-        val existing = dao.getLinkByUrl(normalized) ?: dao.getLinkByUrl(url) ?: return
+        val noSlash = normalized.trimEnd('/')
+        val withSlash = "$noSlash/"
+        val existing = dao.getLinkByUrl(normalized)
+            ?: dao.getLinkByUrl(url)
+            ?: dao.getLinkByUrl(noSlash)
+            ?: dao.getLinkByUrl(withSlash)
+            ?: return
         if (existing.thumbnailUrl != thumbnailUrl) {
             dao.updateLink(existing.copy(thumbnailUrl = thumbnailUrl))
         }
+    }
+
+    suspend fun clearLinkThumbnail(link: SavedLinkEntity) {
+        dao.updateLink(link.copy(thumbnailUrl = null))
     }
 
     suspend fun addSiteOnly(rawUrl: String, customName: String = ""): SavedSiteEntity {

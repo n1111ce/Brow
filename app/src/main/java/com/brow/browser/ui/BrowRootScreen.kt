@@ -524,6 +524,7 @@ fun BrowRootScreen(
                     onUpdateShortcut = { site, newName, newUrl -> viewModel.updateShortcut(site, newName, newUrl) },
                     onAddLink = { url, title, listId -> viewModel.addLinkManually(url, title, listId) },
                     onUpdateLink = { link, newTitle, newListId -> viewModel.updateSavedLink(link, newTitle, newListId) },
+                    onClearLinkThumbnail = { link -> viewModel.clearSavedLinkThumbnail(link) },
                     onDeleteSite = { viewModel.deleteSite(it) },
                     onDeleteLink = { viewModel.deleteLink(it) },
                     onCreateList = { siteId, name -> viewModel.createShortcutList(siteId, name) },

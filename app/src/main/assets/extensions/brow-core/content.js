@@ -38,19 +38,34 @@
     return m ? m[1] + "p" : null;
   }
 
+  function isUsableThumbnail(url) {
+    if (!url || typeof url !== "string") return false;
+    const lower = url.toLowerCase();
+    if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false;
+    if (/(placeholder|no[-_]?thumb|no[-_]?image|broken|error[-_]?tv|offline|blank\.|spacer\.|1x1\.|default[-_]?poster)/i.test(lower)) {
+      return false;
+    }
+    return true;
+  }
+
   function getPageThumbnail() {
-    const v = document.querySelector("video[poster]");
-    if (v && v.getAttribute("poster")) {
-      try {
-        return new URL(v.getAttribute("poster"), location.href).href;
-      } catch (e) {}
+    const videos = document.querySelectorAll("video[poster]");
+    for (let i = 0; i < videos.length; i++) {
+      const p = videos[i].getAttribute("poster");
+      if (p) {
+        try {
+          const abs = new URL(p, location.href).href;
+          if (isUsableThumbnail(abs)) return abs;
+        } catch (e) {}
+      }
     }
     const og =
       document.querySelector('meta[property="og:image"]')?.getAttribute("content") ||
       document.querySelector('meta[name="twitter:image"]')?.getAttribute("content");
     if (og) {
       try {
-        return new URL(og, location.href).href;
+        const abs = new URL(og, location.href).href;
+        if (isUsableThumbnail(abs)) return abs;
       } catch (e) {}
     }
     return "";
@@ -719,6 +734,9 @@
     document.addEventListener(evtName, (e) => {
       if (e.target && e.target.tagName === "VIDEO") {
         scheduleButtonUpdate();
+        if (evtName === "loadedmetadata" || evtName === "loadeddata" || evtName === "playing") {
+          syncPageThumbnail();
+        }
         if (evtName === "playing") {
           const now = Date.now();
           if (now - lastPlayNotifyMs > 400) {
@@ -736,12 +754,18 @@
   setTimeout(scheduleButtonUpdate, 700);
   setTimeout(restoreHiddenPagination, 800);
 
-  // Also refresh buttons & pagination on DOM mutations
+  // Also refresh buttons, thumbnails & pagination on DOM or poster attribute mutations
   const uiObserver = new MutationObserver(() => {
     scheduleButtonUpdate();
+    syncPageThumbnail();
     if (disableInfiniteScroll) restoreHiddenPagination();
   });
-  uiObserver.observe(document.documentElement, { childList: true, subtree: true });
+  uiObserver.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["poster"]
+  });
 
   // Connect every frame to background.js so pauseAllMedia stops video/audio in nested iframes too;
   // only top frame responds to debugSite requests.

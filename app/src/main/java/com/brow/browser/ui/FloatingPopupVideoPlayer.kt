@@ -111,6 +111,8 @@ fun FloatingPopupVideoPlayer(
     // Native video aspect ratio (width / height), updated dynamically from ExoPlayer onVideoSizeChanged
     var videoAspectRatio by remember(video.id) { mutableFloatStateOf(16f / 9f) }
 
+    var triedHlsFallback by remember(video.id) { mutableStateOf(false) }
+
     val exoPlayer = remember(video.id) {
         val okHttp = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -151,8 +153,13 @@ fun FloatingPopupVideoPlayer(
             .apply {
                 volume = if (forcePausedAndMuted) 0f else 1f
                 val itemBuilder = MediaItem.Builder().setUri(Uri.parse(video.url))
-                if (video.kind == MediaKind.HLS || video.url.contains(".m3u8", ignoreCase = true)) {
-                    itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                when {
+                    video.kind == MediaKind.HLS || video.url.contains(".m3u8", ignoreCase = true) -> {
+                        itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                    }
+                    video.kind == MediaKind.DASH || video.url.contains(".mpd", ignoreCase = true) -> {
+                        itemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+                    }
                 }
                 setMediaItem(itemBuilder.build())
                 if (video.startPositionMs > 0L) {
@@ -191,6 +198,25 @@ fun FloatingPopupVideoPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                // Extensionless HLS streams can fail progressive container parsing; retry once as HLS!
+                if (
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
+                    !triedHlsFallback &&
+                    video.kind != MediaKind.HLS
+                ) {
+                    triedHlsFallback = true
+                    isBuffering = true
+                    errorText = null
+                    val hlsItem = MediaItem.Builder()
+                        .setUri(Uri.parse(video.url))
+                        .setMimeType(MimeTypes.APPLICATION_M3U8)
+                        .build()
+                    exoPlayer.setMediaItem(hlsItem)
+                    if (video.startPositionMs > 0L) exoPlayer.seekTo(video.startPositionMs)
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = !forcePausedAndMuted
+                    return
+                }
                 isBuffering = false
                 errorText = "Stream error (${error.errorCodeName})"
             }

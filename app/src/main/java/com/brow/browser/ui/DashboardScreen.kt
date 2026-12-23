@@ -105,6 +105,7 @@ fun DashboardScreen(
     onUpdateShortcut: (site: SavedSiteEntity, newName: String, newUrl: String) -> Unit,
     onAddLink: (url: String, title: String, listId: Long?) -> Unit,
     onUpdateLink: (link: SavedLinkEntity, newTitle: String, newListId: Long?) -> Unit,
+    onClearLinkThumbnail: (link: SavedLinkEntity) -> Unit,
     onDeleteSite: (SavedSiteEntity) -> Unit,
     onDeleteLink: (SavedLinkEntity) -> Unit,
     onCreateList: (siteId: Long, name: String) -> Unit,
@@ -919,6 +920,17 @@ fun DashboardScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                    if (!targetLink.thumbnailUrl.isNullOrBlank()) {
+                        FilledTonalButton(
+                            onClick = {
+                                onClearLinkThumbnail(targetLink)
+                                editingLink = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Reset Thumbnail (re-fetch on next visit)", fontSize = 12.sp)
                         }
                     }
                 }
