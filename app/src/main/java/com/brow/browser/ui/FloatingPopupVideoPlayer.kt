@@ -9,6 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -112,7 +114,10 @@ fun FloatingPopupVideoPlayer(
     var showControls by remember { mutableStateOf(true) }
     var isPlaying by remember(video.id) { mutableStateOf(true) }
     var isBuffering by remember(video.id) { mutableStateOf(true) }
-    var isMuted by remember(video.id) { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
+    var playerVolume by remember { mutableFloatStateOf(1.0f) } // Independent per-video volume (0.0..1.0)
+    var isScrubbing by remember(video.id) { mutableStateOf(false) }
+    var scrubFraction by remember(video.id) { mutableFloatStateOf(0f) }
     var errorText by remember(video.id) { mutableStateOf<String?>(null) }
     var positionMs by remember(video.id) { mutableLongStateOf(video.startPositionMs) }
     var durationMs by remember(video.id) { mutableLongStateOf(0L) }
@@ -160,13 +165,15 @@ fun FloatingPopupVideoPlayer(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        // handleAudioFocus = false lets background music apps keep playing while this video uses
+        // its own independent volume slider (0%..100%)
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
-            .setAudioAttributes(audioAttrs, true)
+            .setAudioAttributes(audioAttrs, false)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
-                volume = if (forcePausedAndMuted) 0f else 1f
+                volume = if (forcePausedAndMuted || isMuted) 0f else playerVolume
                 val itemBuilder = MediaItem.Builder().setUri(Uri.parse(video.url))
                 when {
                     video.kind == MediaKind.HLS || video.url.contains(".m3u8", ignoreCase = true) -> {
@@ -264,13 +271,13 @@ fun FloatingPopupVideoPlayer(
         }
     }
 
-    // Safe Browsing Bluetooth lock & Background Video toggle enforcement
-    LaunchedEffect(forcePausedAndMuted, pauseForBackground) {
+    // Safe Browsing Bluetooth lock, Background Video toggle, and independent volume enforcement
+    LaunchedEffect(exoPlayer, forcePausedAndMuted, pauseForBackground, isMuted, playerVolume) {
         if (forcePausedAndMuted) {
             exoPlayer.pause()
             exoPlayer.volume = 0f
         } else {
-            exoPlayer.volume = if (isMuted) 0f else 1f
+            exoPlayer.volume = if (isMuted) 0f else playerVolume.coerceIn(0f, 1f)
             if (pauseForBackground) {
                 exoPlayer.pause()
             }
@@ -278,18 +285,20 @@ fun FloatingPopupVideoPlayer(
     }
 
     // Poll playback position smoothly for progress bar
-    LaunchedEffect(exoPlayer, isPlaying) {
+    LaunchedEffect(exoPlayer, isPlaying, isScrubbing) {
         while (true) {
-            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (!isScrubbing) {
+                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            }
             val dur = exoPlayer.duration
             if (dur > 0L) durationMs = dur
-            delay(500L)
+            delay(350L)
         }
     }
 
-    // Auto-hide controls after 3.5s while playing
-    LaunchedEffect(showControls, isPlaying) {
-        if (showControls && isPlaying && errorText == null) {
+    // Auto-hide controls after 3.5s while playing (never while actively scrubbing)
+    LaunchedEffect(showControls, isPlaying, isScrubbing) {
+        if (showControls && isPlaying && !isScrubbing && errorText == null) {
             delay(3500L)
             showControls = false
         }
@@ -488,35 +497,111 @@ fun FloatingPopupVideoPlayer(
                         }
                     }
 
-                    // Bottom bar: Mute toggle + progress bar (leaves corner clear for drag-resize grip)
-                    Row(
+                    // Bottom controls: Seekable progress bar + independent Video Volume slider (0-100%)
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
                             .padding(start = 2.dp, end = 26.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        PopupControlIcon(
-                            icon = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = if (isMuted) "Unmute" else "Mute",
-                            size = 24.dp,
-                            iconSize = 15.dp,
-                            onClick = {
-                                isMuted = !isMuted
-                                exoPlayer.volume = if (isMuted || forcePausedAndMuted) 0f else 1f
+                        val liveFraction = if (durationMs > 0L) {
+                            (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        val displayFraction = if (isScrubbing) scrubFraction else liveFraction
+                        val displayPosMs = if (isScrubbing && durationMs > 0L) {
+                            (scrubFraction * durationMs).toLong()
+                        } else positionMs
+
+                        // Row 1: Interactive seekable progress bar (tap or drag left/right)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PopupScrubberBar(
+                                fraction = displayFraction,
+                                activeColor = AccentOrange,
+                                enabled = durationMs > 0L,
+                                onScrubStart = { f ->
+                                    isScrubbing = true
+                                    scrubFraction = f
+                                    showControls = true
+                                },
+                                onScrubChange = { f ->
+                                    scrubFraction = f
+                                    if (durationMs > 0L) {
+                                        exoPlayer.seekTo((f * durationMs).toLong())
+                                    }
+                                },
+                                onScrubEnd = { f ->
+                                    if (durationMs > 0L) {
+                                        val target = (f * durationMs).toLong()
+                                        positionMs = target
+                                        exoPlayer.seekTo(target)
+                                    }
+                                    isScrubbing = false
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (durationMs > 0L) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${formatTimeMs(displayPosMs)}/${formatTimeMs(durationMs)}",
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        val fraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp)),
-                            color = AccentOrange,
-                            trackColor = SurfaceSlate.copy(alpha = 0.7f)
-                        )
+                        }
+
+                        // Row 2: Mute toggle + Independent Video Volume slider (0%..100%)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val effectiveVol = if (isMuted) 0f else playerVolume
+                            PopupControlIcon(
+                                icon = if (isMuted || playerVolume <= 0.01f) {
+                                    Icons.AutoMirrored.Filled.VolumeOff
+                                } else {
+                                    Icons.AutoMirrored.Filled.VolumeUp
+                                },
+                                contentDescription = if (isMuted) "Unmute" else "Mute",
+                                size = 22.dp,
+                                iconSize = 14.dp,
+                                onClick = {
+                                    isMuted = !isMuted
+                                    if (!isMuted && playerVolume <= 0.02f) playerVolume = 0.5f
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            PopupScrubberBar(
+                                fraction = effectiveVol,
+                                activeColor = AccentCyan,
+                                enabled = true,
+                                onScrubStart = { f ->
+                                    isMuted = f <= 0.01f
+                                    playerVolume = f.coerceIn(0f, 1f)
+                                    showControls = true
+                                },
+                                onScrubChange = { f ->
+                                    isMuted = f <= 0.01f
+                                    playerVolume = f.coerceIn(0f, 1f)
+                                },
+                                onScrubEnd = { f ->
+                                    isMuted = f <= 0.01f
+                                    playerVolume = f.coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${(effectiveVol * 100f).roundToInt()}%",
+                                color = AccentCyan,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -589,6 +674,108 @@ private fun PopupControlIcon(
             tint = Color.White,
             modifier = Modifier.size(iconSize)
         )
+    }
+}
+
+@Composable
+private fun PopupScrubberBar(
+    fraction: Float,
+    activeColor: Color,
+    enabled: Boolean,
+    onScrubStart: (Float) -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubEnd: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .height(18.dp)
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { offset ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val f = (offset.x / w).coerceIn(0f, 1f)
+                    onScrubStart(f)
+                    onScrubEnd(f)
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                var currentFrac = clamped
+                detectHorizontalDragGestures(
+                    onDragStart = { startOffset ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        currentFrac = (startOffset.x / w).coerceIn(0f, 1f)
+                        onScrubStart(currentFrac)
+                    },
+                    onDragEnd = {
+                        onScrubEnd(currentFrac)
+                    },
+                    onDragCancel = {
+                        onScrubEnd(currentFrac)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        currentFrac = (change.position.x / w).coerceIn(0f, 1f)
+                        onScrubChange(currentFrac)
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(14.dp)
+        ) {
+            val cy = size.height / 2f
+            val trackH = 3.5.dp.toPx()
+            val thumbR = 5.5.dp.toPx()
+            val usableW = (size.width - thumbR * 2f).coerceAtLeast(1f)
+            val thumbX = thumbR + usableW * clamped
+
+            // Background track
+            drawLine(
+                color = SurfaceSlate.copy(alpha = 0.85f),
+                start = androidx.compose.ui.geometry.Offset(thumbR, cy),
+                end = androidx.compose.ui.geometry.Offset(size.width - thumbR, cy),
+                strokeWidth = trackH,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+            // Active filled track
+            drawLine(
+                color = activeColor,
+                start = androidx.compose.ui.geometry.Offset(thumbR, cy),
+                end = androidx.compose.ui.geometry.Offset(thumbX, cy),
+                strokeWidth = trackH,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+            // Draggable circular thumb
+            drawCircle(
+                color = Color.White,
+                radius = thumbR,
+                center = androidx.compose.ui.geometry.Offset(thumbX, cy)
+            )
+            drawCircle(
+                color = activeColor,
+                radius = thumbR * 0.6f,
+                center = androidx.compose.ui.geometry.Offset(thumbX, cy)
+            )
+        }
+    }
+}
+
+private fun formatTimeMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0L) {
+        String.format("%d:%02d:%02d", hrs, mins, secs)
+    } else {
+        String.format("%d:%02d", mins, secs)
     }
 }
 
