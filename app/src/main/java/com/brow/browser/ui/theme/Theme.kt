@@ -48,35 +48,32 @@ private val BrowDarkColors = darkColorScheme(
     error = AccentRed
 )
 
+// Never hardcode `color` in Typography TextStyles — leave it Color.Unspecified so
+// Material 3's LocalContentColor (from Surface, Button, Tab, Dialog, etc.) always flows through.
 private val BrowTypography = Typography(
     titleLarge = TextStyle(
         fontSize = 20.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.3).sp,
-        color = TextPrimary
+        letterSpacing = (-0.3).sp
     ),
     titleMedium = TextStyle(
         fontSize = 16.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.2).sp,
-        color = TextPrimary
+        letterSpacing = (-0.2).sp
     ),
     bodyLarge = TextStyle(
         fontSize = 15.sp,
         fontWeight = FontWeight.Normal,
-        letterSpacing = (-0.1).sp,
-        color = TextPrimary
+        letterSpacing = (-0.1).sp
     ),
     bodyMedium = TextStyle(
         fontSize = 13.sp,
-        fontWeight = FontWeight.Normal,
-        color = TextSecondary
+        fontWeight = FontWeight.Normal
     ),
     labelMedium = TextStyle(
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
-        letterSpacing = 0.1.sp,
-        color = TextSecondary
+        letterSpacing = 0.1.sp
     )
 )
 
