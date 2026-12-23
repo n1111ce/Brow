@@ -139,6 +139,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _popupVideo = MutableStateFlow<com.brow.browser.data.PopupVideoState?>(null)
     val popupVideo: StateFlow<com.brow.browser.data.PopupVideoState?> = _popupVideo.asStateFlow()
 
+    private val _popupExternalPauseToken = MutableStateFlow(0)
+    val popupExternalPauseToken: StateFlow<Int> = _popupExternalPauseToken.asStateFlow()
+
     private val _isAppInBackground = MutableStateFlow(false)
     val isAppInBackground: StateFlow<Boolean> = _isAppInBackground.asStateFlow()
 
@@ -324,7 +327,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Hovering Popup Video Player button: launch draggable floating Media3 player
+        // Hovering Popup Video Player button: pause in-page media & launch draggable floating Media3 player
         viewModelScope.launch {
             geckoEngine.popupVideoFlow.collect { req ->
                 if (req.notFound || req.url.isBlank()) {
@@ -334,13 +337,27 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
+                    geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)
                     _popupVideo.value = req
+                }
+            }
+        }
+
+        // If user starts playing an in-page video while Popup is open, pause Popup cleanly (no double playback)
+        viewModelScope.launch {
+            geckoEngine.pageVideoPlayingFlow.collect {
+                if (_popupVideo.value != null) {
+                    _popupExternalPauseToken.update { it + 1 }
                 }
             }
         }
 
         // Silent OTA check on startup
         checkForUpdates(silent = true)
+    }
+
+    fun onPopupStartedPlaying() {
+        geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)
     }
 
     fun closePopupVideo() {

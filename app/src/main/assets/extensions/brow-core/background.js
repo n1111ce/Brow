@@ -606,5 +606,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         });
       }
     }
+  } else if (msg.type === "pageVideoPlaying") {
+    postToNative({ type: "pageVideoPlaying" });
   }
 });

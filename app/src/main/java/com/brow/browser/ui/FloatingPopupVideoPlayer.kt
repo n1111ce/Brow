@@ -63,10 +63,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -89,6 +92,8 @@ fun FloatingPopupVideoPlayer(
     video: PopupVideoState,
     forcePausedAndMuted: Boolean,
     pauseForBackground: Boolean,
+    externalPauseToken: Int,
+    onPopupStartedPlaying: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -103,6 +108,8 @@ fun FloatingPopupVideoPlayer(
     var errorText by remember(video.id) { mutableStateOf<String?>(null) }
     var positionMs by remember(video.id) { mutableLongStateOf(video.startPositionMs) }
     var durationMs by remember(video.id) { mutableLongStateOf(0L) }
+    // Native video aspect ratio (width / height), updated dynamically from ExoPlayer onVideoSizeChanged
+    var videoAspectRatio by remember(video.id) { mutableFloatStateOf(16f / 9f) }
 
     val exoPlayer = remember(video.id) {
         val okHttp = OkHttpClient.Builder()
@@ -131,10 +138,18 @@ fun FloatingPopupVideoPlayer(
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(dataSourceFactory)
 
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
+                volume = if (forcePausedAndMuted) 0f else 1f
                 val itemBuilder = MediaItem.Builder().setUri(Uri.parse(video.url))
                 if (video.kind == MediaKind.HLS || video.url.contains(".m3u8", ignoreCase = true)) {
                     itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -152,6 +167,19 @@ fun FloatingPopupVideoPlayer(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) {
+                    onPopupStartedPlaying()
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) /
+                        videoSize.height.toFloat()
+                    if (ratio.isFinite() && ratio > 0f) {
+                        videoAspectRatio = ratio.coerceIn(0.45f, 2.5f)
+                    }
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -171,6 +199,13 @@ fun FloatingPopupVideoPlayer(
         onDispose {
             exoPlayer.removeListener(listener)
             exoPlayer.release()
+        }
+    }
+
+    // Pause popup cleanly if the user starts playing an in-page video (prevents double playback)
+    LaunchedEffect(externalPauseToken) {
+        if (externalPauseToken > 0 && exoPlayer.isPlaying) {
+            exoPlayer.pause()
         }
     }
 
@@ -211,15 +246,15 @@ fun FloatingPopupVideoPlayer(
         val containerWDp = with(density) { containerW.toDp().value }
         val containerHDp = with(density) { containerH.toDp().value }
 
-        val minWidthDp = 160f
-        val maxWidthDp = minOf(
-            (containerWDp - 16f).coerceAtLeast(220f),
-            ((containerHDp - 32f) * (16f / 9f)).coerceAtLeast(220f)
-        )
+        val minWidthDp = if (videoAspectRatio < 1f) 128f else 160f
+        val maxWidthByScreenW = (containerWDp - 16f).coerceAtLeast(180f)
+        val maxWidthByScreenH = ((containerHDp - 48f) * videoAspectRatio).coerceAtLeast(180f)
+        val maxWidthDp = minOf(maxWidthByScreenW, maxWidthByScreenH).coerceAtLeast(minWidthDp)
 
         var playerWidthDp by remember { mutableFloatStateOf(232f.coerceIn(minWidthDp, maxWidthDp)) }
-        val playerHeightDp = playerWidthDp * (9f / 16f)
-        val playerWPx = with(density) { playerWidthDp.dp.toPx() }
+        val clampedWidthDp = playerWidthDp.coerceIn(minWidthDp, maxWidthDp)
+        val playerHeightDp = clampedWidthDp / videoAspectRatio
+        val playerWPx = with(density) { clampedWidthDp.dp.toPx() }
         val playerHPx = with(density) { playerHeightDp.dp.toPx() }
         val marginPx = with(density) { 8.dp.toPx() }
 
@@ -227,9 +262,9 @@ fun FloatingPopupVideoPlayer(
         var offsetY by remember { mutableFloatStateOf((containerH - playerHPx - with(density) { 84.dp.toPx() }).coerceAtLeast(marginPx)) }
 
         // Sync isExpanded indicator for top-right quick-resize button
-        isExpanded = playerWidthDp >= (minWidthDp + maxWidthDp) * 0.55f
+        isExpanded = clampedWidthDp >= (minWidthDp + maxWidthDp) * 0.55f
 
-        // Keep floating window inside screen bounds if resized or rotated
+        // Keep floating window inside screen bounds if resized, aspect ratio updates, or rotated
         LaunchedEffect(containerW, containerH, playerWPx, playerHPx) {
             offsetX = offsetX.coerceIn(marginPx, (containerW - playerWPx - marginPx).coerceAtLeast(marginPx))
             offsetY = offsetY.coerceIn(marginPx, (containerH - playerHPx - marginPx).coerceAtLeast(marginPx))
@@ -238,20 +273,20 @@ fun FloatingPopupVideoPlayer(
         Box(
             modifier = Modifier
                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-                .width(playerWidthDp.dp)
+                .width(clampedWidthDp.dp)
                 .height(playerHeightDp.dp)
                 .shadow(14.dp, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color.Black)
                 .border(1.dp, AccentCyan.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
-                .pointerInput(containerW, containerH, minWidthDp, maxWidthDp) {
+                .pointerInput(containerW, containerH, minWidthDp, maxWidthDp, videoAspectRatio) {
                     detectTransformGestures { _, pan, zoom, _ ->
-                        val oldW = playerWidthDp
+                        val oldW = playerWidthDp.coerceIn(minWidthDp, maxWidthDp)
                         val newW = (oldW * zoom).coerceIn(minWidthDp, maxWidthDp)
                         val oldWPx = oldW * density.density
-                        val oldHPx = (oldW * 9f / 16f) * density.density
+                        val oldHPx = (oldW / videoAspectRatio) * density.density
                         val newWPx = newW * density.density
-                        val newHPx = (newW * 9f / 16f) * density.density
+                        val newHPx = (newW / videoAspectRatio) * density.density
 
                         // Keep zoom centered around the popup center while applying pan
                         val centerShiftX = (oldWPx - newWPx) / 2f
@@ -436,13 +471,13 @@ fun FloatingPopupVideoPlayer(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .size(28.dp)
-                    .pointerInput(containerW, containerH, minWidthDp, maxWidthDp) {
+                    .pointerInput(containerW, containerH, minWidthDp, maxWidthDp, videoAspectRatio) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
                             val deltaDp = (dragAmount.x + dragAmount.y * 0.75f) / density.density
                             val newW = (playerWidthDp + deltaDp).coerceIn(minWidthDp, maxWidthDp)
                             val newWPx = newW * density.density
-                            val newHPx = (newW * 9f / 16f) * density.density
+                            val newHPx = (newW / videoAspectRatio) * density.density
                             playerWidthDp = newW
                             offsetX = offsetX.coerceIn(marginPx, (containerW - newWPx - marginPx).coerceAtLeast(marginPx))
                             offsetY = offsetY.coerceIn(marginPx, (containerH - newHPx - marginPx).coerceAtLeast(marginPx))

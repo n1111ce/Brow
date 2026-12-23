@@ -73,6 +73,9 @@ class GeckoEngineManager(
     private val _popupVideoFlow = MutableSharedFlow<com.brow.browser.data.PopupVideoState>(extraBufferCapacity = 4)
     val popupVideoFlow: SharedFlow<com.brow.browser.data.PopupVideoState> = _popupVideoFlow.asSharedFlow()
 
+    private val _pageVideoPlayingFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val pageVideoPlayingFlow: SharedFlow<Unit> = _pageVideoPlayingFlow.asSharedFlow()
+
     private val _latestPageThumbnail = MutableStateFlow<String?>(null)
     val latestPageThumbnail: StateFlow<String?> = _latestPageThumbnail.asStateFlow()
 
@@ -480,6 +483,9 @@ class GeckoEngineManager(
                         notFound = true
                     )
                 )
+            }
+            "pageVideoPlaying" -> {
+                _pageVideoPlayingFlow.tryEmit(Unit)
             }
         }
     }

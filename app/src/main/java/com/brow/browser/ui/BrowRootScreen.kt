@@ -128,6 +128,7 @@ fun BrowRootScreen(
     val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
     val saveToListPrompt by viewModel.saveToListPrompt.collectAsState()
     val popupVideo by viewModel.popupVideo.collectAsState()
+    val popupExternalPauseToken by viewModel.popupExternalPauseToken.collectAsState()
     val isAppInBackground by viewModel.isAppInBackground.collectAsState()
 
     val activeTab = tabs.find { it.id == activeTabId }
@@ -634,6 +635,8 @@ fun BrowRootScreen(
             video = popupVideo!!,
             forcePausedAndMuted = safeBrowsingState.isLocked,
             pauseForBackground = isAppInBackground && !allowBackgroundVideo,
+            externalPauseToken = popupExternalPauseToken,
+            onPopupStartedPlaying = { viewModel.onPopupStartedPlaying() },
             onClose = { viewModel.closePopupVideo() },
             modifier = Modifier
                 .fillMaxSize()

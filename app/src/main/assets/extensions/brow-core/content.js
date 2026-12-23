@@ -714,10 +714,20 @@
   }
 
   // Capture-phase media events fire for all <video> elements in this frame
+  let lastPlayNotifyMs = 0;
   ["pause", "play", "playing", "loadedmetadata", "loadeddata", "emptied", "ended"].forEach((evtName) => {
     document.addEventListener(evtName, (e) => {
       if (e.target && e.target.tagName === "VIDEO") {
         scheduleButtonUpdate();
+        if (evtName === "playing") {
+          const now = Date.now();
+          if (now - lastPlayNotifyMs > 400) {
+            lastPlayNotifyMs = now;
+            try {
+              browser.runtime.sendMessage({ type: "pageVideoPlaying" });
+            } catch (err) {}
+          }
+        }
       }
     }, true);
   });
