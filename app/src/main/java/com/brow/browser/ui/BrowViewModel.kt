@@ -122,8 +122,19 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val variants: List<HlsVariant>
     )
 
+    data class SaveToListPromptState(
+        val url: String,
+        val title: String,
+        val thumbnailUrl: String?,
+        val site: SavedSiteEntity,
+        val lists: List<com.brow.browser.data.ShortcutListEntity>
+    )
+
     private val _directDownloadPicker = MutableStateFlow<DirectDownloadPickerState?>(null)
     val directDownloadPicker: StateFlow<DirectDownloadPickerState?> = _directDownloadPicker.asStateFlow()
+
+    private val _saveToListPrompt = MutableStateFlow<SaveToListPromptState?>(null)
+    val saveToListPrompt: StateFlow<SaveToListPromptState?> = _saveToListPrompt.asStateFlow()
 
     private val _isFullscreen = MutableStateFlow(false)
     val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
@@ -293,6 +304,16 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                         fallbackPageUrl = pageUrl
                     )
                     Toast.makeText(app, "Downloading $title...", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        // Auto-backfill video thumbnails for saved links whenever a streamable video thumbnail is detected
+        viewModelScope.launch {
+            geckoEngine.latestPageThumbnail.collect { thumb ->
+                val activeUrl = getActiveTab()?.url
+                if (!thumb.isNullOrBlank() && !activeUrl.isNullOrBlank()) {
+                    repo.updateLinkThumbnailIfSaved(activeUrl, thumb)
                 }
             }
         }
@@ -585,10 +606,16 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         getActiveSession()?.loadUri(active.url)
     }
 
+    private fun currentBestVideoThumbnail(): String? {
+        return geckoEngine.detectedMedia.value.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+            ?: geckoEngine.latestPageThumbnail.value
+    }
+
     fun toggleSaveCurrentPage() {
         val active = getActiveTab() ?: return
         if (active.url.isBlank()) return
         val normalized = BrowRepository.normalizeUrl(active.url)
+        val thumb = currentBestVideoThumbnail()
         viewModelScope.launch {
             val existing = sitesWithLinks.value
                 .flatMap { it.links }
@@ -597,10 +624,61 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 repo.deleteLink(existing)
                 Toast.makeText(app, "Removed from ${active.siteDomain}", Toast.LENGTH_SHORT).show()
             } else {
-                repo.saveLinkForUrl(active.url, active.title)
-                Toast.makeText(app, "Saved to ${active.siteDomain}", Toast.LENGTH_SHORT).show()
+                val domain = BrowRepository.extractDomain(normalized)
+                val siteGroup = sitesWithLinks.value.firstOrNull { it.site.domain == domain }
+                if (siteGroup != null && siteGroup.lists.size > 1) {
+                    _saveToListPrompt.value = SaveToListPromptState(
+                        url = active.url,
+                        title = active.title,
+                        thumbnailUrl = thumb,
+                        site = siteGroup.site,
+                        lists = siteGroup.lists
+                    )
+                } else {
+                    repo.saveLinkForUrl(
+                        url = active.url,
+                        title = active.title,
+                        listId = siteGroup?.lists?.firstOrNull()?.id,
+                        thumbnailUrl = thumb
+                    )
+                    Toast.makeText(app, "Saved to ${siteGroup?.site?.displayName ?: active.siteDomain}", Toast.LENGTH_SHORT).show()
+                }
             }
         }
+    }
+
+    fun confirmSaveToList(listId: Long?) {
+        val prompt = _saveToListPrompt.value ?: return
+        _saveToListPrompt.value = null
+        viewModelScope.launch {
+            repo.saveLinkForUrl(
+                url = prompt.url,
+                title = prompt.title,
+                listId = listId,
+                thumbnailUrl = prompt.thumbnailUrl
+            )
+            val listName = prompt.lists.firstOrNull { it.id == listId }?.name ?: prompt.site.displayName
+            Toast.makeText(app, "Saved to $listName", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun createListAndSavePrompt(newListName: String) {
+        val prompt = _saveToListPrompt.value ?: return
+        _saveToListPrompt.value = null
+        viewModelScope.launch {
+            val created = repo.createList(prompt.site.id, newListName)
+            repo.saveLinkForUrl(
+                url = prompt.url,
+                title = prompt.title,
+                listId = created.id,
+                thumbnailUrl = prompt.thumbnailUrl
+            )
+            Toast.makeText(app, "Saved to ${created.name}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun dismissSaveToListPrompt() {
+        _saveToListPrompt.value = null
     }
 
     fun triggerDebugSite() {
@@ -642,10 +720,47 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addLinkManually(url: String, title: String) {
-        if (url.isBlank()) return
+    fun updateShortcut(site: SavedSiteEntity, newName: String, newUrl: String) {
         viewModelScope.launch {
-            repo.saveLinkForUrl(url, title)
+            repo.updateSite(site, newName, newUrl)
+        }
+    }
+
+    fun addLinkManually(url: String, title: String, listId: Long? = null) {
+        if (url.isBlank()) return
+        val thumb = if (getActiveTab()?.url == url) currentBestVideoThumbnail() else null
+        viewModelScope.launch {
+            repo.saveLinkForUrl(url, title, listId = listId, thumbnailUrl = thumb)
+        }
+    }
+
+    fun updateSavedLink(link: SavedLinkEntity, newTitle: String, newListId: Long?) {
+        viewModelScope.launch {
+            repo.updateLink(link, newTitle, newListId)
+        }
+    }
+
+    fun createShortcutList(siteId: Long, name: String) {
+        viewModelScope.launch {
+            repo.createList(siteId, name)
+        }
+    }
+
+    fun renameShortcutList(list: com.brow.browser.data.ShortcutListEntity, newName: String) {
+        viewModelScope.launch {
+            repo.renameList(list, newName)
+        }
+    }
+
+    fun reorderShortcutLists(ordered: List<com.brow.browser.data.ShortcutListEntity>) {
+        viewModelScope.launch {
+            repo.reorderLists(ordered)
+        }
+    }
+
+    fun deleteShortcutList(list: com.brow.browser.data.ShortcutListEntity) {
+        viewModelScope.launch {
+            repo.deleteList(list)
         }
     }
 

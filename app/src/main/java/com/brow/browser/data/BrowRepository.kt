@@ -9,45 +9,130 @@ class BrowRepository(private val dao: SavedSiteDao) {
 
     val sitesWithLinks: Flow<List<SiteWithLinks>> = combine(
         dao.observeAllSites(),
+        dao.observeAllLists(),
         dao.observeAllLinks()
-    ) { sites, links ->
-        val bySite = links.groupBy { it.siteId }
+    ) { sites, lists, links ->
+        val listsBySite = lists.groupBy { it.siteId }
+        val linksBySite = links.groupBy { it.siteId }
         sites.map { site ->
-            SiteWithLinks(site = site, links = bySite[site.id].orEmpty())
+            SiteWithLinks(
+                site = site,
+                lists = listsBySite[site.id].orEmpty().sortedBy { it.sortOrder },
+                links = linksBySite[site.id].orEmpty()
+            )
         }
     }
 
-    suspend fun saveLinkForUrl(url: String, title: String) {
+    suspend fun saveLinkForUrl(
+        url: String,
+        title: String,
+        listId: Long? = null,
+        thumbnailUrl: String? = null
+    ) {
         val normalizedUrl = normalizeUrl(url)
         val domain = extractDomain(normalizedUrl)
         val site = getOrCreateSite(domain, normalizedUrl)
+        val targetListId = listId ?: ensureDefaultList(site.id).id
         val cleanTitle = title.ifBlank { domain }
+        val cleanThumb = thumbnailUrl?.takeIf { it.isNotBlank() }
         val existing = dao.getLinkBySiteAndUrl(site.id, normalizedUrl)
         if (existing == null) {
             dao.insertLink(
                 SavedLinkEntity(
                     siteId = site.id,
                     title = cleanTitle,
-                    url = normalizedUrl
+                    url = normalizedUrl,
+                    listId = targetListId,
+                    thumbnailUrl = cleanThumb
                 )
             )
         } else {
-            dao.updateLink(existing.copy(title = cleanTitle))
+            dao.updateLink(
+                existing.copy(
+                    title = cleanTitle,
+                    listId = listId ?: existing.listId ?: targetListId,
+                    thumbnailUrl = cleanThumb ?: existing.thumbnailUrl
+                )
+            )
+        }
+    }
+
+    suspend fun updateLinkThumbnailIfSaved(url: String, thumbnailUrl: String) {
+        if (url.isBlank() || thumbnailUrl.isBlank()) return
+        val normalized = normalizeUrl(url)
+        val existing = dao.getLinkByUrl(normalized) ?: dao.getLinkByUrl(url) ?: return
+        if (existing.thumbnailUrl != thumbnailUrl) {
+            dao.updateLink(existing.copy(thumbnailUrl = thumbnailUrl))
         }
     }
 
     suspend fun addSiteOnly(rawUrl: String, customName: String = ""): SavedSiteEntity {
         val normalizedUrl = normalizeUrl(rawUrl)
         val domain = extractDomain(normalizedUrl)
-        return getOrCreateSite(domain, normalizedUrl, customName)
+        val site = getOrCreateSite(domain, normalizedUrl, customName)
+        ensureDefaultList(site.id)
+        return site
+    }
+
+    suspend fun updateSite(site: SavedSiteEntity, newName: String, newHomepageUrl: String) {
+        val cleanName = newName.trim().ifBlank { site.displayName }
+        val cleanUrl = if (newHomepageUrl.isNotBlank()) normalizeUrl(newHomepageUrl) else site.homepageUrl
+        val newDomain = extractDomain(cleanUrl)
+        val newIcon = "https://www.google.com/s2/favicons?domain=$newDomain&sz=128"
+        dao.updateSite(
+            site.copy(
+                displayName = cleanName,
+                homepageUrl = cleanUrl,
+                iconUrl = newIcon
+            )
+        )
     }
 
     suspend fun deleteSite(site: SavedSiteEntity) {
         dao.deleteSite(site)
     }
 
+    suspend fun createList(siteId: Long, name: String): ShortcutListEntity {
+        val existing = dao.getListsForSite(siteId)
+        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        val cleanName = name.trim().ifBlank { "List ${existing.size + 1}" }
+        val entity = ShortcutListEntity(siteId = siteId, name = cleanName, sortOrder = nextOrder)
+        val id = dao.insertList(entity)
+        return entity.copy(id = id)
+    }
+
+    suspend fun renameList(list: ShortcutListEntity, newName: String) {
+        val clean = newName.trim()
+        if (clean.isNotBlank()) {
+            dao.updateList(list.copy(name = clean))
+        }
+    }
+
+    suspend fun reorderLists(orderedLists: List<ShortcutListEntity>) {
+        val updated = orderedLists.mapIndexed { idx, item -> item.copy(sortOrder = idx) }
+        dao.updateLists(updated)
+    }
+
+    suspend fun deleteList(list: ShortcutListEntity) {
+        val siblings = dao.getListsForSite(list.siteId).filter { it.id != list.id }
+        if (siblings.isEmpty()) {
+            // Keep at least one list; just rename it back to "Saved" instead of deleting
+            dao.updateList(list.copy(name = "Saved", sortOrder = 0))
+            return
+        }
+        val fallbackId = siblings.first().id
+        dao.moveLinksBetweenLists(oldListId = list.id, targetListId = fallbackId)
+        dao.deleteList(list)
+        reorderLists(siblings)
+    }
+
     suspend fun deleteLink(link: SavedLinkEntity) {
         dao.deleteLink(link)
+    }
+
+    suspend fun updateLink(link: SavedLinkEntity, newTitle: String, newListId: Long?) {
+        val cleanTitle = newTitle.trim().ifBlank { link.title }
+        dao.updateLink(link.copy(title = cleanTitle, listId = newListId ?: link.listId))
     }
 
     suspend fun renameLink(link: SavedLinkEntity, newTitle: String) {
@@ -56,13 +141,24 @@ class BrowRepository(private val dao: SavedSiteDao) {
         }
     }
 
+    private suspend fun ensureDefaultList(siteId: Long): ShortcutListEntity {
+        val existing = dao.getListsForSite(siteId)
+        if (existing.isNotEmpty()) return existing.first()
+        val def = ShortcutListEntity(siteId = siteId, name = "Saved", sortOrder = 0)
+        val id = dao.insertList(def)
+        return def.copy(id = id)
+    }
+
     private suspend fun getOrCreateSite(
         domain: String,
         sampleUrl: String,
         customName: String = ""
     ): SavedSiteEntity {
         val existing = dao.getSiteByDomain(domain)
-        if (existing != null) return existing
+        if (existing != null) {
+            ensureDefaultList(existing.id)
+            return existing
+        }
 
         val displayName = customName.ifBlank {
             domain.substringBefore(".")
@@ -78,13 +174,15 @@ class BrowRepository(private val dao: SavedSiteDao) {
                 iconUrl = iconUrl
             )
         )
-        return dao.getSiteByDomain(domain) ?: SavedSiteEntity(
+        val created = dao.getSiteByDomain(domain) ?: SavedSiteEntity(
             id = id,
             domain = domain,
             displayName = displayName,
             homepageUrl = sampleUrl,
             iconUrl = iconUrl
         )
+        ensureDefaultList(created.id)
+        return created
     }
 
     companion object {

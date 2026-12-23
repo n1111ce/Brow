@@ -508,6 +508,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     // Prefer top-frame or video-poster thumbnail for this exact tabId
     if (isTopFrame || !tabThumbnails.has(tabId)) {
       tabThumbnails.set(tabId, msg.url);
+      postToNative({ type: "pageThumbnail", url: msg.url, pageUrl: senderUrl });
     }
   } else if (msg.type === "domVideo" && msg.url) {
     if (msg.thumbnailUrl && tabId >= 0 && (isTopFrame || !tabThumbnails.has(tabId))) {

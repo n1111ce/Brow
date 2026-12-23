@@ -70,6 +70,9 @@ class GeckoEngineManager(
     private val _directDownloadFlow = MutableSharedFlow<com.brow.browser.data.DirectDownloadEvent>(extraBufferCapacity = 4)
     val directDownloadFlow: SharedFlow<com.brow.browser.data.DirectDownloadEvent> = _directDownloadFlow.asSharedFlow()
 
+    private val _latestPageThumbnail = MutableStateFlow<String?>(null)
+    val latestPageThumbnail: StateFlow<String?> = _latestPageThumbnail.asStateFlow()
+
     private val _ublockState = MutableStateFlow(
         AddonUiState(
             id = UBLOCK_ID,
@@ -336,6 +339,12 @@ class GeckoEngineManager(
                     deferred.complete(Result.failure(IllegalStateException(err)))
                 }
             }
+            "pageThumbnail" -> {
+                val thumb = json.optString("url", "").ifBlank { null }
+                if (thumb != null) {
+                    _latestPageThumbnail.value = thumb
+                }
+            }
             "mediaDetected" -> {
                 val url = json.optString("url", "")
                 if (url.isBlank()) return
@@ -355,6 +364,9 @@ class GeckoEngineManager(
                 }
                 val quality = json.optString("qualityLabel", "").ifBlank { null }
                 val thumb = json.optString("thumbnailUrl", "").ifBlank { null }
+                if (thumb != null) {
+                    _latestPageThumbnail.value = thumb
+                }
                 val item = DetectedMedia(
                     id = UUID.randomUUID().toString(),
                     url = url,
@@ -487,6 +499,7 @@ class GeckoEngineManager(
 
     fun clearDetectedMedia() {
         _detectedMedia.value = emptyList()
+        _latestPageThumbnail.value = null
         try {
             nativePort?.postMessage(JSONObject().put("type", "resetMedia"))
         } catch (_: Exception) {

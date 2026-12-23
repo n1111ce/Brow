@@ -1,7 +1,12 @@
 package com.brow.browser.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,13 +24,16 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
@@ -43,8 +51,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,15 +63,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.brow.browser.data.SavedLinkEntity
 import com.brow.browser.data.SavedSiteEntity
+import com.brow.browser.data.ShortcutListEntity
 import com.brow.browser.data.SiteWithLinks
 import com.brow.browser.data.UpdateInfo
 import com.brow.browser.data.VpnStatus
@@ -75,7 +91,7 @@ import com.brow.browser.ui.theme.SurfaceSlate
 import com.brow.browser.ui.theme.TextPrimary
 import com.brow.browser.ui.theme.TextSecondary
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DashboardScreen(
     sitesWithLinks: List<SiteWithLinks>,
@@ -86,19 +102,40 @@ fun DashboardScreen(
     otaStatusMessage: String?,
     onOpenUrl: (String) -> Unit,
     onAddSite: (url: String, name: String) -> Unit,
-    onAddLink: (url: String, title: String) -> Unit,
+    onUpdateShortcut: (site: SavedSiteEntity, newName: String, newUrl: String) -> Unit,
+    onAddLink: (url: String, title: String, listId: Long?) -> Unit,
+    onUpdateLink: (link: SavedLinkEntity, newTitle: String, newListId: Long?) -> Unit,
     onDeleteSite: (SavedSiteEntity) -> Unit,
     onDeleteLink: (SavedLinkEntity) -> Unit,
+    onCreateList: (siteId: Long, name: String) -> Unit,
+    onRenameList: (list: ShortcutListEntity, newName: String) -> Unit,
+    onReorderLists: (ordered: List<ShortcutListEntity>) -> Unit,
+    onDeleteList: (list: ShortcutListEntity) -> Unit,
     onConnectVpnClick: () -> Unit,
     onDisconnectVpnClick: () -> Unit,
     onInstallUpdateClick: () -> Unit
 ) {
     var selectedSiteId by remember { mutableStateOf<Long?>(null) }
+    var selectedListId by remember { mutableStateOf<Long?>(null) }
     var showAddSiteDialog by remember { mutableStateOf(false) }
+    var editingShortcut by remember { mutableStateOf<SavedSiteEntity?>(null) }
     var showAddLinkForSite by remember { mutableStateOf<SavedSiteEntity?>(null) }
+    var editingLink by remember { mutableStateOf<SavedLinkEntity?>(null) }
+    var showCreateListForSiteId by remember { mutableStateOf<Long?>(null) }
+    var editingList by remember { mutableStateOf<ShortcutListEntity?>(null) }
 
     val selectedSiteWithLinks = sitesWithLinks.find { it.site.id == selectedSiteId }
     val isVpnBusy = vpnState.status == VpnStatus.CONNECTING || vpnState.status == VpnStatus.REGISTERING
+
+    // Default to the first list tab whenever opening a shortcut or if the selected list was deleted
+    LaunchedEffect(selectedSiteWithLinks?.site?.id, selectedSiteWithLinks?.lists) {
+        val lists = selectedSiteWithLinks?.lists.orEmpty()
+        if (lists.isNotEmpty() && lists.none { it.id == selectedListId }) {
+            selectedListId = lists.first().id
+        } else if (lists.isEmpty()) {
+            selectedListId = null
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -269,7 +306,7 @@ fun DashboardScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Saved Sites",
+                text = "Shortcuts",
                 color = TextPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold
@@ -277,7 +314,7 @@ fun DashboardScreen(
             TextButton(onClick = { showAddSiteDialog = true }) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Add Site")
+                Text("Add Shortcut")
             }
         }
 
@@ -299,14 +336,14 @@ fun DashboardScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "No saved sites yet",
+                        text = "No shortcuts yet",
                         color = TextPrimary,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 16.sp
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Add your favorite sites or tap the ★ button\nwhile browsing to save links under each site.",
+                        text = "Add your favorite shortcuts or tap the ★ button\nwhile browsing to save links into lists.",
                         color = TextSecondary,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center
@@ -318,12 +355,12 @@ fun DashboardScreen(
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add First Site")
+                        Text("Add First Shortcut")
                     }
                 }
             }
         } else {
-            // Main Menu: Grid of Site Icons
+            // Main Menu: Grid of Shortcut Icons (tap to open lists, long-press to edit shortcut)
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 104.dp),
                 contentPadding = PaddingValues(bottom = 24.dp),
@@ -332,9 +369,13 @@ fun DashboardScreen(
                 modifier = Modifier.weight(1f)
             ) {
                 items(sitesWithLinks, key = { it.site.id }) { item ->
-                    SiteIconCard(
+                    ShortcutIconCard(
                         item = item,
-                        onClick = { selectedSiteId = item.site.id }
+                        onClick = {
+                            selectedListId = item.lists.firstOrNull()?.id
+                            selectedSiteId = item.site.id
+                        },
+                        onLongClick = { editingShortcut = item.site }
                     )
                 }
                 item {
@@ -352,12 +393,12 @@ fun DashboardScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Add,
-                                contentDescription = "Add Site",
+                                contentDescription = "Add Shortcut",
                                 tint = AccentOrange,
                                 modifier = Modifier.size(28.dp)
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text("Add Site", color = TextSecondary, fontSize = 12.sp)
+                            Text("Add Shortcut", color = TextSecondary, fontSize = 12.sp)
                         }
                     }
                 }
@@ -365,20 +406,36 @@ fun DashboardScreen(
         }
     }
 
-    // Site Saved Links Bottom Sheet (triggered when clicking any site icon on the grid!)
+    // Shortcut Lists & Saved Links Bottom Sheet
     if (selectedSiteWithLinks != null) {
         val site = selectedSiteWithLinks.site
-        val links = selectedSiteWithLinks.links
+        val lists = selectedSiteWithLinks.lists
+        val allLinks = selectedSiteWithLinks.links
+        val firstListId = lists.firstOrNull()?.id
+        val activeListId = selectedListId ?: firstListId
+        val activeListLinks = remember(allLinks, activeListId, firstListId) {
+            if (activeListId == null) {
+                allLinks
+            } else {
+                allLinks.filter { link ->
+                    link.listId == activeListId || (link.listId == null && activeListId == firstListId)
+                }
+            }
+        }
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
         ModalBottomSheet(
             onDismissRequest = { selectedSiteId = null },
+            sheetState = sheetState,
             containerColor = SurfaceSlate
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp)
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 26.dp)
             ) {
+                // Header: Shortcut icon, title, Open & Edit buttons
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -398,23 +455,22 @@ fun DashboardScreen(
                             text = site.displayName,
                             color = TextPrimary,
                             fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${site.domain} • ${links.size} saved link${if (links.size == 1) "" else "s"}",
+                            text = "${site.domain} • ${allLinks.size} link${if (allLinks.size == 1) "" else "s"}",
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
                     }
-                    IconButton(onClick = {
-                        onDeleteSite(site)
-                        selectedSiteId = null
-                    }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete Site", tint = AccentRed)
+                    IconButton(onClick = { editingShortcut = site }) {
+                        Icon(Icons.Default.Edit, contentDescription = "Edit Shortcut", tint = TextSecondary)
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
@@ -427,7 +483,7 @@ fun DashboardScreen(
                     ) {
                         Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Open Site")
+                        Text("Open")
                     }
                     FilledTonalButton(
                         onClick = { showAddLinkForSite = site },
@@ -440,66 +496,144 @@ fun DashboardScreen(
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
+
+                // Draggable Named List Tabs Bar (tap to switch, long-press to edit, drag horizontally to reorder)
+                val density = LocalDensity.current
+                val swapThresholdPx = with(density) { 56.dp.toPx() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    lists.forEachIndexed { index, listItem ->
+                        val isSelected = listItem.id == activeListId
+                        val count = allLinks.count { link ->
+                            link.listId == listItem.id || (link.listId == null && listItem.id == firstListId)
+                        }
+                        var dragOffsetX by remember(listItem.id, lists.size) { mutableFloatStateOf(0f) }
+
+                        Box(
+                            modifier = Modifier
+                                .zIndex(if (dragOffsetX != 0f) 5f else 0f)
+                                .graphicsLayer { translationX = dragOffsetX }
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) AccentOrange else SurfaceElevated)
+                                .then(
+                                    if (dragOffsetX != 0f) {
+                                        Modifier.border(1.dp, AccentCyan, RoundedCornerShape(10.dp))
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .combinedClickable(
+                                    onClick = { selectedListId = listItem.id },
+                                    onLongClick = { editingList = listItem }
+                                )
+                                .pointerInput(listItem.id, index, lists) {
+                                    if (lists.size <= 1) return@pointerInput
+                                    detectHorizontalDragGestures(
+                                        onDragEnd = { dragOffsetX = 0f },
+                                        onDragCancel = { dragOffsetX = 0f },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragOffsetX += dragAmount
+                                            if (dragOffsetX > swapThresholdPx && index < lists.lastIndex) {
+                                                val mutable = lists.toMutableList()
+                                                val moved = mutable.removeAt(index)
+                                                mutable.add(index + 1, moved)
+                                                dragOffsetX = 0f
+                                                onReorderLists(mutable)
+                                            } else if (dragOffsetX < -swapThresholdPx && index > 0) {
+                                                val mutable = lists.toMutableList()
+                                                val moved = mutable.removeAt(index)
+                                                mutable.add(index - 1, moved)
+                                                dragOffsetX = 0f
+                                                onReorderLists(mutable)
+                                            }
+                                        }
+                                    )
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = listItem.name,
+                                    color = if (isSelected) Color.White else TextPrimary,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 13.sp,
+                                    maxLines = 1
+                                )
+                                if (count > 0) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "$count",
+                                        color = if (isSelected) Color.White.copy(alpha = 0.85f) else TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // + New List button
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SurfaceElevated)
+                            .clickable { showCreateListForSiteId = site.id }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "New List",
+                                tint = AccentOrange,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("List", color = AccentOrange, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Long-press a list to rename • Drag left/right to reorder",
+                    color = TextSecondary.copy(alpha = 0.7f),
+                    fontSize = 10.sp
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = SurfaceElevated)
                 Spacer(modifier = Modifier.height(10.dp))
 
-                if (links.isEmpty()) {
+                if (activeListLinks.isEmpty()) {
                     Text(
-                        text = "No saved links inside ${site.displayName} yet.\nTap 'Open Site' and star any page to save it here.",
+                        text = "No saved links in this list yet.\nOpen the shortcut and tap ★ to save links with their video thumbnails.",
                         color = TextSecondary,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 18.dp)
                     )
                 } else {
                     LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(links, key = { it.id }) { link ->
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedSiteId = null
-                                        onOpenUrl(link.url)
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = link.title,
-                                            color = TextPrimary,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 14.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = link.url,
-                                            color = TextSecondary,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    IconButton(onClick = { onDeleteLink(link) }) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = "Remove link",
-                                            tint = TextSecondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
+                        items(activeListLinks, key = { it.id }) { link ->
+                            SavedLinkThumbnailCard(
+                                link = link,
+                                fallbackIconUrl = site.iconUrl,
+                                onClick = {
+                                    selectedSiteId = null
+                                    onOpenUrl(link.url)
+                                },
+                                onLongClick = { editingLink = link },
+                                onDelete = { onDeleteLink(link) }
+                            )
                         }
                     }
                 }
@@ -507,25 +641,26 @@ fun DashboardScreen(
         }
     }
 
+    // Add Shortcut Dialog
     if (showAddSiteDialog) {
         var urlInput by remember { mutableStateOf("") }
         var nameInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAddSiteDialog = false },
             containerColor = SurfaceSlate,
-            title = { Text("Add Site to Dashboard", color = TextPrimary) },
+            title = { Text("Add Shortcut", color = TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = urlInput,
                         onValueChange = { urlInput = it },
-                        label = { Text("Site URL (e.g. reddit.com)") },
+                        label = { Text("Site URL (e.g. youtube.com)") },
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
-                        label = { Text("Name (optional)") },
+                        label = { Text("Shortcut name (optional)") },
                         singleLine = true
                     )
                 }
@@ -545,6 +680,163 @@ fun DashboardScreen(
         )
     }
 
+    // Long-Press Edit Shortcut Dialog
+    if (editingShortcut != null) {
+        val target = editingShortcut!!
+        var nameInput by remember(target.id) { mutableStateOf(target.displayName) }
+        var urlInput by remember(target.id) { mutableStateOf(target.homepageUrl) }
+        AlertDialog(
+            onDismissRequest = { editingShortcut = null },
+            containerColor = SurfaceSlate,
+            title = { Text("Edit Shortcut", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("Shortcut Name") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        label = { Text("Homepage URL") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateShortcut(target, nameInput, urlInput)
+                        editingShortcut = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        onDeleteSite(target)
+                        if (selectedSiteId == target.id) selectedSiteId = null
+                        editingShortcut = null
+                    }) {
+                        Text("Delete", color = AccentRed)
+                    }
+                    TextButton(onClick = { editingShortcut = null }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    // Create New List Tab Dialog
+    if (showCreateListForSiteId != null) {
+        val targetSiteId = showCreateListForSiteId!!
+        var listName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateListForSiteId = null },
+            containerColor = SurfaceSlate,
+            title = { Text("New List Tab", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = listName,
+                    onValueChange = { listName = it },
+                    label = { Text("List name (e.g. Favorites, Watch Later)") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreateList(targetSiteId, listName)
+                        showCreateListForSiteId = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateListForSiteId = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Long-Press Edit List Tab Dialog (Rename, Move Left/Right, Delete)
+    if (editingList != null) {
+        val targetList = editingList!!
+        val siblingLists = selectedSiteWithLinks?.lists.orEmpty()
+        val currentIdx = siblingLists.indexOfFirst { it.id == targetList.id }
+        var nameInput by remember(targetList.id) { mutableStateOf(targetList.name) }
+        AlertDialog(
+            onDismissRequest = { editingList = null },
+            containerColor = SurfaceSlate,
+            title = { Text("Edit List", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("List Name") },
+                        singleLine = true
+                    )
+                    if (siblingLists.size > 1 && currentIdx >= 0) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    if (currentIdx > 0) {
+                                        val m = siblingLists.toMutableList()
+                                        val item = m.removeAt(currentIdx)
+                                        m.add(currentIdx - 1, item)
+                                        onReorderLists(m)
+                                    }
+                                },
+                                enabled = currentIdx > 0,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("◀ Move Left", fontSize = 12.sp) }
+                            FilledTonalButton(
+                                onClick = {
+                                    if (currentIdx < siblingLists.lastIndex) {
+                                        val m = siblingLists.toMutableList()
+                                        val item = m.removeAt(currentIdx)
+                                        m.add(currentIdx + 1, item)
+                                        onReorderLists(m)
+                                    }
+                                },
+                                enabled = currentIdx < siblingLists.lastIndex,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Move Right ▶", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRenameList(targetList, nameInput)
+                        editingList = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (siblingLists.size > 1) {
+                        TextButton(onClick = {
+                            onDeleteList(targetList)
+                            editingList = null
+                        }) {
+                            Text("Delete", color = AccentRed)
+                        }
+                    }
+                    TextButton(onClick = { editingList = null }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    // Add Link Dialog (saves directly into the currently selected List Tab)
     if (showAddLinkForSite != null) {
         val targetSite = showAddLinkForSite!!
         var urlInput by remember { mutableStateOf("https://${targetSite.domain}/") }
@@ -572,7 +864,7 @@ fun DashboardScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onAddLink(urlInput, titleInput)
+                        onAddLink(urlInput, titleInput, selectedListId)
                         showAddLinkForSite = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
@@ -583,19 +875,194 @@ fun DashboardScreen(
             }
         )
     }
+
+    // Long-Press Edit / Move Link Dialog
+    if (editingLink != null) {
+        val targetLink = editingLink!!
+        val availableLists = selectedSiteWithLinks?.lists.orEmpty()
+        var titleInput by remember(targetLink.id) { mutableStateOf(targetLink.title) }
+        var chosenListId by remember(targetLink.id) { mutableStateOf(targetLink.listId ?: availableLists.firstOrNull()?.id) }
+        AlertDialog(
+            onDismissRequest = { editingLink = null },
+            containerColor = SurfaceSlate,
+            title = { Text("Edit Saved Link", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = titleInput,
+                        onValueChange = { titleInput = it },
+                        label = { Text("Title") },
+                        singleLine = true
+                    )
+                    if (availableLists.size > 1) {
+                        Text("Move to list:", color = TextSecondary, fontSize = 12.sp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            availableLists.forEach { listOption ->
+                                val selected = listOption.id == chosenListId
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) AccentOrange else SurfaceElevated)
+                                        .clickable { chosenListId = listOption.id }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = listOption.name,
+                                        color = if (selected) Color.White else TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateLink(targetLink, titleInput, chosenListId)
+                        editingLink = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        onDeleteLink(targetLink)
+                        editingLink = null
+                    }) {
+                        Text("Delete", color = AccentRed)
+                    }
+                    TextButton(onClick = { editingLink = null }) { Text("Cancel") }
+                }
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SiteIconCard(
+private fun SavedLinkThumbnailCard(
+    link: SavedLinkEntity,
+    fallbackIconUrl: String,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 16:9 Streamable Video Thumbnail (falls back cleanly to shortcut icon if not yet visited)
+            Box(
+                modifier = Modifier
+                    .width(104.dp)
+                    .height(60.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(BgObsidian),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!link.thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = link.thumbnailUrl,
+                        contentDescription = link.title,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.65f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                } else {
+                    AsyncImage(
+                        model = fallbackIconUrl,
+                        contentDescription = link.title,
+                        modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = link.title,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = link.url.removePrefix("https://").removePrefix("http://").removePrefix("www."),
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            IconButton(onClick = onDelete) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Remove link",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ShortcutIconCard(
     item: SiteWithLinks,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceSlate),
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .height(116.dp)
-            .clickable { onClick() }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             // Link count badge in top-right corner

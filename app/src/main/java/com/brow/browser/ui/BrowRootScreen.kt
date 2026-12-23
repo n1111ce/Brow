@@ -126,6 +126,7 @@ fun BrowRootScreen(
     val allowBackgroundVideo by viewModel.allowBackgroundVideo.collectAsState()
     val disableInfiniteScroll by viewModel.disableInfiniteScroll.collectAsState()
     val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
+    val saveToListPrompt by viewModel.saveToListPrompt.collectAsState()
 
     val activeTab = tabs.find { it.id == activeTabId }
     val activeSession = activeTabId?.let { viewModel.getSession(it) }
@@ -517,9 +518,15 @@ fun BrowRootScreen(
                     otaStatusMessage = otaStatusMessage,
                     onOpenUrl = { url -> viewModel.openUrlInNewTab(url) },
                     onAddSite = { url, name -> viewModel.addSiteManually(url, name) },
-                    onAddLink = { url, title -> viewModel.addLinkManually(url, title) },
+                    onUpdateShortcut = { site, newName, newUrl -> viewModel.updateShortcut(site, newName, newUrl) },
+                    onAddLink = { url, title, listId -> viewModel.addLinkManually(url, title, listId) },
+                    onUpdateLink = { link, newTitle, newListId -> viewModel.updateSavedLink(link, newTitle, newListId) },
                     onDeleteSite = { viewModel.deleteSite(it) },
                     onDeleteLink = { viewModel.deleteLink(it) },
+                    onCreateList = { siteId, name -> viewModel.createShortcutList(siteId, name) },
+                    onRenameList = { list, newName -> viewModel.renameShortcutList(list, newName) },
+                    onReorderLists = { ordered -> viewModel.reorderShortcutLists(ordered) },
+                    onDeleteList = { list -> viewModel.deleteShortcutList(list) },
                     onConnectVpnClick = {
                         if (vpnState.status == VpnStatus.CONNECTED) {
                             showSettingsSheet = true
@@ -749,6 +756,71 @@ fun BrowRootScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { viewModel.dismissDirectDownloadPicker() }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // Save to List Picker (when starring a page on a Shortcut with 2+ lists)
+    if (saveToListPrompt != null && !safeBrowsingState.isLocked) {
+        val prompt = saveToListPrompt!!
+        var newListName by remember(prompt.url) { mutableStateOf("") }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.dismissSaveToListPrompt() },
+            containerColor = SurfaceSlate,
+            title = {
+                Text(
+                    text = "Save to ${prompt.site.displayName}",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Choose a list tab:",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    prompt.lists.forEach { listItem ->
+                        Button(
+                            onClick = { viewModel.confirmSaveToList(listItem.id) },
+                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = listItem.name,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                    androidx.compose.material3.OutlinedTextField(
+                        value = newListName,
+                        onValueChange = { newListName = it },
+                        label = { Text("Or create new list...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (newListName.isNotBlank()) {
+                        Button(
+                            onClick = { viewModel.createListAndSavePrompt(newListName) },
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Create & Save to \"$newListName\"", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissSaveToListPrompt() }) {
                     Text("Cancel", color = TextSecondary)
                 }
             }

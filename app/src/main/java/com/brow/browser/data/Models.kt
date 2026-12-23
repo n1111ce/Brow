@@ -19,6 +19,26 @@ data class SavedSiteEntity(
 )
 
 @Entity(
+    tableName = "shortcut_lists",
+    foreignKeys = [
+        ForeignKey(
+            entity = SavedSiteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["siteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["siteId"])]
+)
+data class ShortcutListEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val siteId: Long,
+    val name: String,
+    val sortOrder: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
     tableName = "saved_links",
     foreignKeys = [
         ForeignKey(
@@ -28,19 +48,22 @@ data class SavedSiteEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index(value = ["siteId"]), Index(value = ["url"])]
+    indices = [Index(value = ["siteId"]), Index(value = ["url"]), Index(value = ["listId"])]
 )
 data class SavedLinkEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val siteId: Long,
     val title: String,
     val url: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val listId: Long? = null,
+    val thumbnailUrl: String? = null
 )
 
 data class SiteWithLinks(
     val site: SavedSiteEntity,
-    val links: List<SavedLinkEntity>
+    val lists: List<ShortcutListEntity> = emptyList(),
+    val links: List<SavedLinkEntity> = emptyList()
 )
 
 enum class MediaKind {
