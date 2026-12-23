@@ -11,8 +11,11 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface SavedSiteDao {
 
-    @Query("SELECT * FROM saved_sites ORDER BY createdAt ASC")
+    @Query("SELECT * FROM saved_sites ORDER BY sortOrder ASC, createdAt ASC")
     fun observeAllSites(): Flow<List<SavedSiteEntity>>
+
+    @Query("SELECT MAX(sortOrder) FROM saved_sites")
+    suspend fun getMaxSiteSortOrder(): Int?
 
     @Query("SELECT * FROM shortcut_lists ORDER BY sortOrder ASC, createdAt ASC")
     fun observeAllLists(): Flow<List<ShortcutListEntity>>
@@ -28,6 +31,9 @@ interface SavedSiteDao {
 
     @Update
     suspend fun updateSite(site: SavedSiteEntity)
+
+    @Update
+    suspend fun updateSites(sites: List<SavedSiteEntity>)
 
     @Delete
     suspend fun deleteSite(site: SavedSiteEntity)

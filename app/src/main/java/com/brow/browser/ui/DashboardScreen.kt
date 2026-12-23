@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -64,11 +66,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,6 +114,7 @@ fun DashboardScreen(
     onOpenUrl: (String) -> Unit,
     onAddSite: (url: String, name: String) -> Unit,
     onUpdateShortcut: (site: SavedSiteEntity, newName: String, newUrl: String) -> Unit,
+    onReorderShortcuts: (ordered: List<SavedSiteEntity>) -> Unit,
     onAddLink: (url: String, title: String, listId: Long?) -> Unit,
     onUpdateLink: (link: SavedLinkEntity, newTitle: String, newListId: Long?) -> Unit,
     onClearLinkThumbnail: (link: SavedLinkEntity) -> Unit,
@@ -441,22 +447,131 @@ fun DashboardScreen(
                 }
             }
         } else {
-            // Pure, symmetrical Grid of Shortcuts (tap to open lists, long-press to edit)
+            // Symmetrical Grid of Shortcuts (tap to open, long-press to edit, long-press & drag to reorder)
+            val gridState = rememberLazyGridState()
+            val haptics = LocalHapticFeedback.current
+            var orderedSites by remember { mutableStateOf(sitesWithLinks) }
+            var draggingSiteId by remember { mutableStateOf<Long?>(null) }
+            var dragVisualOffset by remember { mutableStateOf(Offset.Zero) }
+            var dragFingerPos by remember { mutableStateOf(Offset.Zero) }
+            var dragStartFingerPos by remember { mutableStateOf(Offset.Zero) }
+            var hasDragged by remember { mutableStateOf(false) }
+
+            LaunchedEffect(sitesWithLinks, draggingSiteId) {
+                if (draggingSiteId == null) {
+                    orderedSites = sitesWithLinks
+                }
+            }
+
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 100.dp),
                 contentPadding = PaddingValues(bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .pointerInput(Unit) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { startOffset ->
+                                val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                    startOffset.x >= info.offset.x &&
+                                        startOffset.x <= info.offset.x + info.size.width &&
+                                        startOffset.y >= info.offset.y &&
+                                        startOffset.y <= info.offset.y + info.size.height
+                                }
+                                val id = hit?.key as? Long
+                                if (id != null) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    draggingSiteId = id
+                                    dragFingerPos = startOffset
+                                    dragStartFingerPos = startOffset
+                                    dragVisualOffset = Offset.Zero
+                                    hasDragged = false
+                                }
+                            },
+                            onDrag = { change, dragAmount ->
+                                val activeId = draggingSiteId ?: return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                dragFingerPos += dragAmount
+                                dragVisualOffset += dragAmount
+                                if (!hasDragged && (dragFingerPos - dragStartFingerPos).getDistance() > 16f) {
+                                    hasDragged = true
+                                }
+                                val visible = gridState.layoutInfo.visibleItemsInfo
+                                val currentInfo = visible.firstOrNull { it.key == activeId }
+                                val targetInfo = visible.firstOrNull { info ->
+                                    info.key != activeId &&
+                                        dragFingerPos.x >= info.offset.x &&
+                                        dragFingerPos.x <= info.offset.x + info.size.width &&
+                                        dragFingerPos.y >= info.offset.y &&
+                                        dragFingerPos.y <= info.offset.y + info.size.height
+                                }
+                                if (currentInfo != null && targetInfo != null) {
+                                    val fromIndex = orderedSites.indexOfFirst { it.site.id == activeId }
+                                    val toIndex = orderedSites.indexOfFirst { it.site.id == targetInfo.key }
+                                    if (fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
+                                        val updated = orderedSites.toMutableList()
+                                        val moved = updated.removeAt(fromIndex)
+                                        updated.add(toIndex, moved)
+                                        orderedSites = updated
+                                        dragVisualOffset -= Offset(
+                                            (targetInfo.offset.x - currentInfo.offset.x).toFloat(),
+                                            (targetInfo.offset.y - currentInfo.offset.y).toFloat()
+                                        )
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                val activeId = draggingSiteId
+                                val didDrag = hasDragged
+                                val finalOrder = orderedSites.map { it.site }
+                                draggingSiteId = null
+                                dragVisualOffset = Offset.Zero
+                                hasDragged = false
+                                if (activeId != null) {
+                                    if (didDrag) {
+                                        onReorderShortcuts(finalOrder)
+                                    } else {
+                                        editingShortcut = orderedSites.firstOrNull { it.site.id == activeId }?.site
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                draggingSiteId = null
+                                dragVisualOffset = Offset.Zero
+                                hasDragged = false
+                                orderedSites = sitesWithLinks
+                            }
+                        )
+                    }
             ) {
-                items(sitesWithLinks, key = { it.site.id }) { item ->
+                items(orderedSites, key = { it.site.id }) { item ->
+                    val isDragging = item.site.id == draggingSiteId
+                    val itemModifier = if (isDragging) {
+                        Modifier
+                            .zIndex(10f)
+                            .graphicsLayer {
+                                translationX = dragVisualOffset.x
+                                translationY = dragVisualOffset.y
+                                scaleX = 1.06f
+                                scaleY = 1.06f
+                                shadowElevation = 24f
+                            }
+                    } else {
+                        Modifier.animateItem()
+                    }
                     ShortcutIconCard(
                         item = item,
+                        isDragging = isDragging,
+                        modifier = itemModifier,
                         onClick = {
-                            selectedListId = item.lists.firstOrNull()?.id
-                            selectedSiteId = item.site.id
-                        },
-                        onLongClick = { editingShortcut = item.site }
+                            if (draggingSiteId == null) {
+                                selectedListId = item.lists.firstOrNull()?.id
+                                selectedSiteId = item.site.id
+                            }
+                        }
                     )
                 }
             }
@@ -1158,24 +1273,26 @@ private fun SavedLinkThumbnailCard(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShortcutIconCard(
     item: SiteWithLinks,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit
+    isDragging: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = SurfaceSlate),
-        border = BorderStroke(1.dp, SurfaceBorder),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isDragging) SurfaceElevated else SurfaceSlate
+        ),
+        border = BorderStroke(
+            width = if (isDragging) 1.5.dp else 1.dp,
+            color = if (isDragging) TextPrimary.copy(alpha = 0.65f) else SurfaceBorder
+        ),
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
+        modifier = modifier
             .height(112.dp)
             .clip(RoundedCornerShape(16.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
+            .clickable(onClick = onClick)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (item.links.isNotEmpty()) {

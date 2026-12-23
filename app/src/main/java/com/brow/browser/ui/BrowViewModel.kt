@@ -770,6 +770,12 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun reorderShortcuts(ordered: List<SavedSiteEntity>) {
+        viewModelScope.launch {
+            repo.reorderSites(ordered)
+        }
+    }
+
     fun addLinkManually(url: String, title: String, listId: Long? = null) {
         if (url.isBlank()) return
         val thumb = if (getActiveTab()?.url == url) currentBestVideoThumbnail() else null

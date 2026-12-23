@@ -102,6 +102,11 @@ class BrowRepository(private val dao: SavedSiteDao) {
         dao.deleteSite(site)
     }
 
+    suspend fun reorderSites(orderedSites: List<SavedSiteEntity>) {
+        val updated = orderedSites.mapIndexed { idx, item -> item.copy(sortOrder = idx) }
+        dao.updateSites(updated)
+    }
+
     suspend fun createList(siteId: Long, name: String): ShortcutListEntity {
         val existing = dao.getListsForSite(siteId)
         val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
@@ -176,12 +181,14 @@ class BrowRepository(private val dao: SavedSiteDao) {
         }
         val homepage = "https://$domain"
         val iconUrl = "https://www.google.com/s2/favicons?domain=$domain&sz=128"
+        val nextSortOrder = (dao.getMaxSiteSortOrder() ?: -1) + 1
         val id = dao.insertSite(
             SavedSiteEntity(
                 domain = domain,
                 displayName = displayName,
                 homepageUrl = homepage,
-                iconUrl = iconUrl
+                iconUrl = iconUrl,
+                sortOrder = nextSortOrder
             )
         )
         val created = dao.getSiteByDomain(domain) ?: SavedSiteEntity(
@@ -189,7 +196,8 @@ class BrowRepository(private val dao: SavedSiteDao) {
             domain = domain,
             displayName = displayName,
             homepageUrl = sampleUrl,
-            iconUrl = iconUrl
+            iconUrl = iconUrl,
+            sortOrder = nextSortOrder
         )
         ensureDefaultList(created.id)
         return created

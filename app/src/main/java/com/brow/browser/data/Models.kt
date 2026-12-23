@@ -15,6 +15,7 @@ data class SavedSiteEntity(
     val displayName: String,
     val homepageUrl: String,
     val iconUrl: String,
+    val sortOrder: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 )
 

@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [SavedSiteEntity::class, ShortcutListEntity::class, SavedLinkEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class BrowDatabase : RoomDatabase() {
@@ -61,6 +61,23 @@ abstract class BrowDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `saved_sites` ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    UPDATE `saved_sites`
+                    SET `sortOrder` = (
+                        SELECT COUNT(*)
+                        FROM `saved_sites` AS `s2`
+                        WHERE `s2`.`createdAt` < `saved_sites`.`createdAt`
+                           OR (`s2`.`createdAt` = `saved_sites`.`createdAt` AND `s2`.`id` < `saved_sites`.`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): BrowDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -68,7 +85,7 @@ abstract class BrowDatabase : RoomDatabase() {
                     BrowDatabase::class.java,
                     "brow_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

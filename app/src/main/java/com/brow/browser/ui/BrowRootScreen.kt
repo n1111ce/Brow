@@ -566,6 +566,7 @@ fun BrowRootScreen(
                     onOpenUrl = { url -> viewModel.openUrlInNewTab(url) },
                     onAddSite = { url, name -> viewModel.addSiteManually(url, name) },
                     onUpdateShortcut = { site, newName, newUrl -> viewModel.updateShortcut(site, newName, newUrl) },
+                    onReorderShortcuts = { ordered -> viewModel.reorderShortcuts(ordered) },
                     onAddLink = { url, title, listId -> viewModel.addLinkManually(url, title, listId) },
                     onUpdateLink = { link, newTitle, newListId -> viewModel.updateSavedLink(link, newTitle, newListId) },
                     onClearLinkThumbnail = { link -> viewModel.clearSavedLinkThumbnail(link) },
