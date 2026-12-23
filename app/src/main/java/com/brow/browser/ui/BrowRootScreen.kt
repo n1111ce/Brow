@@ -127,6 +127,8 @@ fun BrowRootScreen(
     val disableInfiniteScroll by viewModel.disableInfiniteScroll.collectAsState()
     val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
     val saveToListPrompt by viewModel.saveToListPrompt.collectAsState()
+    val popupVideo by viewModel.popupVideo.collectAsState()
+    val isAppInBackground by viewModel.isAppInBackground.collectAsState()
 
     val activeTab = tabs.find { it.id == activeTabId }
     val activeSession = activeTabId?.let { viewModel.getSession(it) }
@@ -624,6 +626,20 @@ fun BrowRootScreen(
             }
         }
     }
+    }
+
+    // Draggable Floating Popup Video Player (floats over tabs, pages, and Shortcuts)
+    if (popupVideo != null && !safeBrowsingState.isLocked) {
+        FloatingPopupVideoPlayer(
+            video = popupVideo!!,
+            forcePausedAndMuted = safeBrowsingState.isLocked,
+            pauseForBackground = isAppInBackground && !allowBackgroundVideo,
+            onClose = { viewModel.closePopupVideo() },
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        )
     }
 
     if (showTabsSheet && !safeBrowsingState.isLocked) {

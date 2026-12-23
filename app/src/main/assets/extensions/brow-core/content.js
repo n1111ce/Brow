@@ -534,22 +534,25 @@
   }
 
   function createHoverDownloadButton(video) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "brow-hover-dl-btn";
-    btn.setAttribute("aria-label", "Download video");
-    btn.innerHTML =
-      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
-      '<span style="margin-left:5px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.2px;white-space:nowrap">Download</span>';
-    btn.style.cssText = [
+    const wrap = document.createElement("div");
+    wrap.className = "brow-hover-dl-wrap";
+    wrap.style.cssText = [
       "position:fixed !important",
       "z-index:2147483647 !important",
       "display:none",
       "align-items:center",
+      "gap:6px",
+      "pointer-events:auto !important",
+      "margin:0",
+      "padding:0"
+    ].join(";");
+
+    const baseBtnCss = [
+      "display:inline-flex",
+      "align-items:center",
       "justify-content:center",
-      "padding:6px 11px",
+      "padding:6px 10px",
       "border-radius:999px",
-      "border:1px solid rgba(255,107,44,0.85)",
       "background:rgba(11,14,20,0.88)",
       "color:#FFFFFF",
       "box-shadow:0 4px 14px rgba(0,0,0,0.45)",
@@ -561,6 +564,60 @@
       "margin:0",
       "touch-action:manipulation"
     ].join(";");
+
+    // 1. Popup (Floating Draggable Player) button
+    const popupBtn = document.createElement("button");
+    popupBtn.type = "button";
+    popupBtn.className = "brow-hover-popup-btn";
+    popupBtn.setAttribute("aria-label", "Open popup video");
+    popupBtn.innerHTML =
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#00D2FF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><rect x="2" y="3" width="20" height="14" rx="2"/><rect x="12" y="10" width="8" height="5" rx="1" fill="#00D2FF"/></svg>' +
+      '<span style="margin-left:5px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.2px;white-space:nowrap">Popup</span>';
+    popupBtn.style.cssText = baseBtnCss + ";border:1px solid rgba(0,210,255,0.85)";
+
+    const triggerPopup = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      try { video.pause(); } catch (e) {}
+      const url = resolveDirectVideoSrc(video);
+      const isBlob = !url && (
+        (video.currentSrc || "").startsWith("blob:") ||
+        (video.src || "").startsWith("blob:") ||
+        video.readyState >= 1
+      );
+      const title = resolveVideoTitle(video);
+      const currentTimeMs = Math.max(0, Math.floor((video.currentTime || 0) * 1000));
+      const labelSpan = popupBtn.querySelector("span");
+      if (labelSpan) labelSpan.textContent = "Opening...";
+      setTimeout(() => {
+        if (labelSpan) labelSpan.textContent = "Popup";
+      }, 1200);
+      try {
+        browser.runtime.sendMessage({
+          type: "popupVideoRequest",
+          url: url,
+          isBlob: isBlob,
+          title: title,
+          pageUrl: location.href,
+          startPositionMs: currentTimeMs
+        });
+      } catch (e) {}
+    };
+
+    popupBtn.addEventListener("click", triggerPopup, true);
+    popupBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); }, true);
+    popupBtn.addEventListener("touchstart", (e) => { e.stopPropagation(); }, { capture: true, passive: true });
+
+    // 2. Download button
+    const dlBtn = document.createElement("button");
+    dlBtn.type = "button";
+    dlBtn.className = "brow-hover-dl-btn";
+    dlBtn.setAttribute("aria-label", "Download video");
+    dlBtn.innerHTML =
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#FF6B2C" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
+      '<span style="margin-left:5px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.2px;white-space:nowrap">Download</span>';
+    dlBtn.style.cssText = baseBtnCss + ";border:1px solid rgba(255,107,44,0.85)";
 
     const triggerDownload = (ev) => {
       ev.preventDefault();
@@ -574,7 +631,7 @@
       );
       const poster = resolveVideoPoster(video);
       const title = resolveVideoTitle(video);
-      const labelSpan = btn.querySelector("span");
+      const labelSpan = dlBtn.querySelector("span");
       if (labelSpan) labelSpan.textContent = "Saving...";
       setTimeout(() => {
         if (labelSpan) labelSpan.textContent = "Download";
@@ -591,11 +648,14 @@
       } catch (e) {}
     };
 
-    btn.addEventListener("click", triggerDownload, true);
-    btn.addEventListener("pointerdown", (e) => { e.stopPropagation(); }, true);
-    btn.addEventListener("touchstart", (e) => { e.stopPropagation(); }, { capture: true, passive: true });
-    (document.body || document.documentElement).appendChild(btn);
-    return btn;
+    dlBtn.addEventListener("click", triggerDownload, true);
+    dlBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); }, true);
+    dlBtn.addEventListener("touchstart", (e) => { e.stopPropagation(); }, { capture: true, passive: true });
+
+    wrap.appendChild(popupBtn);
+    wrap.appendChild(dlBtn);
+    (document.body || document.documentElement).appendChild(wrap);
+    return wrap;
   }
 
   function updateHoverDownloadButtons() {
@@ -640,7 +700,7 @@
       }
 
       btn.style.display = "inline-flex";
-      const btnW = btn.offsetWidth || 104;
+      const btnW = btn.offsetWidth || 184;
       const topPx = Math.max(8, Math.min(vh - 44, rect.top + 10));
       const leftPx = Math.max(8, Math.min(vw - btnW - 8, rect.right - btnW - 10));
       btn.style.top = topPx + "px";

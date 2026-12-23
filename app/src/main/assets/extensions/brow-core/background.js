@@ -570,5 +570,41 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         });
       }
     }
+  } else if (msg.type === "popupVideoRequest") {
+    const directUrl = (msg.url && (msg.url.startsWith("http://") || msg.url.startsWith("https://"))) ? msg.url : "";
+    const startMs = typeof msg.startPositionMs === "number" ? msg.startPositionMs : 0;
+    if (directUrl) {
+      const kind = classifyMediaUrl(directUrl, "") || "VIDEO";
+      const hdrs = recentHeaders.get(directUrl) || {};
+      postToNative({
+        type: "popupVideoPlayer",
+        url: directUrl,
+        kind: kind,
+        pageUrl: msg.pageUrl || senderUrl || hdrs.Referer || "",
+        headers: hdrs,
+        title: msg.title || "Video",
+        startPositionMs: startMs
+      });
+    } else {
+      const matched =
+        (tabId >= 0 ? frameLatestMedia.get(`${tabId}:${frameId}`) : null) ||
+        (tabId >= 0 ? tabLatestMedia.get(tabId) : null);
+      if (matched && matched.url) {
+        postToNative({
+          type: "popupVideoPlayer",
+          url: matched.url,
+          kind: matched.kind || "HLS",
+          pageUrl: matched.pageUrl || msg.pageUrl || senderUrl || "",
+          headers: matched.headers || {},
+          title: msg.title || "Video",
+          startPositionMs: startMs
+        });
+      } else {
+        postToNative({
+          type: "popupVideoNotFound",
+          title: msg.title || "Video"
+        });
+      }
+    }
   }
 });

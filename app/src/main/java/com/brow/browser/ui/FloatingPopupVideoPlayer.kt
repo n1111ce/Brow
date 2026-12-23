@@ -1,0 +1,435 @@
+package com.brow.browser.ui
+
+import android.net.Uri
+import android.view.TextureView
+import android.view.ViewGroup
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloseFullscreen
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.brow.browser.data.MediaKind
+import com.brow.browser.data.PopupVideoState
+import com.brow.browser.ui.theme.AccentCyan
+import com.brow.browser.ui.theme.AccentOrange
+import com.brow.browser.ui.theme.AccentRed
+import com.brow.browser.ui.theme.SurfaceSlate
+import com.brow.browser.ui.theme.TextPrimary
+import kotlinx.coroutines.delay
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+@OptIn(UnstableApi::class)
+@Composable
+fun FloatingPopupVideoPlayer(
+    video: PopupVideoState,
+    forcePausedAndMuted: Boolean,
+    pauseForBackground: Boolean,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+
+    var isExpanded by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
+    var isPlaying by remember(video.id) { mutableStateOf(true) }
+    var isBuffering by remember(video.id) { mutableStateOf(true) }
+    var isMuted by remember(video.id) { mutableStateOf(false) }
+    var errorText by remember(video.id) { mutableStateOf<String?>(null) }
+    var positionMs by remember(video.id) { mutableLongStateOf(video.startPositionMs) }
+    var durationMs by remember(video.id) { mutableLongStateOf(0L) }
+
+    val exoPlayer = remember(video.id) {
+        val okHttp = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+
+        val requestHeaders = buildMap {
+            putAll(video.headers)
+            if (keys.none { it.equals("Referer", ignoreCase = true) } && video.pageUrl.isNotBlank()) {
+                put("Referer", video.pageUrl)
+            }
+            if (keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                put(
+                    "User-Agent",
+                    "Mozilla/5.0 (Android 14; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
+                )
+            }
+        }
+
+        val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
+            .setDefaultRequestProperties(requestHeaders)
+
+        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(dataSourceFactory)
+
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()
+            .apply {
+                val itemBuilder = MediaItem.Builder().setUri(Uri.parse(video.url))
+                if (video.kind == MediaKind.HLS || video.url.contains(".m3u8", ignoreCase = true)) {
+                    itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                }
+                setMediaItem(itemBuilder.build())
+                if (video.startPositionMs > 0L) {
+                    seekTo(video.startPositionMs)
+                }
+                playWhenReady = !forcePausedAndMuted
+                prepare()
+            }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    errorText = null
+                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                errorText = "Stream error (${error.errorCodeName})"
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    // Safe Browsing Bluetooth lock & Background Video toggle enforcement
+    LaunchedEffect(forcePausedAndMuted, pauseForBackground) {
+        if (forcePausedAndMuted) {
+            exoPlayer.pause()
+            exoPlayer.volume = 0f
+        } else {
+            exoPlayer.volume = if (isMuted) 0f else 1f
+            if (pauseForBackground) {
+                exoPlayer.pause()
+            }
+        }
+    }
+
+    // Poll playback position smoothly for progress bar
+    LaunchedEffect(exoPlayer, isPlaying) {
+        while (true) {
+            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration
+            if (dur > 0L) durationMs = dur
+            delay(500L)
+        }
+    }
+
+    // Auto-hide controls after 3.5s while playing
+    LaunchedEffect(showControls, isPlaying) {
+        if (showControls && isPlaying && errorText == null) {
+            delay(3500L)
+            showControls = false
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val containerW = constraints.maxWidth.toFloat()
+        val containerH = constraints.maxHeight.toFloat()
+
+        val targetW = if (isExpanded) 320.dp else 224.dp
+        val targetH = if (isExpanded) 180.dp else 126.dp
+        val playerWPx = with(density) { targetW.toPx() }
+        val playerHPx = with(density) { targetH.toPx() }
+        val marginPx = with(density) { 10.dp.toPx() }
+
+        var offsetX by remember { mutableFloatStateOf((containerW - playerWPx - marginPx).coerceAtLeast(marginPx)) }
+        var offsetY by remember { mutableFloatStateOf((containerH - playerHPx - with(density) { 84.dp.toPx() }).coerceAtLeast(marginPx)) }
+
+        // Keep floating window inside screen bounds if resized or rotated
+        LaunchedEffect(containerW, containerH, playerWPx, playerHPx) {
+            offsetX = offsetX.coerceIn(marginPx, (containerW - playerWPx - marginPx).coerceAtLeast(marginPx))
+            offsetY = offsetY.coerceIn(marginPx, (containerH - playerHPx - marginPx).coerceAtLeast(marginPx))
+        }
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                .width(targetW)
+                .height(targetH)
+                .shadow(14.dp, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.Black)
+                .border(1.dp, AccentCyan.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                .pointerInput(containerW, containerH, playerWPx, playerHPx) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        offsetX = (offsetX + dragAmount.x)
+                            .coerceIn(marginPx, (containerW - playerWPx - marginPx).coerceAtLeast(marginPx))
+                        offsetY = (offsetY + dragAmount.y)
+                            .coerceIn(marginPx, (containerH - playerHPx - marginPx).coerceAtLeast(marginPx))
+                    }
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    showControls = !showControls
+                }
+        ) {
+            // Hardware-accelerated TextureView (clips cleanly to rounded corners & drags with zero flicker)
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        exoPlayer.setVideoTextureView(this)
+                    }
+                },
+                update = { view ->
+                    exoPlayer.setVideoTextureView(view)
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            if (isBuffering && errorText == null) {
+                CircularProgressIndicator(
+                    color = AccentOrange,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .align(Alignment.Center)
+                )
+            }
+
+            if (errorText != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .padding(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = errorText!!,
+                        color = AccentRed,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2
+                    )
+                }
+            }
+
+            if (showControls || errorText != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                ) {
+                    // Top bar: Title + Resize + Close
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = video.title,
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(start = 4.dp)
+                        )
+                        PopupControlIcon(
+                            icon = if (isExpanded) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull,
+                            contentDescription = "Resize popup",
+                            onClick = { isExpanded = !isExpanded }
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        PopupControlIcon(
+                            icon = Icons.Default.Close,
+                            contentDescription = "Close popup",
+                            onClick = onClose
+                        )
+                    }
+
+                    // Center controls: -10s, Play/Pause, +10s
+                    if (errorText == null) {
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PopupControlIcon(
+                                icon = Icons.Default.Replay10,
+                                contentDescription = "Back 10s",
+                                size = 30.dp,
+                                onClick = {
+                                    exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                                }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(AccentOrange.copy(alpha = 0.9f))
+                                    .clickable {
+                                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            PopupControlIcon(
+                                icon = Icons.Default.Forward10,
+                                contentDescription = "Forward 10s",
+                                size = 30.dp,
+                                onClick = {
+                                    val maxPos = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+                                    exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(maxPos))
+                                }
+                            )
+                        }
+                    }
+
+                    // Bottom bar: Mute toggle + progress bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PopupControlIcon(
+                            icon = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute" else "Mute",
+                            size = 24.dp,
+                            iconSize = 15.dp,
+                            onClick = {
+                                isMuted = !isMuted
+                                exoPlayer.volume = if (isMuted || forcePausedAndMuted) 0f else 1f
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val fraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = AccentOrange,
+                            trackColor = SurfaceSlate.copy(alpha = 0.7f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PopupControlIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    size: androidx.compose.ui.unit.Dp = 26.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 16.dp,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}

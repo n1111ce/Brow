@@ -136,6 +136,12 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _saveToListPrompt = MutableStateFlow<SaveToListPromptState?>(null)
     val saveToListPrompt: StateFlow<SaveToListPromptState?> = _saveToListPrompt.asStateFlow()
 
+    private val _popupVideo = MutableStateFlow<com.brow.browser.data.PopupVideoState?>(null)
+    val popupVideo: StateFlow<com.brow.browser.data.PopupVideoState?> = _popupVideo.asStateFlow()
+
+    private val _isAppInBackground = MutableStateFlow(false)
+    val isAppInBackground: StateFlow<Boolean> = _isAppInBackground.asStateFlow()
+
     private val _isFullscreen = MutableStateFlow(false)
     val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
 
@@ -318,8 +324,27 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Hovering Popup Video Player button: launch draggable floating Media3 player
+        viewModelScope.launch {
+            geckoEngine.popupVideoFlow.collect { req ->
+                if (req.notFound || req.url.isBlank()) {
+                    Toast.makeText(
+                        app,
+                        "Play video for 1 second first so Brow can detect its stream",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    _popupVideo.value = req
+                }
+            }
+        }
+
         // Silent OTA check on startup
         checkForUpdates(silent = true)
+    }
+
+    fun closePopupVideo() {
+        _popupVideo.value = null
     }
 
     fun dismissDirectDownloadPicker() {
@@ -343,6 +368,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppBackgrounded() {
+        _isAppInBackground.value = true
         if (safeBrowsingState.value.isLocked) {
             geckoEngine.pauseAndMuteAllMedia()
             return
@@ -353,6 +379,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppForegrounded() {
+        _isAppInBackground.value = false
         if (!safeBrowsingState.value.isLocked) {
             geckoEngine.resumeActiveSession(_activeTabId.value)
         }

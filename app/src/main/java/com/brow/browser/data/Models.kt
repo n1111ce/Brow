@@ -183,3 +183,14 @@ data class DirectDownloadEvent(
     val title: String,
     val notFound: Boolean = false
 )
+
+data class PopupVideoState(
+    val id: String,
+    val url: String,
+    val kind: MediaKind,
+    val title: String,
+    val pageUrl: String,
+    val headers: Map<String, String> = emptyMap(),
+    val startPositionMs: Long = 0L,
+    val notFound: Boolean = false
+)

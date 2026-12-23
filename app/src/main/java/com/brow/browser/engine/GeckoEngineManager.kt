@@ -70,6 +70,9 @@ class GeckoEngineManager(
     private val _directDownloadFlow = MutableSharedFlow<com.brow.browser.data.DirectDownloadEvent>(extraBufferCapacity = 4)
     val directDownloadFlow: SharedFlow<com.brow.browser.data.DirectDownloadEvent> = _directDownloadFlow.asSharedFlow()
 
+    private val _popupVideoFlow = MutableSharedFlow<com.brow.browser.data.PopupVideoState>(extraBufferCapacity = 4)
+    val popupVideoFlow: SharedFlow<com.brow.browser.data.PopupVideoState> = _popupVideoFlow.asSharedFlow()
+
     private val _latestPageThumbnail = MutableStateFlow<String?>(null)
     val latestPageThumbnail: StateFlow<String?> = _latestPageThumbnail.asStateFlow()
 
@@ -435,6 +438,47 @@ class GeckoEngineManager(
                 val title = json.optString("title", "").ifBlank { "video" }
                 _directDownloadFlow.tryEmit(
                     com.brow.browser.data.DirectDownloadEvent(media = null, title = title, notFound = true)
+                )
+            }
+            "popupVideoPlayer" -> {
+                val url = json.optString("url", "")
+                if (url.isBlank()) return
+                val kind = when (json.optString("kind", "VIDEO").uppercase()) {
+                    "HLS" -> MediaKind.HLS
+                    "DASH" -> MediaKind.DASH
+                    else -> MediaKind.VIDEO
+                }
+                val headersObj = json.optJSONObject("headers")
+                val headers = mutableMapOf<String, String>()
+                if (headersObj != null) {
+                    val keys = headersObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        headers[k] = headersObj.optString(k, "")
+                    }
+                }
+                _popupVideoFlow.tryEmit(
+                    com.brow.browser.data.PopupVideoState(
+                        id = UUID.randomUUID().toString(),
+                        url = url,
+                        kind = kind,
+                        title = json.optString("title", "").ifBlank { "Video" },
+                        pageUrl = json.optString("pageUrl", ""),
+                        headers = headers,
+                        startPositionMs = json.optLong("startPositionMs", 0L)
+                    )
+                )
+            }
+            "popupVideoNotFound" -> {
+                _popupVideoFlow.tryEmit(
+                    com.brow.browser.data.PopupVideoState(
+                        id = UUID.randomUUID().toString(),
+                        url = "",
+                        kind = MediaKind.VIDEO,
+                        title = json.optString("title", "Video"),
+                        pageUrl = "",
+                        notFound = true
+                    )
                 )
             }
         }
