@@ -59,6 +59,12 @@ function connectNative() {
             p.postMessage({ type: "pauseAllMedia", mute: shouldMute });
           } catch (e) {}
         });
+      } else if (msg.type === "unmuteAutoMutedMedia") {
+        contentPorts.forEach((p) => {
+          try {
+            p.postMessage({ type: "unmuteAutoMutedMedia" });
+          } catch (e) {}
+        });
       } else if (msg.type === "browserFetch" && msg.reqId && msg.url) {
         handleBrowserFetch(msg.reqId, msg.url, msg.referer || "", !!msg.asBase64);
       }
@@ -314,6 +320,49 @@ function classifyMediaUrl(urlStr, contentType) {
 
 const tabThumbnails = new Map(); // tabId -> thumbnailUrl
 
+function isAudioOnlyPlaylist(urlStr) {
+  return /(\/audio[\/_\-.]|[_\-.]audio[_\-.]|audio\.m3u8|\/a\d+\.m3u8)/i.test(urlStr || "");
+}
+
+function isLikelyMasterPlaylist(urlStr) {
+  return /(master|manifest|playlist|main|index_master)\.m3u8/i.test(urlStr || "");
+}
+
+function isLikelyChildVariantPlaylist(urlStr) {
+  return /(chunklist|media_|video_|prog_index|_(2160|1440|1080|720|540|480|360|240)p?\.m3u8|\/(2160|1440|1080|720|540|480|360|240)p?\/)/i.test(urlStr || "");
+}
+
+function sameMediaOriginAndDir(urlA, urlB) {
+  try {
+    const a = new URL(urlA);
+    const b = new URL(urlB);
+    if (a.hostname !== b.hostname) return false;
+    const dirA = a.pathname.substring(0, a.pathname.lastIndexOf("/") + 1);
+    const dirB = b.pathname.substring(0, b.pathname.lastIndexOf("/") + 1);
+    return dirA === dirB || b.pathname.startsWith(dirA) || a.pathname.startsWith(dirB);
+  } catch (e) {
+    return false;
+  }
+}
+
+function shouldReplaceStoredMedia(prev, next) {
+  if (!prev) return true;
+  // Never replace a playable video/HLS stream with an audio-only sub-playlist
+  if (isAudioOnlyPlaylist(next.url)) return false;
+
+  if (prev.kind === "HLS" && next.kind === "HLS" && sameMediaOriginAndDir(prev.url, next.url)) {
+    const prevMaster = isLikelyMasterPlaylist(prev.url);
+    const nextMaster = isLikelyMasterPlaylist(next.url);
+    if (nextMaster && !prevMaster) return true;
+    if (prevMaster && !nextMaster) return false;
+    // In HLS (RFC 8216), the master playlist is always fetched FIRST and child video-only
+    // variant playlists are fetched right after. Keep the first playlist for this same stream!
+    if (isLikelyChildVariantPlaylist(next.url)) return false;
+    if (next.detectedAt - prev.detectedAt < 15000) return false;
+  }
+  return true;
+}
+
 function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "", thumbnailUrl = "", tabId = -1, frameId = 0) {
   if (!urlStr || !urlStr.startsWith("http")) return;
   const hdrs = recentHeaders.get(urlStr) || {};
@@ -327,11 +376,17 @@ function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateH
     pageUrl: resolvedPageUrl,
     headers: hdrs,
     qualityLabel: qualityLabel || "",
-    thumbnailUrl: matchedThumb
+    thumbnailUrl: matchedThumb,
+    detectedAt: Date.now()
   };
-  if (tabId >= 0) {
-    frameLatestMedia.set(`${tabId}:${frameId}`, mediaRecord);
-    tabLatestMedia.set(tabId, mediaRecord);
+  if (tabId >= 0 && !isAudioOnlyPlaylist(urlStr)) {
+    const frameKey = `${tabId}:${frameId}`;
+    if (shouldReplaceStoredMedia(frameLatestMedia.get(frameKey), mediaRecord)) {
+      frameLatestMedia.set(frameKey, mediaRecord);
+    }
+    if (shouldReplaceStoredMedia(tabLatestMedia.get(tabId), mediaRecord)) {
+      tabLatestMedia.set(tabId, mediaRecord);
+    }
   }
 
   const alreadySeen = seenMedia.has(urlStr);

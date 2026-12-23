@@ -613,6 +613,10 @@ class GeckoEngineManager(
     }
 
     fun resumeActiveSession(tabId: String?) {
+        try {
+            nativePort?.postMessage(JSONObject().put("type", "unmuteAutoMutedMedia"))
+        } catch (_: Exception) {
+        }
         if (tabId == null) return
         sessions[tabId]?.let { session ->
             try {

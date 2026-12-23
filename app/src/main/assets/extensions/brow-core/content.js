@@ -759,7 +759,21 @@
           document.querySelectorAll("video, audio").forEach((m) => {
             try {
               m.pause();
-              if (shouldMute) m.muted = true;
+              if (shouldMute && !m.muted) {
+                m.dataset.browAutoMuted = "1";
+                m.muted = true;
+              }
+            } catch (e) {}
+          });
+        } catch (e) {}
+      } else if (msg.type === "unmuteAutoMutedMedia") {
+        try {
+          document.querySelectorAll("video, audio").forEach((m) => {
+            try {
+              if (m.dataset && m.dataset.browAutoMuted === "1") {
+                m.muted = false;
+                delete m.dataset.browAutoMuted;
+              }
             } catch (e) {}
           });
         } catch (e) {}
