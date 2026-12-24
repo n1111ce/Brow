@@ -302,13 +302,15 @@ fun SettingsSheet(
                         val statusText = when {
                             !safeBrowsingState.hasBluetoothPermission -> "Bluetooth permission required"
                             deviceLabel.isNullOrBlank() -> "No trusted device selected"
-                            safeBrowsingState.isTargetConnected -> "$deviceLabel  ·  Connected"
+                            safeBrowsingState.isTargetConnected -> "$deviceLabel  ·  Active audio output"
+                            safeBrowsingState.isTargetLinkPresentButNotAudioOutput -> "$deviceLabel  ·  Audio routed to another device"
                             else -> "$deviceLabel  ·  Disconnected"
                         }
                         val statusColor = when {
                             !safeBrowsingState.hasBluetoothPermission -> AccentGold
                             deviceLabel.isNullOrBlank() -> TextTertiary
                             safeBrowsingState.isTargetConnected -> AccentGreen
+                            safeBrowsingState.isTargetLinkPresentButNotAudioOutput -> AccentGold
                             else -> AccentRed
                         }
                         Text(text = statusText, color = statusColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
