@@ -443,7 +443,12 @@ fun BrowRootScreen(
                     }
                 }
 
-                // Tabs Counter Pill
+                // Tabs Counter Pill (scoped to current site when browsing, total when on Shortcuts Grid)
+                val scopedTabCount = if (!showDashboard && activeTab != null) {
+                    tabs.count { it.siteDomain == activeTab.siteDomain }
+                } else {
+                    tabs.size
+                }
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 3.dp)
@@ -454,13 +459,18 @@ fun BrowRootScreen(
                         .combinedClickable(
                             onClick = { showTabsSheet = true },
                             onLongClick = {
-                                Toast.makeText(context, "Tabs", Toast.LENGTH_SHORT).show()
+                                val label = if (!showDashboard && activeTab != null) {
+                                    "${activeTab.siteDomain} tabs"
+                                } else {
+                                    "All open tabs"
+                                }
+                                Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
                             }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "${tabs.size}",
+                        text = "$scopedTabCount",
                         color = TextPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -701,6 +711,7 @@ fun BrowRootScreen(
         TabsSheet(
             tabs = tabs,
             activeTabId = activeTabId,
+            initialSiteDomain = if (!showDashboard) activeTab?.siteDomain else null,
             onSelectTab = { viewModel.selectTab(it) },
             onCloseTab = { viewModel.closeTab(it) },
             onCloseSiteGroup = { viewModel.closeAllTabsForSite(it) },

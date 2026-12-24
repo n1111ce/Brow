@@ -744,6 +744,7 @@
     rafReposition = 0;
     const vw = window.innerWidth || document.documentElement.clientWidth || 0;
     const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    const inFullscreen = !!(document.fullscreenElement || document.webkitFullscreenElement);
 
     // Clean up detached videos
     for (const [vid, btn] of Array.from(videoButtons.entries())) {
@@ -757,7 +758,7 @@
     videos.forEach((vid) => {
       let btn = videoButtons.get(vid);
       const hasMedia = !!(vid.currentSrc || vid.src || vid.querySelector("source") || vid.readyState >= 1 || vid.currentTime > 0);
-      if (!vid.paused || !hasMedia || dismissedHoverVideos.has(vid)) {
+      if (inFullscreen || !hasMedia || dismissedHoverVideos.has(vid)) {
         if (btn) btn.style.display = "none";
         return;
       }
@@ -767,7 +768,7 @@
         rect.width >= 120 &&
         rect.height >= 80 &&
         rect.bottom > 40 &&
-        rect.top < vh - 40 &&
+        rect.top < vh - 20 &&
         rect.right > 40 &&
         rect.left < vw - 40;
 
@@ -781,12 +782,38 @@
         videoButtons.set(vid, btn);
       }
 
+      // Anchor above the video (or tightly wrapping player container) so pills sit strictly OUTSIDE above
+      let anchorTop = rect.top;
+      let anchorRight = rect.right;
+      try {
+        const parent = vid.parentElement;
+        if (parent && parent !== document.body && parent !== document.documentElement) {
+          const pRect = parent.getBoundingClientRect();
+          if (
+            pRect.width >= rect.width * 0.95 &&
+            pRect.width <= rect.width * 1.15 &&
+            pRect.height >= rect.height * 0.95 &&
+            pRect.height <= rect.height * 1.3 &&
+            pRect.top <= rect.top
+          ) {
+            anchorTop = pRect.top;
+            anchorRight = pRect.right;
+          }
+        }
+      } catch (e) {}
+
       btn.style.display = "inline-flex";
       const btnW = btn.offsetWidth || 168;
       const btnH = btn.offsetHeight || 30;
-      // Place ABOVE the video aligned to its top-right edge (clamped inside viewport)
-      const topPx = Math.max(6, Math.min(vh - btnH - 6, rect.top - btnH - 6));
-      const leftPx = Math.max(8, Math.min(vw - btnW - 8, rect.right - btnW));
+      const topPx = anchorTop - btnH - 6;
+
+      // Never clamp pills downward inside the video; if scrolled above the viewport, hide cleanly
+      if (topPx + btnH < 0 || topPx > vh) {
+        btn.style.display = "none";
+        return;
+      }
+
+      const leftPx = Math.max(8, Math.min(vw - btnW - 8, anchorRight - btnW));
       btn.style.top = topPx + "px";
       btn.style.left = leftPx + "px";
     });
@@ -818,6 +845,8 @@
       }
     }, true);
   });
+  document.addEventListener("fullscreenchange", scheduleButtonUpdate, true);
+  document.addEventListener("webkitfullscreenchange", scheduleButtonUpdate, true);
   window.addEventListener("scroll", scheduleButtonUpdate, { passive: true, capture: true });
   window.addEventListener("resize", scheduleButtonUpdate, { passive: true });
   setTimeout(scheduleButtonUpdate, 700);

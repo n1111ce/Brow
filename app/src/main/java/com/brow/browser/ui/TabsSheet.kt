@@ -32,6 +32,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,13 +61,22 @@ import com.brow.browser.ui.theme.TextTertiary
 fun TabsSheet(
     tabs: List<TabItem>,
     activeTabId: String?,
+    initialSiteDomain: String? = null,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onCloseSiteGroup: (String) -> Unit,
     onNewTab: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val groupedTabs = tabs.groupBy { it.siteDomain }
+    var showAllSites by remember(initialSiteDomain) { mutableStateOf(initialSiteDomain.isNullOrBlank()) }
+    val visibleTabs = remember(tabs, initialSiteDomain, showAllSites) {
+        if (showAllSites || initialSiteDomain.isNullOrBlank()) {
+            tabs
+        } else {
+            tabs.filter { it.siteDomain == initialSiteDomain }
+        }
+    }
+    val groupedTabs = visibleTabs.groupBy { it.siteDomain }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -80,41 +93,69 @@ fun TabsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Tabs",
+                        text = if (!showAllSites && !initialSiteDomain.isNullOrBlank()) initialSiteDomain else "Tabs",
                         color = TextPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.3).sp
+                        letterSpacing = (-0.3).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${tabs.size} open  ·  ${groupedTabs.size} site${if (groupedTabs.size == 1) "" else "s"}",
+                        text = if (!showAllSites && !initialSiteDomain.isNullOrBlank()) {
+                            "${visibleTabs.size} open on this site"
+                        } else {
+                            "${visibleTabs.size} open  ·  ${groupedTabs.size} site${if (groupedTabs.size == 1) "" else "s"}"
+                        },
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
                 }
-                Button(
-                    onClick = {
-                        onDismiss()
-                        onNewTab()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = TextPrimary,
-                        contentColor = BgObsidian
-                    ),
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Shortcuts", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    if (!initialSiteDomain.isNullOrBlank() && tabs.size > visibleTabs.size) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(SurfaceElevated)
+                                .clickable { showAllSites = !showAllSites }
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (showAllSites) "This site" else "All (${tabs.size})",
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onNewTab()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TextPrimary,
+                            contentColor = BgObsidian
+                        ),
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Shortcuts", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            if (tabs.isEmpty()) {
+            if (visibleTabs.isEmpty()) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
                     border = BorderStroke(1.dp, SurfaceBorder),
