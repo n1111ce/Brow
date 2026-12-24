@@ -287,12 +287,27 @@ function isAdRequest(urlStr, resourceType) {
   return false;
 }
 
+function isMediaSegmentUrl(urlStr) {
+  const lower = (urlStr || "").toLowerCase();
+  return (
+    /(\.ts|\.m4s|\.m4a|\.f4f|\.cmfv|\.cmfa)(\?|$|#)/i.test(lower) ||
+    /(\/|_|-)(init|seg|segment|chunk|frag|fragment|part|slice|media_)\d*\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
+    /\/(seg|chunk|frag)[-_]?\d+/i.test(lower) && /\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
+    /[?&](range|bytestart|byteend|sq|seg)=/i.test(lower) && !/\.m3u8(\?|$|#)/i.test(lower)
+  );
+}
+
+function isLikelyPreviewClipUrl(urlStr) {
+  const lower = (urlStr || "").toLowerCase();
+  return /(\/|_|-)(preview|previews|teaser|thumb|thumbs|thumbnail|sprite|trailer|hover|mini|short_clip)(\/|_|-|\.)/i.test(lower);
+}
+
 function classifyMediaUrl(urlStr, contentType) {
   const lowerUrl = (urlStr || "").toLowerCase();
   const lowerCt = (contentType || "").toLowerCase();
 
-  // Ignore small segments or images
-  if (lowerUrl.includes(".ts?") || lowerUrl.endsWith(".ts") || lowerUrl.endsWith(".m4s")) {
+  // Never treat individual streaming chunks / init segments as standalone downloadable videos
+  if (isMediaSegmentUrl(lowerUrl)) {
     return null;
   }
 
@@ -300,7 +315,7 @@ function classifyMediaUrl(urlStr, contentType) {
     lowerCt.includes("mpegurl") ||
     lowerCt.includes("x-mpegurl") ||
     /\.m3u8(\?|$|#)/i.test(lowerUrl) ||
-    lowerUrl.includes("/hls/") && lowerUrl.includes("playlist")
+    (lowerUrl.includes("/hls/") && lowerUrl.includes("playlist"))
   ) {
     return "HLS";
   }
@@ -349,26 +364,66 @@ function sameMediaOriginAndDir(urlA, urlB) {
   }
 }
 
+function mediaPriorityScore(rec) {
+  if (!rec || !rec.url) return 0;
+  if (isAudioOnlyPlaylist(rec.url) || isMediaSegmentUrl(rec.url)) return 1;
+  if (rec.kind === "HLS") {
+    if (isLikelyMasterPlaylist(rec.url)) return 100;
+    if (isLikelyChildVariantPlaylist(rec.url)) return 80;
+    return 90;
+  }
+  if (rec.kind === "DASH") return 88;
+  // Direct VIDEO
+  if (isLikelyPreviewClipUrl(rec.url)) return 15;
+  const sz = typeof rec.sizeBytes === "number" ? rec.sizeBytes : -1;
+  if (sz >= 5 * 1024 * 1024) return 85;       // >= 5 MB full video
+  if (sz >= 1500 * 1024) return 70;           // >= 1.5 MB video
+  if (sz > 0 && sz < 600 * 1024) return 10;   // < 600 KB hover preview / teaser
+  return 55;                                   // Unknown size direct video
+}
+
 function shouldReplaceStoredMedia(prev, next) {
   if (!prev) return true;
-  // Never replace a playable video/HLS stream with an audio-only sub-playlist
-  if (isAudioOnlyPlaylist(next.url)) return false;
+  if (isAudioOnlyPlaylist(next.url) || isMediaSegmentUrl(next.url)) return false;
 
   if (prev.kind === "HLS" && next.kind === "HLS" && sameMediaOriginAndDir(prev.url, next.url)) {
     const prevMaster = isLikelyMasterPlaylist(prev.url);
     const nextMaster = isLikelyMasterPlaylist(next.url);
     if (nextMaster && !prevMaster) return true;
     if (prevMaster && !nextMaster) return false;
-    // In HLS (RFC 8216), the master playlist is always fetched FIRST and child video-only
-    // variant playlists are fetched right after. Keep the first playlist for this same stream!
     if (isLikelyChildVariantPlaylist(next.url)) return false;
     if (next.detectedAt - prev.detectedAt < 15000) return false;
+  }
+
+  const prevScore = mediaPriorityScore(prev);
+  const nextScore = mediaPriorityScore(next);
+
+  // Never let a low-priority clip (hover preview, small <600KB clip) overwrite a real stream or full video
+  if (nextScore < prevScore && (next.detectedAt - prev.detectedAt) < 120000) {
+    return false;
+  }
+  // Between two direct videos with known sizes, prefer the substantially larger full video
+  if (
+    prev.kind === "VIDEO" &&
+    next.kind === "VIDEO" &&
+    prev.sizeBytes > 0 &&
+    next.sizeBytes > 0 &&
+    next.sizeBytes < prev.sizeBytes * 0.5 &&
+    (next.detectedAt - prev.detectedAt) < 120000
+  ) {
+    return false;
   }
   return true;
 }
 
 function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "", thumbnailUrl = "", tabId = -1, frameId = 0) {
   if (!urlStr || !urlStr.startsWith("http")) return;
+  if (isMediaSegmentUrl(urlStr)) return;
+  // Filter out tiny preview clips (< 512 KB) and preview URLs under 2 MB
+  if (kind === "VIDEO") {
+    if (sizeBytes > 0 && sizeBytes < 512 * 1024) return;
+    if (isLikelyPreviewClipUrl(urlStr) && (sizeBytes < 0 || sizeBytes < 2 * 1024 * 1024)) return;
+  }
   const hdrs = recentHeaders.get(urlStr) || {};
   const resolvedPageUrl = pageUrl || hdrs.Referer || hdrs.referer || "";
   const matchedThumb = thumbnailUrl || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "";
@@ -495,17 +550,24 @@ browser.webRequest.onBeforeSendHeaders.addListener(
   ["requestHeaders"]
 );
 
-// 3. Detect media from HTTP response headers (Content-Type & Content-Length)
+// 3. Detect media from HTTP response headers (Content-Type, Content-Length & Content-Range)
 browser.webRequest.onHeadersReceived.addListener(
   (details) => {
     const url = details.url || "";
     let contentType = "";
     let contentLength = -1;
+    let totalRangeSize = -1;
     for (const h of details.responseHeaders || []) {
       const name = h.name.toLowerCase();
       if (name === "content-type") contentType = h.value || "";
       if (name === "content-length") contentLength = parseInt(h.value || "-1", 10);
+      if (name === "content-range") {
+        // e.g. "bytes 0-314572/45123456" -> extract total size 45123456
+        const m = String(h.value || "").match(/\/(\d+)\s*$/);
+        if (m) totalRangeSize = parseInt(m[1], 10);
+      }
     }
+    const effectiveSize = totalRangeSize > 0 ? totalRangeSize : contentLength;
     if (contentType) {
       recentContentTypes.set(url, contentType);
       if (recentContentTypes.size > 300) {
@@ -515,15 +577,15 @@ browser.webRequest.onHeadersReceived.addListener(
     }
     const kind = classifyMediaUrl(url, contentType);
     if (kind) {
-      // Ignore tiny video beacons (< 40 KB) unless HLS/DASH
-      if (kind === "VIDEO" && contentLength > 0 && contentLength < 40000) {
+      // Ignore tiny hover-preview clips & beacons (< 512 KB total) unless HLS/DASH
+      if (kind === "VIDEO" && effectiveSize > 0 && effectiveSize < 512 * 1024) {
         return {};
       }
       reportMedia(
         url,
         kind,
         contentType,
-        contentLength,
+        effectiveSize,
         details.documentUrl || details.originUrl || "",
         true,
         "",

@@ -548,6 +548,8 @@
     return "";
   }
 
+  const dismissedHoverVideos = new WeakSet();
+
   function createHoverDownloadButton(video) {
     const wrap = document.createElement("div");
     wrap.className = "brow-hover-dl-wrap";
@@ -559,8 +561,72 @@
       "gap:6px",
       "pointer-events:auto !important",
       "margin:0",
-      "padding:0"
+      "padding:0",
+      "touch-action:pan-y",
+      "will-change:transform,opacity",
+      "transition:transform 0.18s ease-out, opacity 0.18s ease-out"
     ].join(";");
+
+    let swipeStartX = 0;
+    let swipeStartY = 0;
+    let swipeDx = 0;
+    let swipeActive = false;
+    let suppressClickUntil = 0;
+
+    wrap.addEventListener("touchstart", (e) => {
+      if (!e.touches || e.touches.length !== 1) return;
+      swipeStartX = e.touches[0].clientX;
+      swipeStartY = e.touches[0].clientY;
+      swipeDx = 0;
+      swipeActive = false;
+      wrap.style.transition = "none";
+    }, { capture: true, passive: true });
+
+    wrap.addEventListener("touchmove", (e) => {
+      if (!e.touches || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - swipeStartX;
+      const dy = e.touches[0].clientY - swipeStartY;
+      if (!swipeActive && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        swipeActive = true;
+      }
+      if (swipeActive) {
+        swipeDx = dx;
+        const opacity = Math.max(0.15, 1 - Math.abs(dx) / 110);
+        wrap.style.transform = `translateX(${dx}px)`;
+        wrap.style.opacity = String(opacity);
+        e.stopPropagation();
+      }
+    }, { capture: true, passive: true });
+
+    const finishSwipe = () => {
+      if (!swipeActive) {
+        wrap.style.transition = "transform 0.18s ease-out, opacity 0.18s ease-out";
+        wrap.style.transform = "translateX(0px)";
+        wrap.style.opacity = "1";
+        return;
+      }
+      suppressClickUntil = Date.now() + 350;
+      wrap.style.transition = "transform 0.18s ease-out, opacity 0.18s ease-out";
+      if (Math.abs(swipeDx) >= 42) {
+        const dir = swipeDx >= 0 ? 1 : -1;
+        dismissedHoverVideos.add(video);
+        wrap.style.transform = `translateX(${dir * 130}px)`;
+        wrap.style.opacity = "0";
+        setTimeout(() => {
+          wrap.style.display = "none";
+          wrap.style.transform = "translateX(0px)";
+          wrap.style.opacity = "1";
+        }, 190);
+      } else {
+        wrap.style.transform = "translateX(0px)";
+        wrap.style.opacity = "1";
+      }
+      swipeActive = false;
+      swipeDx = 0;
+    };
+
+    wrap.addEventListener("touchend", finishSwipe, { capture: true, passive: true });
+    wrap.addEventListener("touchcancel", finishSwipe, { capture: true, passive: true });
 
     const baseBtnCss = [
       "display:inline-flex",
@@ -578,7 +644,7 @@
       "-webkit-backdrop-filter:blur(10px)",
       "line-height:1",
       "margin:0",
-      "touch-action:manipulation"
+      "touch-action:pan-y"
     ].join(";");
 
     // 1. Popup (Floating Draggable Player) button
@@ -595,6 +661,7 @@
       ev.preventDefault();
       ev.stopPropagation();
       ev.stopImmediatePropagation();
+      if (Date.now() < suppressClickUntil) return;
       try { video.pause(); } catch (e) {}
       const url = resolveDirectVideoSrc(video);
       const isBlob = !url && (
@@ -623,9 +690,8 @@
 
     popupBtn.addEventListener("click", triggerPopup, true);
     popupBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); }, true);
-    popupBtn.addEventListener("touchstart", (e) => { e.stopPropagation(); }, { capture: true, passive: true });
 
-    // 2. Download button
+    // 2. Save (Download) button
     const dlBtn = document.createElement("button");
     dlBtn.type = "button";
     dlBtn.className = "brow-hover-dl-btn";
@@ -639,6 +705,7 @@
       ev.preventDefault();
       ev.stopPropagation();
       ev.stopImmediatePropagation();
+      if (Date.now() < suppressClickUntil) return;
       const url = resolveDirectVideoSrc(video);
       const isBlob = !url && (
         (video.currentSrc || "").startsWith("blob:") ||
@@ -666,7 +733,6 @@
 
     dlBtn.addEventListener("click", triggerDownload, true);
     dlBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); }, true);
-    dlBtn.addEventListener("touchstart", (e) => { e.stopPropagation(); }, { capture: true, passive: true });
 
     wrap.appendChild(popupBtn);
     wrap.appendChild(dlBtn);
@@ -691,7 +757,7 @@
     videos.forEach((vid) => {
       let btn = videoButtons.get(vid);
       const hasMedia = !!(vid.currentSrc || vid.src || vid.querySelector("source") || vid.readyState >= 1 || vid.currentTime > 0);
-      if (!vid.paused || !hasMedia) {
+      if (!vid.paused || !hasMedia || dismissedHoverVideos.has(vid)) {
         if (btn) btn.style.display = "none";
         return;
       }
@@ -716,9 +782,11 @@
       }
 
       btn.style.display = "inline-flex";
-      const btnW = btn.offsetWidth || 184;
-      const topPx = Math.max(8, Math.min(vh - 44, rect.top + 10));
-      const leftPx = Math.max(8, Math.min(vw - btnW - 8, rect.right - btnW - 10));
+      const btnW = btn.offsetWidth || 168;
+      const btnH = btn.offsetHeight || 30;
+      // Place ABOVE the video aligned to its top-right edge (clamped inside viewport)
+      const topPx = Math.max(6, Math.min(vh - btnH - 6, rect.top - btnH - 6));
+      const leftPx = Math.max(8, Math.min(vw - btnW - 8, rect.right - btnW));
       btn.style.top = topPx + "px";
       btn.style.left = leftPx + "px";
     });

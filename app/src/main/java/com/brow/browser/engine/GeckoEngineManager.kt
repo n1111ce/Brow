@@ -388,13 +388,13 @@ class GeckoEngineManager(
                 )
                 _detectedMedia.update { current ->
                     val existingIdx = current.indexOfFirst { it.url == item.url }
-                    if (existingIdx >= 0) {
+                    val updatedList = if (existingIdx >= 0) {
                         val existing = current[existingIdx]
                         val merged = existing.copy(
                             headers = existing.headers + item.headers,
                             pageUrl = item.pageUrl.ifBlank { existing.pageUrl },
                             contentType = item.contentType.ifBlank { existing.contentType },
-                            sizeBytes = if (item.sizeBytes > 0) item.sizeBytes else existing.sizeBytes,
+                            sizeBytes = if (item.sizeBytes > 0) maxOf(item.sizeBytes, existing.sizeBytes) else existing.sizeBytes,
                             qualityLabel = item.qualityLabel ?: existing.qualityLabel,
                             thumbnailUrl = item.thumbnailUrl ?: existing.thumbnailUrl
                         )
@@ -402,6 +402,15 @@ class GeckoEngineManager(
                     } else {
                         (listOf(item) + current).take(40)
                     }
+                    updatedList.sortedWith(
+                        compareByDescending<DetectedMedia> {
+                            when (it.kind) {
+                                MediaKind.HLS -> 3
+                                MediaKind.DASH -> 2
+                                MediaKind.VIDEO -> if (it.sizeBytes >= 1_500_000L) 2 else 1
+                            }
+                        }.thenByDescending { it.sizeBytes }
+                    )
                 }
             }
             "directDownloadRequest" -> {

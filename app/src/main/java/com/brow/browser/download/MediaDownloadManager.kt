@@ -62,8 +62,14 @@ class MediaDownloadManager(
         .followRedirects(true)
         .build()
 
+    private val prefs = context.applicationContext.getSharedPreferences("brow_downloads_history", Context.MODE_PRIVATE)
+
     private val _downloads = MutableStateFlow<List<DownloadTask>>(emptyList())
     val downloads: StateFlow<List<DownloadTask>> = _downloads.asStateFlow()
+
+    init {
+        restorePersistedDownloads()
+    }
 
     suspend fun inspectHlsVariants(
         media: DetectedMedia,
@@ -437,14 +443,17 @@ class MediaDownloadManager(
     fun removeTask(taskId: String) {
         cancelDownload(taskId)
         _downloads.update { list -> list.filterNot { it.id == taskId } }
+        persistDownloadsHistory()
     }
 
     fun clearFailed() {
         _downloads.update { list -> list.filterNot { it.status == DownloadStatus.FAILED } }
+        persistDownloadsHistory()
     }
 
     fun clearCompleted() {
         _downloads.update { list -> list.filterNot { it.status == DownloadStatus.COMPLETED } }
+        persistDownloadsHistory()
     }
 
     fun openDownloadedVideo(task: DownloadTask) {
@@ -613,7 +622,96 @@ class MediaDownloadManager(
     }
 
     private fun updateTask(id: String, transform: (DownloadTask) -> DownloadTask) {
-        _downloads.update { list -> list.map { if (it.id == id) transform(it) else it } }
+        var shouldPersist = false
+        _downloads.update { list ->
+            list.map {
+                if (it.id == id) {
+                    val updated = transform(it)
+                    if (updated.status != it.status &&
+                        (updated.status == DownloadStatus.COMPLETED || updated.status == DownloadStatus.FAILED)
+                    ) {
+                        shouldPersist = true
+                    }
+                    updated
+                } else {
+                    it
+                }
+            }
+        }
+        if (shouldPersist) {
+            persistDownloadsHistory()
+        }
+    }
+
+    private fun persistDownloadsHistory() {
+        try {
+            val arr = org.json.JSONArray()
+            _downloads.value
+                .filter { it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.FAILED }
+                .take(200)
+                .forEach { task ->
+                    arr.put(
+                        org.json.JSONObject().apply {
+                            put("id", task.id)
+                            put("title", task.title)
+                            put("url", task.url)
+                            put("kind", task.kind.name)
+                            put("status", task.status.name)
+                            put("statusText", task.statusText)
+                            put("savedLocation", task.savedLocation ?: "")
+                            put("savedUri", task.savedUri ?: "")
+                            put("thumbnailUrl", task.thumbnailUrl ?: "")
+                            put("variantUrl", task.variantUrl ?: "")
+                        }
+                    )
+                }
+            prefs.edit().putString("downloads_v1", arr.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun restorePersistedDownloads() {
+        try {
+            val raw = prefs.getString("downloads_v1", null) ?: return
+            val arr = org.json.JSONArray(raw)
+            val restored = mutableListOf<DownloadTask>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
+                val url = obj.optString("url", "")
+                if (url.isBlank()) continue
+                val title = obj.optString("title", "video.mp4").ifBlank { "video.mp4" }
+                val kind = try {
+                    MediaKind.valueOf(obj.optString("kind", "VIDEO"))
+                } catch (_: Exception) {
+                    MediaKind.VIDEO
+                }
+                val status = try {
+                    DownloadStatus.valueOf(obj.optString("status", "COMPLETED"))
+                } catch (_: Exception) {
+                    DownloadStatus.COMPLETED
+                }
+                restored.add(
+                    DownloadTask(
+                        id = id,
+                        title = title,
+                        url = url,
+                        kind = kind,
+                        progress = if (status == DownloadStatus.COMPLETED) 1f else 0f,
+                        statusText = obj.optString("statusText", if (status == DownloadStatus.COMPLETED) "Saved" else "Failed"),
+                        status = status,
+                        savedLocation = obj.optString("savedLocation", "").ifBlank { null },
+                        savedUri = obj.optString("savedUri", "").ifBlank { null },
+                        thumbnailUrl = obj.optString("thumbnailUrl", "").ifBlank { null },
+                        variantUrl = obj.optString("variantUrl", "").ifBlank { null }
+                    )
+                )
+            }
+            if (restored.isNotEmpty()) {
+                _downloads.value = restored
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun guessVideoExtension(url: String, contentType: String): String {
