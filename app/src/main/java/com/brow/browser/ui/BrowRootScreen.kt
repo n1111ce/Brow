@@ -37,7 +37,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
@@ -467,13 +467,13 @@ fun BrowRootScreen(
                     )
                 }
 
-                // Shortcuts (Home) button on right side
+                // Shortcuts Grid button on right side
                 ToolbarIcon(
-                    icon = Icons.Default.Home,
+                    icon = Icons.Default.GridView,
                     tooltip = "Shortcuts",
                     tint = if (showDashboard) TextPrimary else TextSecondary,
                     size = 32.dp,
-                    iconSize = 19.dp,
+                    iconSize = 18.dp,
                     onClick = { viewModel.showHomeDashboard() }
                 )
 

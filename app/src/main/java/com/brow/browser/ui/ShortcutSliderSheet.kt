@@ -116,7 +116,7 @@ fun ShortcutSliderSheet(
 
     var selectedListId by remember(site.id) {
         mutableStateOf(
-            if (hasPlayingAudio && openTabs.isNotEmpty()) OPEN_TABS_LIST_ID else firstListId
+            if (openTabs.isNotEmpty()) OPEN_TABS_LIST_ID else firstListId
         )
     }
     var editingShortcut by remember { mutableStateOf<SavedSiteEntity?>(null) }

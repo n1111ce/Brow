@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WebAsset
 import androidx.compose.material3.AlertDialog
@@ -710,7 +711,7 @@ private fun ShortcutIconCard(
                 }
             }
 
-            // Top-right: Saved links count badge
+            // Top-right: Saved links count badge with mini star icon
             if (item.links.isNotEmpty()) {
                 Box(
                     modifier = Modifier
@@ -719,14 +720,23 @@ private fun ShortcutIconCard(
                         .clip(RoundedCornerShape(999.dp))
                         .background(SurfaceElevated)
                         .border(0.5.dp, SurfaceBorder, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                        .padding(horizontal = 5.5.dp, vertical = 2.dp)
                 ) {
-                    Text(
-                        text = "${item.links.size}",
-                        color = TextSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = "Saved links",
+                            tint = AccentGold.copy(alpha = 0.85f),
+                            modifier = Modifier.size(10.5.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "${item.links.size}",
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
 
