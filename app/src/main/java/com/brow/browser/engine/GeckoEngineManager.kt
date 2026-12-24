@@ -661,18 +661,22 @@ class GeckoEngineManager(
         val prevId = activeTabIdForExtensions
         if (prevId != null && prevId != tabId) {
             sessions[prevId]?.let { prevSession ->
-                try {
-                    runtime.webExtensionController.setTabActive(prevSession, false)
-                } catch (_: Exception) {
+                if (prevSession.isOpen) {
+                    try {
+                        runtime.webExtensionController.setTabActive(prevSession, false)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
         activeTabIdForExtensions = tabId
         if (tabId != null) {
             sessions[tabId]?.let { curSession ->
-                try {
-                    runtime.webExtensionController.setTabActive(curSession, true)
-                } catch (_: Exception) {
+                if (curSession.isOpen) {
+                    try {
+                        runtime.webExtensionController.setTabActive(curSession, true)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
@@ -727,6 +731,7 @@ class GeckoEngineManager(
 
     fun getOrCreateSession(
         tabId: String,
+        openImmediately: Boolean = true,
         onLocationChange: (url: String) -> Unit,
         onTitleChange: (title: String) -> Unit,
         onProgressChange: (progress: Int) -> Unit,
@@ -954,10 +959,12 @@ class GeckoEngineManager(
             }
         }
 
-        session.open(runtime)
-        session.setActive(true)
         sessions[tabId] = session
-        setActiveTab(tabId)
+        if (openImmediately) {
+            session.open(runtime)
+            session.setActive(true)
+            setActiveTab(tabId)
+        }
         return session
     }
 

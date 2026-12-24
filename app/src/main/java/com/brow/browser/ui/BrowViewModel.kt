@@ -647,8 +647,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         _tabs.update { it + tab }
         _activeTabId.value = tabId
         _showDashboard.value = false
-        // Do NOT call loadUri here — GeckoView loads `uri` into the returned session while keeping window.opener intact!
-        return ensureSession(tabId)
+        // Do NOT open or call loadUri here — GeckoView requires an unopened GeckoSession from onNewSession
+        // and opens/loads it internally while preserving window.opener for Google Sign-In / OAuth!
+        return ensureSession(tabId, openImmediately = false)
     }
 
     fun openShortcutEditorForCurrentPage() {
@@ -1148,9 +1149,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun ensureSession(tabId: String): GeckoSession {
+    private fun ensureSession(tabId: String, openImmediately: Boolean = true): GeckoSession {
         return geckoEngine.getOrCreateSession(
             tabId = tabId,
+            openImmediately = openImmediately,
             onLocationChange = { newUrl ->
                 val newDomain = BrowRepository.extractDomain(newUrl)
                 _tabs.update { list ->
