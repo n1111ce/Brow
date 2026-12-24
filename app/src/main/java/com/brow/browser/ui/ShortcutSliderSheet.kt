@@ -25,10 +25,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.WebAsset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,6 +72,7 @@ import com.brow.browser.data.SavedLinkEntity
 import com.brow.browser.data.SavedSiteEntity
 import com.brow.browser.data.ShortcutListEntity
 import com.brow.browser.data.SiteWithLinks
+import com.brow.browser.data.TabItem
 import com.brow.browser.ui.theme.AccentGreen
 import com.brow.browser.ui.theme.AccentPrimary
 import com.brow.browser.ui.theme.AccentRed
@@ -81,13 +84,18 @@ import com.brow.browser.ui.theme.TextPrimary
 import com.brow.browser.ui.theme.TextSecondary
 import com.brow.browser.ui.theme.TextTertiary
 
+private const val OPEN_TABS_LIST_ID = -1001L
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ShortcutSliderSheet(
     siteWithLinks: SiteWithLinks,
+    openTabs: List<TabItem>,
     canSetCurrentAsDefault: Boolean,
     isCurrentPageDefault: Boolean,
     onSetCurrentAsDefault: (SavedSiteEntity) -> Unit,
+    onSelectOpenTab: (String) -> Unit,
+    onCloseOpenTab: (String) -> Unit,
     onOpenLink: (String) -> Unit,
     onUpdateShortcut: (site: SavedSiteEntity, newName: String, newUrl: String) -> Unit,
     onDeleteSite: (SavedSiteEntity) -> Unit,
@@ -104,25 +112,32 @@ fun ShortcutSliderSheet(
     val lists = siteWithLinks.lists
     val allLinks = siteWithLinks.links
     val firstListId = lists.firstOrNull()?.id
+    val hasPlayingAudio = openTabs.any { it.isPlayingAudio }
 
-    var selectedListId by remember(site.id) { mutableStateOf(firstListId) }
+    var selectedListId by remember(site.id) {
+        mutableStateOf(
+            if (hasPlayingAudio && openTabs.isNotEmpty()) OPEN_TABS_LIST_ID else firstListId
+        )
+    }
     var editingShortcut by remember { mutableStateOf<SavedSiteEntity?>(null) }
     var editingLink by remember { mutableStateOf<SavedLinkEntity?>(null) }
     var showCreateList by remember { mutableStateOf(false) }
     var editingList by remember { mutableStateOf<ShortcutListEntity?>(null) }
 
-    LaunchedEffect(site.id, lists) {
-        if (lists.isNotEmpty() && lists.none { it.id == selectedListId }) {
+    LaunchedEffect(site.id, lists, openTabs.size) {
+        if (selectedListId == OPEN_TABS_LIST_ID) {
+            if (openTabs.isEmpty()) selectedListId = lists.firstOrNull()?.id
+        } else if (lists.isNotEmpty() && lists.none { it.id == selectedListId }) {
             selectedListId = lists.first().id
-        } else if (lists.isEmpty()) {
+        } else if (lists.isEmpty() && openTabs.isEmpty()) {
             selectedListId = null
         }
     }
 
-    val activeListId = selectedListId ?: firstListId
+    val activeListId = selectedListId ?: if (openTabs.isNotEmpty()) OPEN_TABS_LIST_ID else firstListId
     val activeListLinks = remember(allLinks, activeListId, firstListId) {
-        if (activeListId == null) {
-            allLinks
+        if (activeListId == null || activeListId == OPEN_TABS_LIST_ID) {
+            emptyList()
         } else {
             allLinks.filter { link ->
                 link.listId == activeListId || (link.listId == null && activeListId == firstListId)
@@ -175,7 +190,13 @@ fun ShortcutSliderSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${site.domain} · ${allLinks.size} saved",
+                        text = buildString {
+                            append(site.domain)
+                            if (openTabs.isNotEmpty()) {
+                                append(" · ${openTabs.size} open")
+                            }
+                            append(" · ${allLinks.size} saved")
+                        },
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
@@ -229,7 +250,7 @@ fun ShortcutSliderSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Draggable Pill List Tabs
+            // Open Tabs Pill + Draggable Saved List Tabs
             val density = LocalDensity.current
             val swapThresholdPx = with(density) { 56.dp.toPx() }
             Row(
@@ -239,6 +260,68 @@ fun ShortcutSliderSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (openTabs.isNotEmpty()) {
+                    val isOpenSelected = activeListId == OPEN_TABS_LIST_ID
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                when {
+                                    isOpenSelected -> TextPrimary
+                                    hasPlayingAudio -> AccentGreen.copy(alpha = 0.14f)
+                                    else -> SurfaceElevated
+                                }
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = when {
+                                    isOpenSelected -> TextPrimary
+                                    hasPlayingAudio -> AccentGreen.copy(alpha = 0.55f)
+                                    else -> SurfaceBorder
+                                },
+                                shape = RoundedCornerShape(999.dp)
+                            )
+                            .clickable { selectedListId = OPEN_TABS_LIST_ID }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (hasPlayingAudio) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.WebAsset,
+                                contentDescription = "Open tabs",
+                                tint = when {
+                                    isOpenSelected -> BgObsidian
+                                    hasPlayingAudio -> AccentGreen
+                                    else -> TextSecondary
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Open",
+                                color = when {
+                                    isOpenSelected -> BgObsidian
+                                    hasPlayingAudio -> AccentGreen
+                                    else -> TextPrimary
+                                },
+                                fontWeight = if (isOpenSelected || hasPlayingAudio) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "${openTabs.size}",
+                                color = when {
+                                    isOpenSelected -> BgObsidian.copy(alpha = 0.65f)
+                                    hasPlayingAudio -> AccentGreen.copy(alpha = 0.85f)
+                                    else -> TextTertiary
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
                 lists.forEachIndexed { index, listItem ->
                     val isSelected = listItem.id == activeListId
                     val count = allLinks.count { link ->
@@ -339,7 +422,109 @@ fun ShortcutSliderSheet(
             HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (activeListLinks.isEmpty()) {
+            if (activeListId == OPEN_TABS_LIST_ID) {
+                val sortedOpenTabs = remember(openTabs) {
+                    openTabs.sortedByDescending { it.isPlayingAudio }
+                }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(sortedOpenTabs, key = { it.id }) { tab ->
+                        val isAudio = tab.isPlayingAudio
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isAudio) AccentGreen.copy(alpha = 0.11f) else SurfaceElevated
+                            ),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isAudio) AccentGreen.copy(alpha = 0.55f) else SurfaceBorder
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectOpenTab(tab.id) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (isAudio) AccentGreen.copy(alpha = 0.18f) else SurfaceSlate)
+                                        .border(
+                                            0.5.dp,
+                                            if (isAudio) AccentGreen.copy(alpha = 0.45f) else SurfaceBorder,
+                                            RoundedCornerShape(9.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isAudio) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.WebAsset,
+                                        contentDescription = if (isAudio) "Playing audio" else "Open tab",
+                                        tint = if (isAudio) AccentGreen else TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = tab.title.ifBlank { tab.url },
+                                            color = TextPrimary,
+                                            fontWeight = if (isAudio) FontWeight.SemiBold else FontWeight.Medium,
+                                            fontSize = 13.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isAudio) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(AccentGreen.copy(alpha = 0.2f))
+                                                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Playing",
+                                                    color = AccentGreen,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = tab.url.removePrefix("https://").removePrefix("http://").removePrefix("www."),
+                                        color = TextTertiary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onCloseOpenTab(tab.id) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Close tab",
+                                        tint = TextTertiary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (activeListLinks.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

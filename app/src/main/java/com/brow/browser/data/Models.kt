@@ -120,6 +120,7 @@ data class TabItem(
     val progress: Int = 0,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
+    val isPlayingAudio: Boolean = false,
     val loadError: String? = null
 )
 

@@ -27,6 +27,7 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebRequestError
@@ -695,6 +696,35 @@ class GeckoEngineManager(
         }
     }
 
+    private fun isAuthPopupUrl(uri: String, targetDomain: String): Boolean {
+        val host = targetDomain.lowercase()
+        val lowerUri = uri.lowercase()
+        if (
+            host == "accounts.google.com" ||
+            host.endsWith(".accounts.google.com") ||
+            host == "google.com" && (lowerUri.contains("/accounts/") || lowerUri.contains("/o/oauth") || lowerUri.contains("/gsi/")) ||
+            host == "appleid.apple.com" ||
+            host == "login.microsoftonline.com" ||
+            host == "login.live.com" ||
+            host == "auth0.com" ||
+            host.endsWith(".auth0.com") ||
+            host == "okta.com" ||
+            host.endsWith(".okta.com") ||
+            host == "accounts.youtube.com" ||
+            host == "id.twitch.tv" ||
+            host == "discord.com" && lowerUri.contains("/oauth") ||
+            host == "github.com" && lowerUri.contains("/login") ||
+            host == "facebook.com" && lowerUri.contains("/dialog/oauth")
+        ) {
+            return true
+        }
+        return lowerUri.contains("/oauth") ||
+            lowerUri.contains("/openid") ||
+            lowerUri.contains("/gsi/") ||
+            lowerUri.contains("/auth/google") ||
+            lowerUri.contains("accounts.google.com")
+    }
+
     fun getOrCreateSession(
         tabId: String,
         onLocationChange: (url: String) -> Unit,
@@ -703,7 +733,9 @@ class GeckoEngineManager(
         onLoadingChange: (isLoading: Boolean) -> Unit,
         onCanGoBackChange: (Boolean) -> Unit,
         onCanGoForwardChange: (Boolean) -> Unit,
-        onNewTabRequest: (String) -> Unit,
+        onCreatePopupSession: (String) -> GeckoSession?,
+        onCloseRequest: () -> Unit,
+        onAudioPlayingChange: (Boolean) -> Unit,
         onLoadError: (url: String?, errorMessage: String) -> Unit,
         onContextMenu: (linkUrl: String?, srcUrl: String?, title: String?) -> Unit,
         onFullScreenChange: (Boolean) -> Unit
@@ -781,9 +813,10 @@ class GeckoEngineManager(
                     val targetDomain = BrowRepository.extractDomain(uri)
                     val currentUrl = sessionCurrentUrls[tabId] ?: ""
                     val currentDomain = if (currentUrl.isNotBlank()) BrowRepository.extractDomain(currentUrl) else ""
+                    val isAuthPopup = isAuthPopupUrl(uri, targetDomain)
 
-                    // Always block learned ad domains
-                    if (adBlockRuleStore.isUrlBlocked(uri)) {
+                    // Always block learned ad domains (never OAuth providers)
+                    if (!isAuthPopup && adBlockRuleStore.isUrlBlocked(uri)) {
                         _adBlockedCount.update { it + 1 }
                         _popupBlockedFlow.tryEmit(
                             BlockedPopupEvent(
@@ -795,8 +828,9 @@ class GeckoEngineManager(
                         return GeckoResult.fromValue(null)
                     }
 
-                    // Block unwanted cross-domain popups unless user allowed popups on this site
+                    // Block unwanted cross-domain popups unless user allowed popups on this site or it's an OAuth/Sign-In popup
                     if (
+                        !isAuthPopup &&
                         adBlockRuleStore.blockPopups.value &&
                         currentDomain.isNotBlank() &&
                         !adBlockRuleStore.isPopupOriginAllowed(currentDomain) &&
@@ -814,8 +848,9 @@ class GeckoEngineManager(
                         return GeckoResult.fromValue(null)
                     }
                 }
-                onNewTabRequest(uri)
-                return GeckoResult.fromValue(null)
+                // Return a real connected GeckoSession so window.opener (Google Sign-In / OAuth) works natively!
+                val childSession = onCreatePopupSession(uri)
+                return GeckoResult.fromValue(childSession)
             }
 
             override fun onLoadError(
@@ -860,11 +895,34 @@ class GeckoEngineManager(
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
                 onFullScreenChange(fullScreen)
             }
+
+            override fun onCloseRequest(session: GeckoSession) {
+                onCloseRequest()
+            }
+        }
+
+        session.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                onAudioPlayingChange(true)
+            }
+
+            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                onAudioPlayingChange(false)
+            }
+
+            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                onAudioPlayingChange(false)
+            }
+
+            override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                onAudioPlayingChange(false)
+            }
         }
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 onLoadingChange(true)
+                onAudioPlayingChange(false)
                 clearDetectedMedia()
             }
 

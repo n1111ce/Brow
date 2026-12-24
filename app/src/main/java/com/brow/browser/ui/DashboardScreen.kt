@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.WebAsset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -85,6 +87,7 @@ import com.brow.browser.data.SavedLinkEntity
 import com.brow.browser.data.SavedSiteEntity
 import com.brow.browser.data.ShortcutListEntity
 import com.brow.browser.data.SiteWithLinks
+import com.brow.browser.data.TabItem
 import com.brow.browser.data.UpdateInfo
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
@@ -105,6 +108,7 @@ import com.brow.browser.ui.theme.TextTertiary
 @Composable
 fun DashboardScreen(
     sitesWithLinks: List<SiteWithLinks>,
+    openTabs: List<TabItem>,
     vpnState: VpnUiState,
     adBlockedCount: Int,
     updateInfo: UpdateInfo?,
@@ -536,8 +540,11 @@ fun DashboardScreen(
                     } else {
                         Modifier.animateItem()
                     }
+                    val siteOpenTabs = openTabs.filter { it.siteDomain == item.site.domain }
                     ShortcutIconCard(
                         item = item,
+                        openTabCount = siteOpenTabs.size,
+                        hasPlayingAudio = siteOpenTabs.any { it.isPlayingAudio },
                         isDragging = isDragging,
                         modifier = itemModifier,
                         onClick = {
@@ -643,6 +650,8 @@ fun DashboardScreen(
 @Composable
 private fun ShortcutIconCard(
     item: SiteWithLinks,
+    openTabCount: Int,
+    hasPlayingAudio: Boolean,
     isDragging: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
@@ -653,7 +662,11 @@ private fun ShortcutIconCard(
         ),
         border = BorderStroke(
             width = if (isDragging) 1.5.dp else 1.dp,
-            color = if (isDragging) TextPrimary.copy(alpha = 0.65f) else SurfaceBorder
+            color = when {
+                isDragging -> TextPrimary.copy(alpha = 0.65f)
+                hasPlayingAudio -> AccentGreen.copy(alpha = 0.55f)
+                else -> SurfaceBorder
+            }
         ),
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
@@ -662,6 +675,42 @@ private fun ShortcutIconCard(
             .clickable(onClick = onClick)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            // Top-left: Mini-window open tabs badge (+ audio indicator when playing)
+            if (openTabCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(7.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (hasPlayingAudio) AccentGreen.copy(alpha = 0.16f) else SurfaceElevated
+                        )
+                        .border(
+                            0.5.dp,
+                            if (hasPlayingAudio) AccentGreen.copy(alpha = 0.55f) else SurfaceBorder,
+                            RoundedCornerShape(999.dp)
+                        )
+                        .padding(horizontal = 5.5.dp, vertical = 2.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (hasPlayingAudio) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.WebAsset,
+                            contentDescription = "Open tabs",
+                            tint = if (hasPlayingAudio) AccentGreen else TextPrimary.copy(alpha = 0.85f),
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "$openTabCount",
+                            color = if (hasPlayingAudio) AccentGreen else TextPrimary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            // Top-right: Saved links count badge
             if (item.links.isNotEmpty()) {
                 Box(
                     modifier = Modifier

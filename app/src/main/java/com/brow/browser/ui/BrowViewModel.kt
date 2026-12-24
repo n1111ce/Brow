@@ -98,7 +98,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _shortcutSliderSiteId = MutableStateFlow<Long?>(null)
     val shortcutSliderSiteId: StateFlow<Long?> = _shortcutSliderSiteId.asStateFlow()
 
-    private var speculativeDefaultTabId: String? = null
+    private val _speculativeDefaultTabId = MutableStateFlow<String?>(null)
+    val speculativeDefaultTabId: StateFlow<String?> = _speculativeDefaultTabId.asStateFlow()
 
     private fun normalizeComparableUrl(raw: String): String {
         val normalized = BrowRepository.normalizeUrl(raw).trim()
@@ -187,6 +188,17 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         geckoEngine.setDesktopMode(_desktopMode.value)
+        restorePersistedTabs()
+
+        // Auto-persist open tabs & active tab state so tabs survive restarts and OTA upgrades
+        viewModelScope.launch {
+            combine(_tabs, _activeTabId, _showDashboard) { tabList, activeId, dashboard ->
+                Triple(tabList, activeId, dashboard)
+            }.collect { (tabList, activeId, dashboard) ->
+                persistTabsState(tabList, activeId, dashboard)
+            }
+        }
+
         // Sync VPN & AdBlock state to the GeckoView built-in WebExtension
         viewModelScope.launch {
             vpnState.collect { vpn ->
@@ -584,23 +596,59 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun openShortcutWithSlider(site: SavedSiteEntity) {
         val createdTabId = openUrlInNewTabInternal(site.homepageUrl)
-        speculativeDefaultTabId = createdTabId
+        _speculativeDefaultTabId.value = createdTabId
         _shortcutSliderSiteId.value = site.id
     }
 
     fun dismissShortcutSlider() {
         _shortcutSliderSiteId.value = null
-        speculativeDefaultTabId = null
+        _speculativeDefaultTabId.value = null
     }
 
     fun openLinkFromShortcutSlider(url: String) {
         _shortcutSliderSiteId.value = null
-        val defaultTabId = speculativeDefaultTabId
-        speculativeDefaultTabId = null
+        val defaultTabId = _speculativeDefaultTabId.value
+        _speculativeDefaultTabId.value = null
         openUrlInNewTabInternal(url)
         if (defaultTabId != null) {
             closeTab(defaultTabId)
         }
+    }
+
+    fun selectTabFromShortcutSlider(tabId: String) {
+        _shortcutSliderSiteId.value = null
+        val defaultTabId = _speculativeDefaultTabId.value
+        _speculativeDefaultTabId.value = null
+        selectTab(tabId)
+        if (defaultTabId != null && defaultTabId != tabId) {
+            closeTab(defaultTabId)
+        }
+    }
+
+    private fun createPopupSession(parentTabId: String, uri: String): GeckoSession? {
+        val isHttp = uri.startsWith("http://") || uri.startsWith("https://")
+        if (isHttp && vpnManager.isBlockingTraffic()) {
+            _pendingBlockedUrl.value = uri
+            _showDashboard.value = false
+            return null
+        }
+        val tabId = UUID.randomUUID().toString()
+        tabParentMap[tabId] = parentTabId
+        val cleanUrl = if (isHttp) uri else ""
+        val domain = if (isHttp) BrowRepository.extractDomain(uri) else "Sign In"
+        val tab = TabItem(
+            id = tabId,
+            url = cleanUrl,
+            initialUrl = cleanUrl,
+            title = domain,
+            siteDomain = domain,
+            isLoading = true
+        )
+        _tabs.update { it + tab }
+        _activeTabId.value = tabId
+        _showDashboard.value = false
+        // Do NOT call loadUri here — GeckoView loads `uri` into the returned session while keeping window.opener intact!
+        return ensureSession(tabId)
     }
 
     fun openShortcutEditorForCurrentPage() {
@@ -611,7 +659,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val existing = sitesWithLinks.value.firstOrNull { it.site.domain == domain }?.site
             val site = existing ?: repo.addSiteOnly(normalized, "")
-            speculativeDefaultTabId = null
+            _speculativeDefaultTabId.value = null
             _shortcutSliderSiteId.value = site.id
         }
     }
@@ -672,14 +720,24 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         if (!_allowBackgroundVideo.value && _activeTabId.value != null && _activeTabId.value != tabId) {
             geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)
         }
+        val tab = _tabs.value.find { it.id == tabId } ?: return
         _activeTabId.value = tabId
         _showDashboard.value = false
+        // Lazily hydrate restored tabs on first selection
+        if (geckoEngine.getSession(tabId) == null && tab.url.isNotBlank()) {
+            if (vpnManager.isBlockingTraffic()) {
+                _pendingBlockedUrl.value = tab.url
+            } else {
+                ensureSession(tabId).loadUri(tab.url)
+            }
+        }
     }
 
     fun closeTab(tabId: String) {
         if (_activeTabId.value == tabId && _isFullscreen.value) {
             _isFullscreen.value = false
         }
+        val parentId = tabParentMap.remove(tabId)
         geckoEngine.closeSession(tabId)
         _tabs.update { list -> list.filterNot { it.id == tabId } }
         if (_activeTabId.value == tabId) {
@@ -687,6 +745,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             if (remaining.isEmpty()) {
                 _activeTabId.value = null
                 _showDashboard.value = true
+            } else if (parentId != null && remaining.any { it.id == parentId }) {
+                _activeTabId.value = parentId
             } else {
                 _activeTabId.value = remaining.last().id
             }
@@ -1017,6 +1077,77 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun persistTabsState(tabList: List<TabItem>, activeId: String?, dashboard: Boolean) {
+        try {
+            val arr = org.json.JSONArray()
+            tabList.forEach { tab ->
+                if (tab.url.isNotBlank()) {
+                    arr.put(
+                        org.json.JSONObject().apply {
+                            put("id", tab.id)
+                            put("url", tab.url)
+                            put("initialUrl", tab.initialUrl)
+                            put("title", tab.title)
+                            put("siteDomain", tab.siteDomain)
+                        }
+                    )
+                }
+            }
+            val root = org.json.JSONObject().apply {
+                put("activeTabId", activeId ?: "")
+                put("showDashboard", dashboard)
+                put("tabs", arr)
+            }
+            browserPrefs.edit().putString("persisted_tabs_v1", root.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun restorePersistedTabs() {
+        try {
+            val raw = browserPrefs.getString("persisted_tabs_v1", null) ?: return
+            val root = org.json.JSONObject(raw)
+            val arr = root.optJSONArray("tabs") ?: return
+            val restored = mutableListOf<TabItem>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
+                val url = obj.optString("url", "")
+                if (url.isBlank()) continue
+                val initialUrl = obj.optString("initialUrl", url).ifBlank { url }
+                val domain = obj.optString("siteDomain", "").ifBlank { BrowRepository.extractDomain(url) }
+                val title = obj.optString("title", domain).ifBlank { domain }
+                restored.add(
+                    TabItem(
+                        id = id,
+                        url = url,
+                        initialUrl = initialUrl,
+                        title = title,
+                        siteDomain = domain
+                    )
+                )
+            }
+            if (restored.isNotEmpty()) {
+                _tabs.value = restored
+                val savedActive = root.optString("activeTabId", "").takeIf { id -> restored.any { it.id == id } }
+                _activeTabId.value = savedActive ?: restored.last().id
+                val wasDashboard = root.optBoolean("showDashboard", true)
+                _showDashboard.value = wasDashboard
+                if (!wasDashboard) {
+                    val active = restored.firstOrNull { it.id == _activeTabId.value }
+                    if (active != null) {
+                        if (vpnManager.isBlockingTraffic()) {
+                            _pendingBlockedUrl.value = active.url
+                        } else {
+                            ensureSession(active.id).loadUri(active.url)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun ensureSession(tabId: String): GeckoSession {
         return geckoEngine.getOrCreateSession(
             tabId = tabId,
@@ -1056,8 +1187,16 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                     list.map { if (it.id == tabId) it.copy(canGoForward = canFwd) else it }
                 }
             },
-            onNewTabRequest = { uri ->
-                openUrlInNewTab(uri)
+            onCreatePopupSession = { uri ->
+                createPopupSession(parentTabId = tabId, uri = uri)
+            },
+            onCloseRequest = {
+                closeTab(tabId)
+            },
+            onAudioPlayingChange = { playing ->
+                _tabs.update { list ->
+                    list.map { if (it.id == tabId) it.copy(isPlayingAudio = playing) else it }
+                }
             },
             onLoadError = { _, errMsg ->
                 _tabs.update { list ->

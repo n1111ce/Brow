@@ -122,6 +122,7 @@ fun BrowRootScreen(
     val isCurrentPageSaved by viewModel.isCurrentPageSaved.collectAsState()
     val isCurrentPageDefaultLink by viewModel.isCurrentPageDefaultLink.collectAsState()
     val shortcutSliderSiteId by viewModel.shortcutSliderSiteId.collectAsState()
+    val speculativeDefaultTabId by viewModel.speculativeDefaultTabId.collectAsState()
     val showDashboard by viewModel.showDashboard.collectAsState()
     val pendingBlockedUrl by viewModel.pendingBlockedUrl.collectAsState()
     val updateInfo by viewModel.updateInfo.collectAsState()
@@ -564,6 +565,7 @@ fun BrowRootScreen(
             if (showDashboard) {
                 DashboardScreen(
                     sitesWithLinks = sitesWithLinks,
+                    openTabs = tabs,
                     vpnState = vpnState,
                     adBlockedCount = adBlockedCount,
                     updateInfo = updateInfo,
@@ -771,11 +773,17 @@ fun BrowRootScreen(
     if (activeShortcutSlider != null && !safeBrowsingState.isLocked) {
         val sameSiteAsActiveTab = !showDashboard && activeTab != null &&
             activeTab.siteDomain == activeShortcutSlider.site.domain
+        val siteOpenTabs = tabs.filter { tab ->
+            tab.siteDomain == activeShortcutSlider.site.domain && tab.id != speculativeDefaultTabId
+        }
         ShortcutSliderSheet(
             siteWithLinks = activeShortcutSlider,
+            openTabs = siteOpenTabs,
             canSetCurrentAsDefault = sameSiteAsActiveTab && !isCurrentPageDefaultLink,
             isCurrentPageDefault = sameSiteAsActiveTab && isCurrentPageDefaultLink,
             onSetCurrentAsDefault = { site -> viewModel.setCurrentPageAsShortcutDefault(site) },
+            onSelectOpenTab = { tabId -> viewModel.selectTabFromShortcutSlider(tabId) },
+            onCloseOpenTab = { tabId -> viewModel.closeTab(tabId) },
             onOpenLink = { url -> viewModel.openLinkFromShortcutSlider(url) },
             onUpdateShortcut = { site, newName, newUrl -> viewModel.updateShortcut(site, newName, newUrl) },
             onDeleteSite = { viewModel.deleteSite(it) },

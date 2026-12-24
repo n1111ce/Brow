@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material3.Button
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.brow.browser.data.TabItem
+import com.brow.browser.ui.theme.AccentGreen
 import com.brow.browser.ui.theme.BgObsidian
 import com.brow.browser.ui.theme.SurfaceBorder
 import com.brow.browser.ui.theme.SurfaceElevated
@@ -202,13 +204,22 @@ fun TabsSheet(
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     siteTabs.forEach { tab ->
                                         val isActive = tab.id == activeTabId
+                                        val isAudio = tab.isPlayingAudio
                                         Card(
                                             colors = CardDefaults.cardColors(
-                                                containerColor = if (isActive) SurfaceHover else SurfaceSlate
+                                                containerColor = when {
+                                                    isAudio -> AccentGreen.copy(alpha = 0.11f)
+                                                    isActive -> SurfaceHover
+                                                    else -> SurfaceSlate
+                                                }
                                             ),
                                             border = BorderStroke(
                                                 1.dp,
-                                                if (isActive) TextPrimary.copy(alpha = 0.45f) else SurfaceBorder.copy(alpha = 0.6f)
+                                                when {
+                                                    isAudio -> AccentGreen.copy(alpha = 0.55f)
+                                                    isActive -> TextPrimary.copy(alpha = 0.45f)
+                                                    else -> SurfaceBorder.copy(alpha = 0.6f)
+                                                }
                                             ),
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier
@@ -224,11 +235,20 @@ fun TabsSheet(
                                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
+                                                if (isAudio) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                                        contentDescription = "Playing audio",
+                                                        tint = AccentGreen,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                }
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
                                                         text = tab.title.ifBlank { tab.url },
                                                         color = TextPrimary,
-                                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                                        fontWeight = if (isActive || isAudio) FontWeight.SemiBold else FontWeight.Normal,
                                                         fontSize = 13.sp,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
