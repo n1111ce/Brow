@@ -583,7 +583,34 @@
   }
 
   const dismissedHoverVideos = new WeakSet();
+  const revealedHoverVideos = new WeakSet();
   let lastPopupVideo = null;
+
+  function findVideoAtPoint(x, y, targetEl) {
+    try {
+      if (targetEl && targetEl.tagName === "VIDEO") return targetEl;
+      if (targetEl && typeof targetEl.closest === "function") {
+        const closestVid = targetEl.closest("video");
+        if (closestVid) return closestVid;
+      }
+      const videos = document.querySelectorAll("video");
+      for (let i = 0; i < videos.length; i++) {
+        const v = videos[i];
+        const r = v.getBoundingClientRect();
+        if (r.width >= 100 && r.height >= 60 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+          return v;
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function revealPillsForVideo(video) {
+    if (!video) return;
+    dismissedHoverVideos.delete(video);
+    revealedHoverVideos.add(video);
+    scheduleButtonUpdate();
+  }
 
   function updateSavePillLabel(dlBtn, video) {
     if (!dlBtn || dlBtn.dataset.browSaving === "1") return;
@@ -656,6 +683,7 @@
       if (Math.abs(swipeDx) >= 42) {
         const dir = swipeDx >= 0 ? 1 : -1;
         dismissedHoverVideos.add(video);
+        revealedHoverVideos.delete(video);
         wrap.style.transform = `translateX(${dir * 130}px)`;
         wrap.style.opacity = "0";
         setTimeout(() => {
@@ -858,7 +886,7 @@
     videos.forEach((vid) => {
       let btn = videoButtons.get(vid);
       const hasMedia = !!(vid.currentSrc || vid.src || vid.querySelector("source") || vid.readyState >= 1 || vid.currentTime > 0);
-      if (inFullscreen || !hasMedia || dismissedHoverVideos.has(vid)) {
+      if (inFullscreen || !hasMedia || !revealedHoverVideos.has(vid) || dismissedHoverVideos.has(vid)) {
         if (btn) btn.style.display = "none";
         return;
       }
@@ -912,6 +940,68 @@
     if (rafReposition) return;
     rafReposition = window.requestAnimationFrame(updateHoverDownloadButtons);
   }
+
+  // Long-press on any <video> (or player overlay covering a <video>) reveals its pills
+  (function setupVideoLongPressReveal() {
+    let vidLpTimer = null;
+    let vidLpX = 0;
+    let vidLpY = 0;
+    let vidLpTarget = null;
+
+    function cancelVideoLongPress() {
+      if (vidLpTimer) {
+        clearTimeout(vidLpTimer);
+        vidLpTimer = null;
+      }
+      vidLpTarget = null;
+    }
+
+    document.addEventListener("touchstart", (e) => {
+      cancelVideoLongPress();
+      if (!e.touches || e.touches.length !== 1) return;
+      if (e.target && typeof e.target.closest === "function" && e.target.closest(".brow-hover-dl-wrap")) return;
+      const t = e.touches[0];
+      const video = findVideoAtPoint(t.clientX, t.clientY, e.target);
+      if (!video) return;
+      vidLpX = t.clientX;
+      vidLpY = t.clientY;
+      vidLpTarget = video;
+      vidLpTimer = setTimeout(() => {
+        const target = vidLpTarget;
+        vidLpTimer = null;
+        vidLpTarget = null;
+        if (target && target.isConnected) {
+          revealPillsForVideo(target);
+        }
+      }, 420);
+    }, { capture: true, passive: true });
+
+    document.addEventListener("touchmove", (e) => {
+      if (!vidLpTimer || !e.touches || e.touches.length !== 1) {
+        cancelVideoLongPress();
+        return;
+      }
+      const dx = Math.abs(e.touches[0].clientX - vidLpX);
+      const dy = Math.abs(e.touches[0].clientY - vidLpY);
+      if (dx > 12 || dy > 12) {
+        cancelVideoLongPress();
+      }
+    }, { capture: true, passive: true });
+
+    document.addEventListener("touchend", cancelVideoLongPress, { capture: true, passive: true });
+    document.addEventListener("touchcancel", cancelVideoLongPress, { capture: true, passive: true });
+    window.addEventListener("scroll", cancelVideoLongPress, { capture: true, passive: true });
+
+    // Also intercept contextmenu on videos (e.g. long-press or right-click) to reveal pills cleanly
+    document.addEventListener("contextmenu", (e) => {
+      if (e.target && typeof e.target.closest === "function" && e.target.closest(".brow-hover-dl-wrap")) return;
+      const video = findVideoAtPoint(e.clientX, e.clientY, e.target);
+      if (video) {
+        e.preventDefault();
+        revealPillsForVideo(video);
+      }
+    }, true);
+  })();
 
   // Capture-phase media events fire for all <video> elements in this frame
   let lastPlayNotifyMs = 0;
@@ -984,6 +1074,8 @@
       cancelBlankLongPress();
       if (!e.touches || e.touches.length !== 1) return;
       if (isInteractiveOrMediaTarget(e.target)) return;
+      // Never trigger blank-space menu when long-pressing over a video player
+      if (findVideoAtPoint(e.touches[0].clientX, e.touches[0].clientY, e.target)) return;
       lpStartX = e.touches[0].clientX;
       lpStartY = e.touches[0].clientY;
       lpTimer = setTimeout(() => {

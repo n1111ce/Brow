@@ -979,6 +979,10 @@ class GeckoEngineManager(
             ) {
                 val link = element.linkUri?.takeIf { it.isNotBlank() }
                 val src = element.srcUri?.takeIf { it.isNotBlank() }
+                // Long-pressing a video reveals the in-frame video pills instead of the link context menu
+                if (element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO && link == null) {
+                    return
+                }
                 onContextMenu(link, src, element.title?.takeIf { it.isNotBlank() })
             }
 

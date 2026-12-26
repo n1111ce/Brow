@@ -353,7 +353,7 @@ class MediaDownloadManager(
                 }
 
                 updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progress = 0.96f, statusText = "Verifying video integrity...") }
-                val verifiedQuality = validateVideoFile(tempFile, ext, expectedBytes)
+                val (verifiedQuality, verifiedDurationMs) = validateVideoFile(tempFile, ext, expectedBytes)
 
                 val targetFolder = if (resolvedPlaylist != null) "Movies/Brow/$resolvedPlaylist" else "Movies/Brow"
                 updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progress = 0.98f, statusText = "Saving to $targetFolder...") }
@@ -367,6 +367,7 @@ class MediaDownloadManager(
                         status = DownloadStatus.COMPLETED,
                         statusText = "Saved (${formatMb(tempFile.length())}) to $targetFolder",
                         qualityLabel = it.qualityLabel ?: verifiedQuality,
+                        durationMs = verifiedDurationMs.coerceAtLeast(0L),
                         errorReason = null,
                         savedLocation = saved.first,
                         savedUri = saved.second
@@ -561,7 +562,7 @@ class MediaDownloadManager(
                     }
                 }
 
-                val verifiedQuality = validateVideoFile(tempMuxFile, ext, expectedBytes = -1L)
+                val (verifiedQuality, verifiedDurationMs) = validateVideoFile(tempMuxFile, ext, expectedBytes = -1L)
 
                 val targetFolder = if (resolvedPlaylist != null) "Movies/Brow/$resolvedPlaylist" else "Movies/Brow"
                 updateTask(taskId) {
@@ -583,6 +584,7 @@ class MediaDownloadManager(
                         status = DownloadStatus.COMPLETED,
                         statusText = "Saved (${formatMb(tempMuxFile.length())}) to $targetFolder",
                         qualityLabel = it.qualityLabel ?: verifiedQuality,
+                        durationMs = verifiedDurationMs.coerceAtLeast(0L),
                         errorReason = null,
                         savedLocation = saved.first,
                         savedUri = saved.second
@@ -890,7 +892,7 @@ class MediaDownloadManager(
      * an HTML error page, has invalid container magic bytes, or fails MediaMetadataRetriever checks.
      * Returns an inferred resolution label (e.g. "1080p") if MediaMetadataRetriever detects video height.
      */
-    private fun validateVideoFile(file: File, ext: String, expectedBytes: Long): String? {
+    private fun validateVideoFile(file: File, ext: String, expectedBytes: Long): Pair<String?, Long> {
         if (!file.exists()) {
             throw CorruptDownloadException("Downloaded file is missing")
         }
@@ -953,7 +955,7 @@ class MediaDownloadManager(
             }
         }
 
-        // Verify playability and extract real video height using Android's MediaMetadataRetriever
+        // Verify playability and extract real video height & duration using Android's MediaMetadataRetriever
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)
@@ -965,13 +967,14 @@ class MediaDownloadManager(
             if (lowerExt != "ts" && hasVideo != "yes" && width <= 0 && durationMs <= 0L) {
                 throw CorruptDownloadException("Video file cannot be decoded or has no playable track")
             }
-            if (height > 0) formatHeightAsQuality(height) else null
+            val q = if (height > 0) formatHeightAsQuality(height) else null
+            q to durationMs.coerceAtLeast(0L)
         } catch (e: CorruptDownloadException) {
             throw e
         } catch (_: Exception) {
             if (lowerExt == "ts") {
                 // Some devices don't parse raw .ts metadata in MediaMetadataRetriever even when valid
-                null
+                null to 0L
             } else {
                 throw CorruptDownloadException("Video file is damaged and cannot be played")
             }
@@ -1176,6 +1179,7 @@ class MediaDownloadManager(
                             put("thumbnailUrl", task.thumbnailUrl ?: "")
                             put("qualityLabel", task.qualityLabel ?: "")
                             put("playlistName", task.playlistName ?: "")
+                            put("durationMs", task.durationMs)
                             put("pageUrl", task.pageUrl ?: "")
                             put("errorReason", task.errorReason ?: "")
                             put("userCancelled", task.userCancelled)
@@ -1245,6 +1249,7 @@ class MediaDownloadManager(
                     thumbnailUrl = obj.optString("thumbnailUrl", "").ifBlank { null },
                     qualityLabel = obj.optString("qualityLabel", "").ifBlank { null },
                     playlistName = plName,
+                    durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
                     pageUrl = obj.optString("pageUrl", "").ifBlank { null },
                     errorReason = errorReason,
                     userCancelled = if (wasActive) false else obj.optBoolean("userCancelled", false),
@@ -1270,8 +1275,42 @@ class MediaDownloadManager(
                         message = msg
                     )
                 }
+                // Backfill durations for older completed downloads that predate duration tracking
+                val needDuration = restored.filter {
+                    it.status == DownloadStatus.COMPLETED && it.durationMs <= 0L && !it.savedUri.isNullOrBlank()
+                }
+                if (needDuration.isNotEmpty()) {
+                    scope.launch {
+                        var updatedAny = false
+                        needDuration.forEach { t ->
+                            val dur = readDurationFromUri(t.savedUri!!)
+                            if (dur > 0L) {
+                                _downloads.update { list ->
+                                    list.map { if (it.id == t.id) it.copy(durationMs = dur) else it }
+                                }
+                                updatedAny = true
+                            }
+                        }
+                        if (updatedAny) persistDownloadsHistory()
+                    }
+                }
             }
         } catch (_: Exception) {
+        }
+    }
+
+    private fun readDurationFromUri(uriStr: String): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, Uri.parse(uriStr))
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
         }
     }
 

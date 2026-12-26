@@ -120,6 +120,7 @@ data class DownloadTask(
     val thumbnailUrl: String? = null,
     val qualityLabel: String? = null,
     val playlistName: String? = null,
+    val durationMs: Long = 0L,
     val pageUrl: String? = null,
     val errorReason: String? = null,
     val userCancelled: Boolean = false,

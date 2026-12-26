@@ -624,6 +624,7 @@ fun MediaDownloaderSheet(
                                 val plActive = plTasks.count {
                                     it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.MUXING || it.status == DownloadStatus.QUEUED
                                 }
+                                val totalDurationMs = plTasks.sumOf { it.durationMs.coerceAtLeast(0L) }
                                 val coverTask = plTasks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() || it.savedUri != null }
 
                                 Card(
@@ -676,6 +677,9 @@ fun MediaDownloaderSheet(
                                             Text(
                                                 text = buildString {
                                                     append("$savedCount video${if (savedCount == 1) "" else "s"}")
+                                                    if (totalDurationMs > 0L) {
+                                                        append(" · ${formatPlaylistDuration(totalDurationMs)}")
+                                                    }
                                                     if (plActive > 0) append(" · $plActive downloading")
                                                 },
                                                 color = TextSecondary,
@@ -710,6 +714,9 @@ fun MediaDownloaderSheet(
                     val plTasks = remember(downloads, activePl) {
                         downloads.filter { it.playlistName.equals(activePl, ignoreCase = true) }
                     }
+                    val totalDurationMs = remember(plTasks) {
+                        plTasks.sumOf { it.durationMs.coerceAtLeast(0L) }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -738,7 +745,12 @@ fun MediaDownloaderSheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Movies/Brow/$activePl  ·  ${plTasks.size} video${if (plTasks.size == 1) "" else "s"}",
+                                text = buildString {
+                                    append("Movies/Brow/$activePl  ·  ${plTasks.size} video${if (plTasks.size == 1) "" else "s"}")
+                                    if (totalDurationMs > 0L) {
+                                        append("  ·  ${formatPlaylistDuration(totalDurationMs)}")
+                                    }
+                                },
                                 color = TextSecondary,
                                 fontSize = 11.5.sp
                             )
@@ -1053,5 +1065,19 @@ private fun VideoThumbnailBox(
                 )
             }
         }
+    }
+}
+
+private fun formatPlaylistDuration(totalMs: Long): String {
+    val totalSec = (totalMs / 1000L).coerceAtLeast(0L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return when {
+        hrs > 0L && mins > 0L -> "${hrs}h ${mins}m"
+        hrs > 0L -> "${hrs}h"
+        mins > 0L && secs > 0L -> "${mins}m ${secs}s"
+        mins > 0L -> "${mins}m"
+        else -> "${secs}s"
     }
 }
