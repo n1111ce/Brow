@@ -56,6 +56,15 @@ class MediaDownloadManager(
 
     private class CorruptDownloadException(message: String) : Exception(message)
 
+    private data class VideoProbeMeta(
+        val qualityLabel: String? = null,
+        val durationMs: Long = 0L,
+        val width: Int = 0,
+        val height: Int = 0,
+        val fileSizeBytes: Long = 0L,
+        val fingerprint: String? = null
+    )
+
     private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private val activeJobs = ConcurrentHashMap<String, Job>()
@@ -80,9 +89,123 @@ class MediaDownloadManager(
     private val _playlists = MutableStateFlow<List<String>>(emptyList())
     val playlists: StateFlow<List<String>> = _playlists.asStateFlow()
 
+    private val playlistExporter = PlaylistExporter(
+        context = context.applicationContext,
+        onExportSaved = { playlistName, outputFile, fileName, qualityLabel, width, height, durationMs ->
+            val saved = writeToMovies(fileName, "video/mp4", subfolder = "Exports") { out ->
+                outputFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+            }
+            val sizeBytes = outputFile.length()
+            val fp = computeFileFingerprint(outputFile)
+            val exportTask = DownloadTask(
+                id = UUID.randomUUID().toString(),
+                title = fileName,
+                url = saved.second ?: saved.first,
+                kind = MediaKind.VIDEO,
+                progress = 1f,
+                status = DownloadStatus.COMPLETED,
+                statusText = "Exported from \"$playlistName\" (${formatMb(sizeBytes)})",
+                savedLocation = saved.first,
+                savedUri = saved.second,
+                qualityLabel = qualityLabel,
+                durationMs = durationMs.coerceAtLeast(0L),
+                fileSizeBytes = sizeBytes,
+                videoWidth = width,
+                videoHeight = height,
+                contentFingerprint = fp
+            )
+            _downloads.update { listOf(exportTask) + it }
+            persistDownloadsHistory()
+            saved
+        }
+    )
+
+    val exportState: StateFlow<com.brow.browser.data.PlaylistExportState?> = playlistExporter.state
+
     init {
         _playlists.value = loadPlaylists()
         restorePersistedDownloads()
+    }
+
+    fun startPlaylistExport(
+        playlistName: String,
+        tasks: List<DownloadTask>,
+        aspectRatio: ExportAspectRatio,
+        quality: ExportQuality,
+        bitrateTier: ExportBitrateTier
+    ) {
+        playlistExporter.startExport(playlistName, tasks, aspectRatio, quality, bitrateTier)
+    }
+
+    fun cancelPlaylistExport() = playlistExporter.cancelExport()
+
+    fun dismissPlaylistExport() = playlistExporter.dismissState()
+
+    fun moveTasksToPlaylist(taskIds: Set<String>, targetPlaylistRaw: String): String? {
+        if (taskIds.isEmpty()) return null
+        val target = createPlaylist(targetPlaylistRaw) ?: return null
+        val movedTasks = _downloads.value.filter { it.id in taskIds }
+        if (movedTasks.isEmpty()) return target
+
+        _downloads.update { list ->
+            list.map { task ->
+                if (task.id in taskIds) {
+                    val newLocation = if (task.savedLocation != null) {
+                        "Movies/Brow/$target/${task.title}"
+                    } else null
+                    val newStatusText = if (task.status == DownloadStatus.COMPLETED && task.fileSizeBytes > 0L) {
+                        "Saved (${formatMb(task.fileSizeBytes)}) to Movies/Brow/$target"
+                    } else task.statusText
+                    task.copy(
+                        playlistName = target,
+                        savedLocation = newLocation ?: task.savedLocation,
+                        statusText = newStatusText
+                    )
+                } else {
+                    task
+                }
+            }
+        }
+        persistDownloadsHistory()
+
+        // Move underlying files on disk / MediaStore into Movies/Brow/<target>/
+        scope.launch {
+            movedTasks.forEach { task ->
+                val uriStr = task.savedUri ?: return@forEach
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Brow/$target")
+                        }
+                        context.contentResolver.update(Uri.parse(uriStr), values, null, null)
+                    } else {
+                        val srcFile = Uri.parse(uriStr).path?.let { File(it) }
+                        if (srcFile != null && srcFile.exists()) {
+                            val dstDir = File(
+                                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                                "Brow/$target"
+                            ).apply { mkdirs() }
+                            val dstFile = File(dstDir, srcFile.name)
+                            if (srcFile.absolutePath != dstFile.absolutePath && srcFile.renameTo(dstFile)) {
+                                _downloads.update { list ->
+                                    list.map {
+                                        if (it.id == task.id) {
+                                            it.copy(
+                                                savedLocation = dstFile.absolutePath,
+                                                savedUri = Uri.fromFile(dstFile).toString()
+                                            )
+                                        } else it
+                                    }
+                                }
+                                persistDownloadsHistory()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return target
     }
 
     fun createPlaylist(rawName: String): String? {
@@ -353,7 +476,7 @@ class MediaDownloadManager(
                 }
 
                 updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progress = 0.96f, statusText = "Verifying video integrity...") }
-                val (verifiedQuality, verifiedDurationMs) = validateVideoFile(tempFile, ext, expectedBytes)
+                val meta = validateVideoFile(tempFile, ext, expectedBytes)
 
                 val targetFolder = if (resolvedPlaylist != null) "Movies/Brow/$resolvedPlaylist" else "Movies/Brow"
                 updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progress = 0.98f, statusText = "Saving to $targetFolder...") }
@@ -365,9 +488,13 @@ class MediaDownloadManager(
                     it.copy(
                         progress = 1f,
                         status = DownloadStatus.COMPLETED,
-                        statusText = "Saved (${formatMb(tempFile.length())}) to $targetFolder",
-                        qualityLabel = it.qualityLabel ?: verifiedQuality,
-                        durationMs = verifiedDurationMs.coerceAtLeast(0L),
+                        statusText = "Saved (${formatMb(meta.fileSizeBytes)}) to $targetFolder",
+                        qualityLabel = it.qualityLabel ?: meta.qualityLabel,
+                        durationMs = meta.durationMs,
+                        fileSizeBytes = meta.fileSizeBytes,
+                        videoWidth = meta.width,
+                        videoHeight = meta.height,
+                        contentFingerprint = meta.fingerprint,
                         errorReason = null,
                         savedLocation = saved.first,
                         savedUri = saved.second
@@ -562,7 +689,7 @@ class MediaDownloadManager(
                     }
                 }
 
-                val (verifiedQuality, verifiedDurationMs) = validateVideoFile(tempMuxFile, ext, expectedBytes = -1L)
+                val meta = validateVideoFile(tempMuxFile, ext, expectedBytes = -1L)
 
                 val targetFolder = if (resolvedPlaylist != null) "Movies/Brow/$resolvedPlaylist" else "Movies/Brow"
                 updateTask(taskId) {
@@ -582,9 +709,13 @@ class MediaDownloadManager(
                     it.copy(
                         progress = 1f,
                         status = DownloadStatus.COMPLETED,
-                        statusText = "Saved (${formatMb(tempMuxFile.length())}) to $targetFolder",
-                        qualityLabel = it.qualityLabel ?: verifiedQuality,
-                        durationMs = verifiedDurationMs.coerceAtLeast(0L),
+                        statusText = "Saved (${formatMb(meta.fileSizeBytes)}) to $targetFolder",
+                        qualityLabel = it.qualityLabel ?: meta.qualityLabel,
+                        durationMs = meta.durationMs,
+                        fileSizeBytes = meta.fileSizeBytes,
+                        videoWidth = meta.width,
+                        videoHeight = meta.height,
+                        contentFingerprint = meta.fingerprint,
                         errorReason = null,
                         savedLocation = saved.first,
                         savedUri = saved.second
@@ -892,7 +1023,7 @@ class MediaDownloadManager(
      * an HTML error page, has invalid container magic bytes, or fails MediaMetadataRetriever checks.
      * Returns an inferred resolution label (e.g. "1080p") if MediaMetadataRetriever detects video height.
      */
-    private fun validateVideoFile(file: File, ext: String, expectedBytes: Long): Pair<String?, Long> {
+    private fun validateVideoFile(file: File, ext: String, expectedBytes: Long): VideoProbeMeta {
         if (!file.exists()) {
             throw CorruptDownloadException("Downloaded file is missing")
         }
@@ -955,26 +1086,39 @@ class MediaDownloadManager(
             }
         }
 
-        // Verify playability and extract real video height & duration using Android's MediaMetadataRetriever
+        val fp = computeFileFingerprint(file)
+
+        // Verify playability and extract real video dimensions & duration using Android's MediaMetadataRetriever
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)
             val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
-            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val width = if (rot == 90 || rot == 270) rawH else rawW
+            val height = if (rot == 90 || rot == 270) rawW else rawH
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
 
             if (lowerExt != "ts" && hasVideo != "yes" && width <= 0 && durationMs <= 0L) {
                 throw CorruptDownloadException("Video file cannot be decoded or has no playable track")
             }
-            val q = if (height > 0) formatHeightAsQuality(height) else null
-            q to durationMs.coerceAtLeast(0L)
+            val shortSide = if (width > 0 && height > 0) minOf(width, height) else height
+            val q = if (shortSide > 0) formatHeightAsQuality(shortSide) else null
+            VideoProbeMeta(
+                qualityLabel = q,
+                durationMs = durationMs.coerceAtLeast(0L),
+                width = width.coerceAtLeast(0),
+                height = height.coerceAtLeast(0),
+                fileSizeBytes = actualSize,
+                fingerprint = fp
+            )
         } catch (e: CorruptDownloadException) {
             throw e
         } catch (_: Exception) {
             if (lowerExt == "ts") {
                 // Some devices don't parse raw .ts metadata in MediaMetadataRetriever even when valid
-                null to 0L
+                VideoProbeMeta(fileSizeBytes = actualSize, fingerprint = fp)
             } else {
                 throw CorruptDownloadException("Video file is damaged and cannot be played")
             }
@@ -983,6 +1127,57 @@ class MediaDownloadManager(
                 retriever.release()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    private fun computeFileFingerprint(file: File): String? {
+        return try {
+            val len = file.length()
+            if (len <= 0L) return null
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            md.update(len.toString().toByteArray())
+            val sampleSize = 64 * 1024
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val buf = ByteArray(sampleSize)
+                val offsets = if (len <= sampleSize * 3L) {
+                    longArrayOf(0L)
+                } else {
+                    longArrayOf(0L, (len / 2L) - (sampleSize / 2L), len - sampleSize)
+                }
+                for (off in offsets) {
+                    raf.seek(off.coerceAtLeast(0L))
+                    val read = raf.read(buf)
+                    if (read > 0) md.update(buf, 0, read)
+                }
+            }
+            md.digest().take(12).joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun computeUriFingerprint(uriStr: String): Pair<Long, String?> {
+        return try {
+            val uri = Uri.parse(uriStr)
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                val len = afd.length.coerceAtLeast(0L)
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                md.update(len.toString().toByteArray())
+                afd.createInputStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    val firstRead = input.read(buf)
+                    if (firstRead > 0) md.update(buf, 0, firstRead)
+                    if (len > 192 * 1024L) {
+                        val toSkip = (len / 2L) - firstRead
+                        if (toSkip > 0) input.skip(toSkip)
+                        val midRead = input.read(buf)
+                        if (midRead > 0) md.update(buf, 0, midRead)
+                    }
+                }
+                len to md.digest().take(12).joinToString("") { "%02x".format(it) }
+            } ?: (0L to null)
+        } catch (_: Exception) {
+            0L to null
         }
     }
 
@@ -1180,6 +1375,10 @@ class MediaDownloadManager(
                             put("qualityLabel", task.qualityLabel ?: "")
                             put("playlistName", task.playlistName ?: "")
                             put("durationMs", task.durationMs)
+                            put("fileSizeBytes", task.fileSizeBytes)
+                            put("videoWidth", task.videoWidth)
+                            put("videoHeight", task.videoHeight)
+                            put("contentFingerprint", task.contentFingerprint ?: "")
                             put("pageUrl", task.pageUrl ?: "")
                             put("errorReason", task.errorReason ?: "")
                             put("userCancelled", task.userCancelled)
@@ -1250,6 +1449,10 @@ class MediaDownloadManager(
                     qualityLabel = obj.optString("qualityLabel", "").ifBlank { null },
                     playlistName = plName,
                     durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                    fileSizeBytes = obj.optLong("fileSizeBytes", 0L).coerceAtLeast(0L),
+                    videoWidth = obj.optInt("videoWidth", 0).coerceAtLeast(0),
+                    videoHeight = obj.optInt("videoHeight", 0).coerceAtLeast(0),
+                    contentFingerprint = obj.optString("contentFingerprint", "").ifBlank { null },
                     pageUrl = obj.optString("pageUrl", "").ifBlank { null },
                     errorReason = errorReason,
                     userCancelled = if (wasActive) false else obj.optBoolean("userCancelled", false),
@@ -1275,18 +1478,31 @@ class MediaDownloadManager(
                         message = msg
                     )
                 }
-                // Backfill durations for older completed downloads that predate duration tracking
-                val needDuration = restored.filter {
-                    it.status == DownloadStatus.COMPLETED && it.durationMs <= 0L && !it.savedUri.isNullOrBlank()
+                // Backfill duration, size, dimensions & content fingerprint for older completed downloads
+                val needProbe = restored.filter {
+                    it.status == DownloadStatus.COMPLETED &&
+                        !it.savedUri.isNullOrBlank() &&
+                        (it.durationMs <= 0L || it.fileSizeBytes <= 0L || it.videoWidth <= 0 || it.contentFingerprint.isNullOrBlank())
                 }
-                if (needDuration.isNotEmpty()) {
+                if (needProbe.isNotEmpty()) {
                     scope.launch {
                         var updatedAny = false
-                        needDuration.forEach { t ->
-                            val dur = readDurationFromUri(t.savedUri!!)
-                            if (dur > 0L) {
+                        needProbe.forEach { t ->
+                            val probed = probeSavedUriMeta(t.savedUri!!)
+                            if (probed.durationMs > 0L || probed.fileSizeBytes > 0L || probed.width > 0 || probed.fingerprint != null) {
                                 _downloads.update { list ->
-                                    list.map { if (it.id == t.id) it.copy(durationMs = dur) else it }
+                                    list.map { cur ->
+                                        if (cur.id == t.id) {
+                                            cur.copy(
+                                                durationMs = if (cur.durationMs > 0L) cur.durationMs else probed.durationMs,
+                                                fileSizeBytes = if (cur.fileSizeBytes > 0L) cur.fileSizeBytes else probed.fileSizeBytes,
+                                                videoWidth = if (cur.videoWidth > 0) cur.videoWidth else probed.width,
+                                                videoHeight = if (cur.videoHeight > 0) cur.videoHeight else probed.height,
+                                                qualityLabel = cur.qualityLabel ?: probed.qualityLabel,
+                                                contentFingerprint = cur.contentFingerprint ?: probed.fingerprint
+                                            )
+                                        } else cur
+                                    }
                                 }
                                 updatedAny = true
                             }
@@ -1299,13 +1515,29 @@ class MediaDownloadManager(
         }
     }
 
-    private fun readDurationFromUri(uriStr: String): Long {
+    private fun probeSavedUriMeta(uriStr: String): VideoProbeMeta {
+        val (sizeBytes, fp) = computeUriFingerprint(uriStr)
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, Uri.parse(uriStr))
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val width = if (rot == 90 || rot == 270) rawH else rawW
+            val height = if (rot == 90 || rot == 270) rawW else rawH
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val shortSide = if (width > 0 && height > 0) minOf(width, height) else height
+            val q = if (shortSide > 0) formatHeightAsQuality(shortSide) else null
+            VideoProbeMeta(
+                qualityLabel = q,
+                durationMs = dur,
+                width = width.coerceAtLeast(0),
+                height = height.coerceAtLeast(0),
+                fileSizeBytes = sizeBytes,
+                fingerprint = fp
+            )
         } catch (_: Exception) {
-            0L
+            VideoProbeMeta(fileSizeBytes = sizeBytes, fingerprint = fp)
         } finally {
             try {
                 retriever.release()

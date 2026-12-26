@@ -56,6 +56,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val detectedMedia: StateFlow<List<DetectedMedia>> = geckoEngine.detectedMedia
     val downloads: StateFlow<List<DownloadTask>> = downloadManager.downloads
     val playlists: StateFlow<List<String>> = downloadManager.playlists
+    val playlistExportState = downloadManager.exportState
     val pendingDownloadIssue = downloadManager.pendingDownloadIssue
     val ublockState = geckoEngine.ublockState
     val adguardState = geckoEngine.adguardState
@@ -541,6 +542,32 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         downloadManager.deletePlaylist(name)
         Toast.makeText(app, "Removed playlist \"$name\"", Toast.LENGTH_SHORT).show()
     }
+
+    fun moveTasksToPlaylist(taskIds: Set<String>, targetPlaylist: String) {
+        val movedTo = downloadManager.moveTasksToPlaylist(taskIds, targetPlaylist)
+        if (movedTo != null) {
+            Toast.makeText(
+                app,
+                "Moved ${taskIds.size} video${if (taskIds.size == 1) "" else "s"} to \"$movedTo\"",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    fun startPlaylistExport(
+        playlistName: String,
+        tasks: List<DownloadTask>,
+        aspectRatio: com.brow.browser.download.ExportAspectRatio,
+        quality: com.brow.browser.download.ExportQuality,
+        bitrateTier: com.brow.browser.download.ExportBitrateTier
+    ) {
+        downloadManager.startPlaylistExport(playlistName, tasks, aspectRatio, quality, bitrateTier)
+        Toast.makeText(app, "Exporting \"$playlistName\" in background…", Toast.LENGTH_SHORT).show()
+    }
+
+    fun cancelPlaylistExport() = downloadManager.cancelPlaylistExport()
+
+    fun dismissPlaylistExport() = downloadManager.dismissPlaylistExport()
 
     fun onPopupStartedPlaying() {
         geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)
@@ -1076,27 +1103,32 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 repo.deleteLink(existing)
                 Toast.makeText(app, "Removed from ${active.siteDomain}", Toast.LENGTH_SHORT).show()
             } else {
-                val domain = BrowRepository.extractDomain(normalized)
-                val siteGroup = sitesWithLinks.value.firstOrNull { it.site.domain == domain }
-                if (siteGroup != null && siteGroup.lists.size > 1) {
-                    _saveToListPrompt.value = SaveToListPromptState(
-                        url = active.url,
-                        title = active.title,
-                        thumbnailUrl = thumb,
-                        site = siteGroup.site,
-                        lists = siteGroup.lists
-                    )
-                } else {
-                    repo.saveLinkForUrl(
-                        url = active.url,
-                        title = active.title,
-                        listId = siteGroup?.lists?.firstOrNull()?.id,
-                        thumbnailUrl = thumb
-                    )
-                    Toast.makeText(app, "Saved to ${siteGroup?.site?.displayName ?: active.siteDomain}", Toast.LENGTH_SHORT).show()
-                }
+                openSaveToListPromptInternal(active.url, active.title, thumb)
             }
         }
+    }
+
+    fun promptSaveUrlToList(url: String, title: String) {
+        if (url.isBlank()) return
+        val thumb = if (getActiveTab()?.url == url) currentBestVideoThumbnail() else null
+        viewModelScope.launch {
+            openSaveToListPromptInternal(url, title, thumb)
+        }
+    }
+
+    private suspend fun openSaveToListPromptInternal(url: String, title: String, thumbnailUrl: String?) {
+        val normalized = BrowRepository.normalizeUrl(url)
+        val domain = BrowRepository.extractDomain(normalized)
+        val existingGroup = sitesWithLinks.value.firstOrNull { it.site.domain == domain }
+        val site = existingGroup?.site ?: repo.addSiteOnly(normalized, "")
+        val lists = existingGroup?.lists?.takeIf { it.isNotEmpty() } ?: repo.getListsForSite(site.id)
+        _saveToListPrompt.value = SaveToListPromptState(
+            url = url,
+            title = title.ifBlank { domain },
+            thumbnailUrl = thumbnailUrl,
+            site = site,
+            lists = lists
+        )
     }
 
     fun confirmSaveToList(listId: Long?) {

@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class DownloadForegroundService : Service() {
@@ -28,6 +29,7 @@ class DownloadForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val notifiedCompletedIds = mutableSetOf<String>()
     private val notifiedIssueIds = mutableSetOf<String>()
+    private var lastNotifiedExportKey: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -35,60 +37,95 @@ class DownloadForegroundService : Service() {
         super.onCreate()
         createChannels()
         acquireWakeLock()
-        startForegroundCompat(buildProgressNotification("Preparing download...", 0, true))
+        startForegroundCompat(buildProgressNotification("Preparing...", 0, true))
 
         val manager = (application as BrowApp).downloadManager
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         scope.launch {
-            manager.downloads.collect { list ->
-                // Post a one-time completion notification for any newly finished download
-                list.filter { it.status == DownloadStatus.COMPLETED && it.id !in notifiedCompletedIds }
-                    .forEach { doneTask ->
-                        notifiedCompletedIds.add(doneTask.id)
+            combine(manager.downloads, manager.exportState) { list, export -> list to export }
+                .collect { (list, export) ->
+                    // Post a one-time completion notification for any newly finished download
+                    list.filter { it.status == DownloadStatus.COMPLETED && it.id !in notifiedCompletedIds }
+                        .forEach { doneTask ->
+                            notifiedCompletedIds.add(doneTask.id)
+                            nm.notify(
+                                doneTask.id.hashCode(),
+                                buildCompletedNotification(doneTask.title, doneTask.statusText)
+                            )
+                        }
+
+                    // Notify immediately if a download is corrupted or stopped unexpectedly
+                    list.filter {
+                        (it.status == DownloadStatus.CORRUPTED || (it.status == DownloadStatus.STOPPED && !it.userCancelled)) &&
+                            it.id !in notifiedIssueIds
+                    }.forEach { issueTask ->
+                        notifiedIssueIds.add(issueTask.id)
+                        val heading = if (issueTask.status == DownloadStatus.CORRUPTED) {
+                            "Corrupt download detected"
+                        } else {
+                            "Download stopped · Tap to redownload"
+                        }
                         nm.notify(
-                            doneTask.id.hashCode(),
-                            buildCompletedNotification(doneTask.title, doneTask.statusText)
+                            issueTask.id.hashCode(),
+                            buildIssueNotification(heading, "${issueTask.title} • ${issueTask.errorReason ?: issueTask.statusText}")
                         )
                     }
 
-                // Notify immediately if a download is corrupted or stopped unexpectedly
-                list.filter {
-                    (it.status == DownloadStatus.CORRUPTED || (it.status == DownloadStatus.STOPPED && !it.userCancelled)) &&
-                        it.id !in notifiedIssueIds
-                }.forEach { issueTask ->
-                    notifiedIssueIds.add(issueTask.id)
-                    val heading = if (issueTask.status == DownloadStatus.CORRUPTED) {
-                        "Corrupt download detected"
-                    } else {
-                        "Download stopped · Tap to redownload"
+                    // Notify on playlist export completion or error
+                    if (export != null && !export.isRunning) {
+                        val key = "${export.playlistName}:${export.isCompleted}:${export.error}:${export.outputUri}"
+                        if (key != lastNotifiedExportKey) {
+                            lastNotifiedExportKey = key
+                            if (export.isCompleted) {
+                                nm.notify(
+                                    EXPORT_DONE_NOTIF_ID,
+                                    buildCompletedNotification("Playlist exported: ${export.playlistName}", export.statusText)
+                                )
+                            } else if (!export.error.isNullOrBlank()) {
+                                nm.notify(
+                                    EXPORT_DONE_NOTIF_ID,
+                                    buildIssueNotification("Playlist export failed", "${export.playlistName} • ${export.error}")
+                                )
+                            }
+                        }
                     }
-                    nm.notify(
-                        issueTask.id.hashCode(),
-                        buildIssueNotification(heading, "${issueTask.title} • ${issueTask.errorReason ?: issueTask.statusText}")
-                    )
-                }
 
-                val active = list.filter {
-                    it.status == DownloadStatus.DOWNLOADING ||
-                        it.status == DownloadStatus.MUXING ||
-                        it.status == DownloadStatus.QUEUED
-                }
-                if (active.isEmpty()) {
-                    releaseWakeLock()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                } else {
-                    val avgProgress = ((active.sumOf { it.progress.toDouble() } / active.size) * 100).toInt()
-                    val title = if (active.size == 1) {
-                        active.first().title
-                    } else {
-                        "Downloading ${active.size} videos ($avgProgress%)"
+                    val active = list.filter {
+                        it.status == DownloadStatus.DOWNLOADING ||
+                            it.status == DownloadStatus.MUXING ||
+                            it.status == DownloadStatus.QUEUED
                     }
-                    val detail = active.first().statusText
-                    nm.notify(NOTIF_ID, buildProgressNotification("$title • $detail", avgProgress, false))
+                    val isExportRunning = export?.isRunning == true
+                    if (active.isEmpty() && !isExportRunning) {
+                        releaseWakeLock()
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    } else if (isExportRunning && active.isEmpty()) {
+                        val pct = ((export?.progress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                        nm.notify(
+                            NOTIF_ID,
+                            buildProgressNotification(
+                                "Exporting ${export?.playlistName} • ${export?.statusText}",
+                                pct,
+                                pct == 0
+                            )
+                        )
+                    } else {
+                        val avgProgress = ((active.sumOf { it.progress.toDouble() } / active.size) * 100).toInt()
+                        val title = if (active.size == 1) {
+                            active.first().title
+                        } else {
+                            "Downloading ${active.size} videos ($avgProgress%)"
+                        }
+                        val detail = if (isExportRunning) {
+                            "${active.first().statusText} • Exporting ${export?.playlistName}"
+                        } else {
+                            active.first().statusText
+                        }
+                        nm.notify(NOTIF_ID, buildProgressNotification("$title • $detail", avgProgress, false))
+                    }
                 }
-            }
         }
     }
 
@@ -197,6 +234,7 @@ class DownloadForegroundService : Service() {
         private const val CHANNEL_PROGRESS = "brow_downloads_progress"
         private const val CHANNEL_DONE = "brow_downloads_done"
         private const val NOTIF_ID = 4401
+        private const val EXPORT_DONE_NOTIF_ID = 4402
 
         fun ensureRunning(context: Context) {
             try {

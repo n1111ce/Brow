@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tab
+import androidx.compose.material.icons.filled.Theaters
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
@@ -144,6 +145,7 @@ fun BrowRootScreen(
     val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
     val playlistDownloadPicker by viewModel.playlistDownloadPicker.collectAsState()
     val saveToListPrompt by viewModel.saveToListPrompt.collectAsState()
+    val playlistExportState by viewModel.playlistExportState.collectAsState()
     val popupVideo by viewModel.popupVideo.collectAsState()
     val popupExternalPauseToken by viewModel.popupExternalPauseToken.collectAsState()
     val isAppInBackground by viewModel.isAppInBackground.collectAsState()
@@ -155,6 +157,7 @@ fun BrowRootScreen(
     var isUrlEditing by remember { mutableStateOf(false) }
     var showTabsSheet by remember { mutableStateOf(false) }
     var showMediaSheet by remember { mutableStateOf(false) }
+    var showVideoStudio by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val urlFocusRequester = remember { FocusRequester() }
@@ -420,6 +423,31 @@ fun BrowRootScreen(
                         onClick = { viewModel.toggleSaveCurrentPage() },
                         onLongClick = { viewModel.openShortcutEditorForCurrentPage() }
                     )
+                }
+
+                // Film / Video Studio button (built-in player, playlists, preview & export)
+                Box {
+                    ToolbarIcon(
+                        icon = Icons.Default.Theaters,
+                        tooltip = "Video Studio",
+                        tint = if (playlistExportState?.isRunning == true) AccentOrange else TextSecondary,
+                        size = 32.dp,
+                        iconSize = 19.dp,
+                        onClick = {
+                            viewModel.onPopupStartedPlaying()
+                            showVideoStudio = true
+                        }
+                    )
+                    if (playlistExportState?.isRunning == true) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 4.dp, end = 4.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(AccentOrange)
+                        )
+                    }
                 }
 
                 // Media Downloads button with subtle indicator badge
@@ -715,6 +743,23 @@ fun BrowRootScreen(
         )
     }
 
+    // Full-screen Video Studio (built-in player, playlists overview, crop preview & export producer)
+    if (showVideoStudio && !safeBrowsingState.isLocked) {
+        VideoStudioScreen(
+            downloads = downloads,
+            playlists = playlists,
+            exportState = playlistExportState,
+            onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
+            onMoveTasksToPlaylist = { ids, target -> viewModel.moveTasksToPlaylist(ids, target) },
+            onStartPlaylistExport = { name, tasks, aspectRatio, quality, bitrateTier ->
+                viewModel.startPlaylistExport(name, tasks, aspectRatio, quality, bitrateTier)
+            },
+            onCancelPlaylistExport = { viewModel.cancelPlaylistExport() },
+            onDismissPlaylistExport = { viewModel.dismissPlaylistExport() },
+            onClose = { showVideoStudio = false }
+        )
+    }
+
     if (showTabsSheet && !safeBrowsingState.isLocked) {
         TabsSheet(
             tabs = tabs,
@@ -734,6 +779,7 @@ fun BrowRootScreen(
             hlsVariantsMap = hlsVariantsMap,
             downloads = downloads,
             playlists = playlists,
+            exportState = playlistExportState,
             onInspectHls = { viewModel.inspectHls(it) },
             onDownloadDirect = { viewModel.downloadDirect(it) },
             onDownloadHls = { media, url, label -> viewModel.downloadHls(media, url, label) },
@@ -743,6 +789,12 @@ fun BrowRootScreen(
             },
             onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
             onDeletePlaylist = { name -> viewModel.deletePlaylist(name) },
+            onMoveTasksToPlaylist = { ids, target -> viewModel.moveTasksToPlaylist(ids, target) },
+            onStartPlaylistExport = { name, tasks, aspectRatio, quality, bitrateTier ->
+                viewModel.startPlaylistExport(name, tasks, aspectRatio, quality, bitrateTier)
+            },
+            onCancelPlaylistExport = { viewModel.cancelPlaylistExport() },
+            onDismissPlaylistExport = { viewModel.dismissPlaylistExport() },
             onRetryTask = { viewModel.retryDownload(it) },
             onCancelTask = { viewModel.cancelDownload(it) },
             onRemoveTask = { viewModel.removeDownload(it) },
@@ -1039,7 +1091,7 @@ fun BrowRootScreen(
         )
     }
 
-    // Save to List Picker (when starring a page on a Shortcut with 2+ lists)
+    // Save to List Picker (always shown when adding a link to favourites/shortcuts)
     if (saveToListPrompt != null && !safeBrowsingState.isLocked) {
         val prompt = saveToListPrompt!!
         var newListName by remember(prompt.url) { mutableStateOf("") }
@@ -1057,7 +1109,7 @@ fun BrowRootScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Choose a list tab:",
+                        text = "Choose a list or create a new one:",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
@@ -1342,8 +1394,7 @@ fun BrowRootScreen(
                         label = "Save to Shortcuts",
                         onClick = {
                             viewModel.dismissContextMenu()
-                            viewModel.addLinkManually(primaryUrl, data.title ?: "")
-                            Toast.makeText(context, "Saved to Shortcuts", Toast.LENGTH_SHORT).show()
+                            viewModel.promptSaveUrlToList(primaryUrl, data.title ?: "")
                         }
                     )
                     ContextMenuActionRow(

@@ -121,11 +121,25 @@ data class DownloadTask(
     val qualityLabel: String? = null,
     val playlistName: String? = null,
     val durationMs: Long = 0L,
+    val fileSizeBytes: Long = 0L,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    val contentFingerprint: String? = null,
     val pageUrl: String? = null,
     val errorReason: String? = null,
     val userCancelled: Boolean = false,
     val sourceMedia: DetectedMedia? = null,
     val variantUrl: String? = null
+)
+
+data class PlaylistExportState(
+    val playlistName: String,
+    val progress: Float = 0f,
+    val statusText: String = "",
+    val isRunning: Boolean = false,
+    val isCompleted: Boolean = false,
+    val error: String? = null,
+    val outputUri: String? = null
 )
 
 enum class DownloadIssueKind {

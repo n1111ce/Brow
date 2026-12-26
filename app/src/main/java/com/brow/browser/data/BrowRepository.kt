@@ -84,6 +84,11 @@ class BrowRepository(private val dao: SavedSiteDao) {
         return site
     }
 
+    suspend fun getListsForSite(siteId: Long): List<ShortcutListEntity> {
+        ensureDefaultList(siteId)
+        return dao.getListsForSite(siteId).sortedBy { it.sortOrder }
+    }
+
     suspend fun updateSite(site: SavedSiteEntity, newName: String, newHomepageUrl: String) {
         val cleanName = newName.trim().ifBlank { site.displayName }
         val cleanUrl = if (newHomepageUrl.isNotBlank()) normalizeUrl(newHomepageUrl) else site.homepageUrl
