@@ -702,6 +702,7 @@ fun VideoStudioScreen(
             }
         }
         }
+        }
 
         val workspaceSection: @Composable (Modifier) -> Unit = { mod ->
             Column(modifier = mod) {
