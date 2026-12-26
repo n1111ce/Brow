@@ -3,11 +3,14 @@ package com.brow.browser.download
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.brow.browser.data.DetectedMedia
+import com.brow.browser.data.DownloadIssueEvent
+import com.brow.browser.data.DownloadIssueKind
 import com.brow.browser.data.DownloadStatus
 import com.brow.browser.data.DownloadTask
 import com.brow.browser.data.MediaKind
@@ -33,6 +36,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.UUID
@@ -50,9 +54,12 @@ class MediaDownloadManager(
     private val geckoProvider: () -> GeckoEngineManager
 ) {
 
+    private class CorruptDownloadException(message: String) : Exception(message)
+
     private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val userCancelledIds = ConcurrentHashMap.newKeySet<String>()
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -67,8 +74,75 @@ class MediaDownloadManager(
     private val _downloads = MutableStateFlow<List<DownloadTask>>(emptyList())
     val downloads: StateFlow<List<DownloadTask>> = _downloads.asStateFlow()
 
+    private val _pendingDownloadIssue = MutableStateFlow<DownloadIssueEvent?>(null)
+    val pendingDownloadIssue: StateFlow<DownloadIssueEvent?> = _pendingDownloadIssue.asStateFlow()
+
+    private val _playlists = MutableStateFlow<List<String>>(emptyList())
+    val playlists: StateFlow<List<String>> = _playlists.asStateFlow()
+
     init {
+        _playlists.value = loadPlaylists()
         restorePersistedDownloads()
+    }
+
+    fun createPlaylist(rawName: String): String? {
+        val clean = sanitizePlaylistFolder(rawName) ?: return null
+        val current = _playlists.value
+        val existing = current.firstOrNull { it.equals(clean, ignoreCase = true) }
+        if (existing != null) return existing
+        val updated = current + clean
+        _playlists.value = updated
+        savePlaylists(updated)
+        return clean
+    }
+
+    fun deletePlaylist(name: String) {
+        val updated = _playlists.value.filterNot { it.equals(name, ignoreCase = true) }
+        _playlists.value = updated
+        savePlaylists(updated)
+    }
+
+    private fun sanitizePlaylistFolder(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim()
+            .replace(Regex("[\\\\/:*?\"<>|]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(40)
+        return cleaned.ifBlank { null }
+    }
+
+    private fun loadPlaylists(): List<String> {
+        return try {
+            val raw = prefs.getString("video_playlists_v1", null) ?: return emptyList()
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i, "").trim()
+                    if (s.isNotBlank() && none { it.equals(s, ignoreCase = true) }) add(s)
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun savePlaylists(list: List<String>) {
+        try {
+            val arr = org.json.JSONArray()
+            list.forEach { arr.put(it) }
+            prefs.edit().putString("video_playlists_v1", arr.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun dismissDownloadIssue() {
+        _pendingDownloadIssue.value = null
+    }
+
+    fun redownloadIssueTasks(tasks: List<DownloadTask>) {
+        _pendingDownloadIssue.value = null
+        tasks.forEach { retryTask(it) }
     }
 
     suspend fun inspectHlsVariants(
@@ -102,9 +176,12 @@ class MediaDownloadManager(
         media: DetectedMedia,
         customName: String = "",
         fallbackPageUrl: String = "",
+        playlistName: String? = null,
         replaceTaskId: String? = null
     ) {
         val taskId = replaceTaskId ?: UUID.randomUUID().toString()
+        userCancelledIds.remove(taskId)
+        val resolvedPlaylist = playlistName?.let { createPlaylist(it) }
         val ext = guessVideoExtension(media.url, media.contentType)
         val safeName = sanitizeFileName(customName.ifBlank { media.fileNameHint })
         val finalFileName = if (safeName.endsWith(".$ext", ignoreCase = true)) safeName else "$safeName.$ext"
@@ -122,9 +199,15 @@ class MediaDownloadManager(
                 status = DownloadStatus.DOWNLOADING,
                 statusText = "Starting turbo download...",
                 thumbnailUrl = media.thumbnailUrl,
+                qualityLabel = media.resolvedQualityLabel,
+                playlistName = resolvedPlaylist,
+                pageUrl = effPageUrl.ifBlank { null },
+                errorReason = null,
+                userCancelled = false,
                 sourceMedia = enrichedMedia
             )
         )
+        persistDownloadsHistory()
         DownloadForegroundService.ensureRunning(context)
 
         activeJobs[taskId]?.cancel()
@@ -144,15 +227,21 @@ class MediaDownloadManager(
                     val headReq = buildRequest(media.url, effHeaders).newBuilder().head().build()
                     http.newCall(headReq).execute().use { headResp ->
                         if (headResp.isSuccessful) {
+                            val ct = headResp.header("Content-Type")?.lowercase() ?: ""
+                            if (isErrorContentType(ct)) {
+                                throw CorruptDownloadException("Server returned an error page instead of video")
+                            }
                             contentLength = headResp.header("Content-Length")?.toLongOrNull() ?: -1L
                             supportsRanges = headResp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
                         }
                     }
+                } catch (e: CorruptDownloadException) {
+                    throw e
                 } catch (_: Exception) {
                 }
 
                 val startTime = System.currentTimeMillis()
-                val saved: Pair<String, String?>
+                var expectedBytes = contentLength
 
                 if (supportsRanges && contentLength > 4L * 1024L * 1024L) {
                     // Turbo 6-connection parallel byte-range download (IDM-style) with proper structured concurrency
@@ -181,6 +270,10 @@ class MediaDownloadManager(
                                             if (!resp.isSuccessful && resp.code != 206) {
                                                 throw IllegalStateException("Range HTTP ${resp.code}")
                                             }
+                                            val ct = resp.header("Content-Type")?.lowercase() ?: ""
+                                            if (isErrorContentType(ct)) {
+                                                throw CorruptDownloadException("Server returned an error page instead of video")
+                                            }
                                             val body = resp.body ?: throw IllegalStateException("Empty range body")
                                             java.io.RandomAccessFile(tempFile, "rw").use { raf ->
                                                 raf.seek(curStart)
@@ -191,7 +284,7 @@ class MediaDownloadManager(
                                                         raf.write(buf, 0, read)
                                                         writtenInPart += read
                                                         val totalDone = downloadedBytes.addAndGet(read.toLong())
-                                                        val p = (totalDone.toFloat() / contentLength.toFloat()).coerceIn(0f, 0.96f)
+                                                        val p = (totalDone.toFloat() / contentLength.toFloat()).coerceIn(0f, 0.94f)
                                                         val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
                                                         val speedMbps = (totalDone / (1024.0 * 1024.0)) / elapsedSec
                                                         updateTask(taskId) {
@@ -208,6 +301,8 @@ class MediaDownloadManager(
                                         break
                                     } catch (e: CancellationException) {
                                         throw e
+                                    } catch (e: CorruptDownloadException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         lastErr = e
                                         if (attempt < maxPartRetries) delay(attempt * 1000L)
@@ -217,18 +312,18 @@ class MediaDownloadManager(
                             }
                         }.awaitAll()
                     }
-
-                    updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, statusText = "Saving to Movies/Brow...") }
-                    saved = writeToMovies(finalFileName, mime) { out ->
-                        tempFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
-                    }
                 } else {
-                    // Single high-throughput buffered stream fallback
+                    // Single high-throughput buffered stream into tempFile first so corrupt/partial files never pollute Movies/Brow
                     http.newCall(buildRequest(media.url, effHeaders)).execute().use { resp ->
                         if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                        val ct = resp.header("Content-Type")?.lowercase() ?: ""
+                        if (isErrorContentType(ct)) {
+                            throw CorruptDownloadException("Server returned an error page instead of video")
+                        }
                         val body = resp.body ?: throw IllegalStateException("Empty body")
                         val total = body.contentLength()
-                        saved = writeToMovies(finalFileName, mime) { out ->
+                        if (total > 0L) expectedBytes = total
+                        FileOutputStream(tempFile).use { out ->
                             body.byteStream().use { input ->
                                 val buf = ByteArray(64 * 1024)
                                 var copied = 0L
@@ -239,7 +334,7 @@ class MediaDownloadManager(
                                     val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
                                     val speedMbps = (copied / (1024.0 * 1024.0)) / elapsedSec
                                     if (total > 0) {
-                                        val p = (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                        val p = (copied.toFloat() / total.toFloat()).coerceIn(0f, 0.94f)
                                         updateTask(taskId) {
                                             it.copy(
                                                 progress = p,
@@ -257,25 +352,76 @@ class MediaDownloadManager(
                     }
                 }
 
+                updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progress = 0.96f, statusText = "Verifying video integrity...") }
+                val verifiedQuality = validateVideoFile(tempFile, ext, expectedBytes)
+
+                val targetFolder = if (resolvedPlaylist != null) "Movies/Brow/$resolvedPlaylist" else "Movies/Brow"
+                updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progress = 0.98f, statusText = "Saving to $targetFolder...") }
+                val saved = writeToMovies(finalFileName, mime, subfolder = resolvedPlaylist) { out ->
+                    tempFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                }
+
                 updateTask(taskId) {
                     it.copy(
                         progress = 1f,
                         status = DownloadStatus.COMPLETED,
-                        statusText = "Saved to Movies/Brow",
+                        statusText = "Saved (${formatMb(tempFile.length())}) to $targetFolder",
+                        qualityLabel = it.qualityLabel ?: verifiedQuality,
+                        errorReason = null,
                         savedLocation = saved.first,
                         savedUri = saved.second
                     )
                 }
             } catch (_: CancellationException) {
-                updateTask(taskId) {
-                    it.copy(status = DownloadStatus.FAILED, statusText = "Cancelled")
-                }
-            } catch (e: Exception) {
+                val intentional = userCancelledIds.remove(taskId)
                 updateTask(taskId) {
                     it.copy(
-                        status = DownloadStatus.FAILED,
-                        statusText = "Failed: ${e.message ?: "Error"}"
+                        status = DownloadStatus.STOPPED,
+                        userCancelled = intentional,
+                        errorReason = if (intentional) null else "Download stopped unexpectedly",
+                        statusText = if (intentional) "Stopped" else "Stopped before finishing"
                     )
+                }
+                if (!intentional) {
+                    findTask(taskId)?.let {
+                        reportDownloadIssue(it, DownloadIssueKind.STOPPED, "Download stopped before finishing.")
+                    }
+                }
+            } catch (e: CorruptDownloadException) {
+                val reason = e.message ?: "Downloaded file is corrupted"
+                updateTask(taskId) {
+                    it.copy(
+                        status = DownloadStatus.CORRUPTED,
+                        errorReason = reason,
+                        statusText = "Corrupt: $reason"
+                    )
+                }
+                findTask(taskId)?.let {
+                    reportDownloadIssue(it, DownloadIssueKind.CORRUPTED, reason)
+                }
+            } catch (e: Exception) {
+                val stopped = isNetworkOrInterruptError(e) || (findTask(taskId)?.progress ?: 0f) > 0.02f
+                val reason = friendlyErrorReason(e)
+                if (stopped) {
+                    updateTask(taskId) {
+                        it.copy(
+                            status = DownloadStatus.STOPPED,
+                            userCancelled = false,
+                            errorReason = reason,
+                            statusText = "Stopped: $reason"
+                        )
+                    }
+                    findTask(taskId)?.let {
+                        reportDownloadIssue(it, DownloadIssueKind.STOPPED, reason)
+                    }
+                } else {
+                    updateTask(taskId) {
+                        it.copy(
+                            status = DownloadStatus.FAILED,
+                            errorReason = reason,
+                            statusText = "Failed: $reason"
+                        )
+                    }
                 }
             } finally {
                 tempFile.delete()
@@ -288,14 +434,19 @@ class MediaDownloadManager(
         media: DetectedMedia,
         variantUrl: String,
         customName: String = "",
+        qualityLabel: String? = null,
         fallbackPageUrl: String = "",
+        playlistName: String? = null,
         replaceTaskId: String? = null
     ) {
         val taskId = replaceTaskId ?: UUID.randomUUID().toString()
+        userCancelledIds.remove(taskId)
+        val resolvedPlaylist = playlistName?.let { createPlaylist(it) }
         val safeName = sanitizeFileName(customName.ifBlank { "hls_${System.currentTimeMillis() / 1000}" })
         val effPageUrl = media.pageUrl.ifBlank { fallbackPageUrl }
         val effHeaders = enrichHeaders(media.headers, effPageUrl)
         val enrichedMedia = media.copy(pageUrl = effPageUrl, headers = effHeaders)
+        val initialQuality = qualityLabel?.takeIf { it.isNotBlank() } ?: media.resolvedQualityLabel
 
         upsertTask(
             DownloadTask(
@@ -307,10 +458,16 @@ class MediaDownloadManager(
                 status = DownloadStatus.DOWNLOADING,
                 statusText = "Fetching HLS playlist...",
                 thumbnailUrl = media.thumbnailUrl,
+                qualityLabel = initialQuality,
+                playlistName = resolvedPlaylist,
+                pageUrl = effPageUrl.ifBlank { null },
+                errorReason = null,
+                userCancelled = false,
                 sourceMedia = enrichedMedia,
                 variantUrl = variantUrl
             )
         )
+        persistDownloadsHistory()
         DownloadForegroundService.ensureRunning(context)
 
         activeJobs[taskId]?.cancel()
@@ -318,13 +475,26 @@ class MediaDownloadManager(
             val tempDir = File(context.cacheDir, "hls_$taskId").apply { mkdirs() }
             try {
                 var targetUrl = variantUrl
-                var parsed = HlsParser.parse(fetchText(targetUrl, effHeaders), targetUrl)
+                val rawPlaylist = fetchText(targetUrl, effHeaders)
+                if (looksLikeHtmlText(rawPlaylist)) {
+                    throw CorruptDownloadException("Playlist returned an error page instead of video stream")
+                }
+                var parsed = HlsParser.parse(rawPlaylist, targetUrl)
+                var resolvedQuality = initialQuality
                 if (parsed.isMaster && parsed.variants.isNotEmpty()) {
-                    targetUrl = parsed.variants.first().url
-                    parsed = HlsParser.parse(fetchText(targetUrl, effHeaders), targetUrl)
+                    val best = parsed.variants.first()
+                    targetUrl = best.url
+                    if (resolvedQuality.isNullOrBlank()) {
+                        resolvedQuality = best.shortQuality ?: best.resolution
+                    }
+                    val childPlaylist = fetchText(targetUrl, effHeaders)
+                    if (looksLikeHtmlText(childPlaylist)) {
+                        throw CorruptDownloadException("Stream playlist returned an error page")
+                    }
+                    parsed = HlsParser.parse(childPlaylist, targetUrl)
                 }
                 if (parsed.segments.isEmpty()) {
-                    throw IllegalStateException("No segments found in HLS playlist")
+                    throw CorruptDownloadException("No playable video segments found in stream")
                 }
 
                 val totalSegments = parsed.segments.size
@@ -334,7 +504,11 @@ class MediaDownloadManager(
                 val finalFileName = "$safeName.$ext"
 
                 updateTask(taskId) {
-                    it.copy(title = finalFileName, statusText = "0 / $totalSegments segments (0%)")
+                    it.copy(
+                        title = finalFileName,
+                        qualityLabel = resolvedQuality ?: it.qualityLabel,
+                        statusText = "0 / $totalSegments segments (0%)"
+                    )
                 }
 
                 val keyCache = mutableMapOf<String, ByteArray>()
@@ -356,7 +530,7 @@ class MediaDownloadManager(
                                 segFile.writeBytes(decrypted)
                                 val done = completed.incrementAndGet()
                                 val bytesSoFar = totalBytes.addAndGet(decrypted.size.toLong())
-                                val p = (done.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.95f)
+                                val p = (done.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.93f)
                                 val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
                                 val speedMbps = (bytesSoFar / (1024.0 * 1024.0)) / elapsedSec
                                 updateTask(taskId) {
@@ -374,37 +548,96 @@ class MediaDownloadManager(
                 updateTask(taskId) {
                     it.copy(
                         status = DownloadStatus.MUXING,
-                        statusText = "Saving to Movies/Brow..."
+                        progress = 0.95f,
+                        statusText = "Assembling & verifying video..."
                     )
                 }
 
-                val mime = if (isFmp4) "video/mp4" else "video/mp2t"
-                val saved = writeToMovies(finalFileName, mime) { out ->
+                val tempMuxFile = File(tempDir, "assembled.$ext")
+                FileOutputStream(tempMuxFile).use { out ->
                     if (initBytes != null) out.write(initBytes)
                     segmentFiles.forEach { file ->
                         file.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
                     }
                 }
 
+                val verifiedQuality = validateVideoFile(tempMuxFile, ext, expectedBytes = -1L)
+
+                val targetFolder = if (resolvedPlaylist != null) "Movies/Brow/$resolvedPlaylist" else "Movies/Brow"
+                updateTask(taskId) {
+                    it.copy(
+                        status = DownloadStatus.MUXING,
+                        progress = 0.98f,
+                        statusText = "Saving to $targetFolder..."
+                    )
+                }
+
+                val mime = if (isFmp4) "video/mp4" else "video/mp2t"
+                val saved = writeToMovies(finalFileName, mime, subfolder = resolvedPlaylist) { out ->
+                    tempMuxFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                }
+
                 updateTask(taskId) {
                     it.copy(
                         progress = 1f,
                         status = DownloadStatus.COMPLETED,
-                        statusText = "Saved (${formatMb(totalBytes.get())}) to Movies/Brow",
+                        statusText = "Saved (${formatMb(tempMuxFile.length())}) to $targetFolder",
+                        qualityLabel = it.qualityLabel ?: verifiedQuality,
+                        errorReason = null,
                         savedLocation = saved.first,
                         savedUri = saved.second
                     )
                 }
             } catch (_: CancellationException) {
-                updateTask(taskId) {
-                    it.copy(status = DownloadStatus.FAILED, statusText = "Cancelled")
-                }
-            } catch (e: Exception) {
+                val intentional = userCancelledIds.remove(taskId)
                 updateTask(taskId) {
                     it.copy(
-                        status = DownloadStatus.FAILED,
-                        statusText = "HLS failed: ${e.message ?: "Error"}"
+                        status = DownloadStatus.STOPPED,
+                        userCancelled = intentional,
+                        errorReason = if (intentional) null else "Download stopped unexpectedly",
+                        statusText = if (intentional) "Stopped" else "Stopped before finishing"
                     )
+                }
+                if (!intentional) {
+                    findTask(taskId)?.let {
+                        reportDownloadIssue(it, DownloadIssueKind.STOPPED, "Download stopped before finishing.")
+                    }
+                }
+            } catch (e: CorruptDownloadException) {
+                val reason = e.message ?: "Stream output is corrupted"
+                updateTask(taskId) {
+                    it.copy(
+                        status = DownloadStatus.CORRUPTED,
+                        errorReason = reason,
+                        statusText = "Corrupt: $reason"
+                    )
+                }
+                findTask(taskId)?.let {
+                    reportDownloadIssue(it, DownloadIssueKind.CORRUPTED, reason)
+                }
+            } catch (e: Exception) {
+                val stopped = isNetworkOrInterruptError(e) || (findTask(taskId)?.progress ?: 0f) > 0.02f
+                val reason = friendlyErrorReason(e)
+                if (stopped) {
+                    updateTask(taskId) {
+                        it.copy(
+                            status = DownloadStatus.STOPPED,
+                            userCancelled = false,
+                            errorReason = reason,
+                            statusText = "Stopped: $reason"
+                        )
+                    }
+                    findTask(taskId)?.let {
+                        reportDownloadIssue(it, DownloadIssueKind.STOPPED, reason)
+                    }
+                } else {
+                    updateTask(taskId) {
+                        it.copy(
+                            status = DownloadStatus.FAILED,
+                            errorReason = reason,
+                            statusText = "HLS failed: $reason"
+                        )
+                    }
                 }
             } finally {
                 activeJobs.remove(taskId)
@@ -417,25 +650,34 @@ class MediaDownloadManager(
         val media = task.sourceMedia ?: DetectedMedia(
             id = task.id,
             url = task.url,
-            kind = task.kind
+            kind = task.kind,
+            pageUrl = task.pageUrl ?: "",
+            qualityLabel = task.qualityLabel,
+            thumbnailUrl = task.thumbnailUrl
         )
         if (task.kind == MediaKind.HLS) {
             startHlsDownload(
                 media = media,
                 variantUrl = task.variantUrl ?: task.url,
                 customName = task.title.substringBeforeLast("."),
+                qualityLabel = task.qualityLabel,
+                fallbackPageUrl = task.pageUrl ?: "",
+                playlistName = task.playlistName,
                 replaceTaskId = task.id
             )
         } else {
             startDirectDownload(
                 media = media,
                 customName = task.title,
+                fallbackPageUrl = task.pageUrl ?: "",
+                playlistName = task.playlistName,
                 replaceTaskId = task.id
             )
         }
     }
 
     fun cancelDownload(taskId: String) {
+        userCancelledIds.add(taskId)
         activeJobs[taskId]?.cancel()
         activeJobs.remove(taskId)
     }
@@ -447,7 +689,13 @@ class MediaDownloadManager(
     }
 
     fun clearFailed() {
-        _downloads.update { list -> list.filterNot { it.status == DownloadStatus.FAILED } }
+        _downloads.update { list ->
+            list.filterNot {
+                it.status == DownloadStatus.FAILED ||
+                    it.status == DownloadStatus.CORRUPTED ||
+                    it.status == DownloadStatus.STOPPED
+            }
+        }
         persistDownloadsHistory()
     }
 
@@ -457,7 +705,16 @@ class MediaDownloadManager(
     }
 
     fun openDownloadedVideo(task: DownloadTask) {
-        val uriStr = task.savedUri ?: return
+        val uriStr = task.savedUri
+        if (uriStr.isNullOrBlank()) {
+            markTaskCorruptedAndNotify(task, "Saved video file reference is missing")
+            return
+        }
+        val integrityError = verifySavedUriIntegrity(uriStr)
+        if (integrityError != null) {
+            markTaskCorruptedAndNotify(task, integrityError)
+            return
+        }
         try {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(Uri.parse(uriStr), "video/*")
@@ -466,6 +723,20 @@ class MediaDownloadManager(
             }
             context.startActivity(intent)
         } catch (_: Exception) {
+            markTaskCorruptedAndNotify(task, "Video file could not be opened or is corrupted")
+        }
+    }
+
+    private fun markTaskCorruptedAndNotify(task: DownloadTask, reason: String) {
+        updateTask(task.id) {
+            it.copy(
+                status = DownloadStatus.CORRUPTED,
+                errorReason = reason,
+                statusText = "Corrupt: $reason"
+            )
+        }
+        findTask(task.id)?.let { updated ->
+            reportDownloadIssue(updated, DownloadIssueKind.CORRUPTED, reason)
         }
     }
 
@@ -553,7 +824,8 @@ class MediaDownloadManager(
                     val res = engine.fetchBytesViaBrowser(url, referer)
                     if (res.isSuccess) {
                         val bytes = res.getOrThrow()
-                        if (bytes.isNotEmpty()) return bytes
+                        if (bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) return bytes
+                        lastError = CorruptDownloadException("Segment returned an error page")
                     } else {
                         lastError = res.exceptionOrNull() as? Exception
                             ?: IllegalStateException(res.exceptionOrNull()?.message ?: "Browser fetch failed")
@@ -561,13 +833,19 @@ class MediaDownloadManager(
                 } else {
                     http.newCall(buildRequest(url, headers)).execute().use { resp ->
                         if (resp.isSuccessful) {
+                            val ct = resp.header("Content-Type")?.lowercase() ?: ""
+                            if (isErrorContentType(ct)) {
+                                throw CorruptDownloadException("Segment returned an error page")
+                            }
                             val bytes = resp.body?.bytes()
-                            if (bytes != null && bytes.isNotEmpty()) return bytes
-                            throw IllegalStateException("Empty segment body")
+                            if (bytes != null && bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) return bytes
+                            throw CorruptDownloadException("Empty or invalid segment body")
                         }
                         lastError = IllegalStateException("HTTP ${resp.code}")
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
             }
@@ -578,44 +856,281 @@ class MediaDownloadManager(
         throw lastError ?: IllegalStateException("Segment download failed")
     }
 
+    private fun isErrorContentType(contentType: String): Boolean {
+        return contentType.startsWith("text/html") ||
+            contentType.startsWith("text/plain") ||
+            contentType.startsWith("application/json") ||
+            contentType.startsWith("application/xml")
+    }
+
+    private fun looksLikeHtmlText(text: String): Boolean {
+        val head = text.trimStart().take(128).lowercase()
+        return head.startsWith("<!doctype") ||
+            head.startsWith("<html") ||
+            head.startsWith("<head") ||
+            head.startsWith("<body") ||
+            head.startsWith("{\"error")
+    }
+
+    private fun looksLikeHtmlOrErrorBytes(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return true
+        val sampleLen = minOf(bytes.size, 256)
+        val head = String(bytes, 0, sampleLen, Charsets.UTF_8).trimStart().lowercase()
+        return head.startsWith("<!doctype") ||
+            head.startsWith("<html") ||
+            head.startsWith("<head") ||
+            head.startsWith("<?xml") ||
+            head.startsWith("{\"error") ||
+            head.startsWith("{\"status")
+    }
+
+    /**
+     * Validates a downloaded video file before it is moved into Movies/Brow.
+     * Throws [CorruptDownloadException] with a clear human-readable reason if the file is truncated,
+     * an HTML error page, has invalid container magic bytes, or fails MediaMetadataRetriever checks.
+     * Returns an inferred resolution label (e.g. "1080p") if MediaMetadataRetriever detects video height.
+     */
+    private fun validateVideoFile(file: File, ext: String, expectedBytes: Long): String? {
+        if (!file.exists()) {
+            throw CorruptDownloadException("Downloaded file is missing")
+        }
+        val actualSize = file.length()
+        if (actualSize <= 0L) {
+            throw CorruptDownloadException("Downloaded file is empty (0 bytes)")
+        }
+        if (expectedBytes > 0L && actualSize < (expectedBytes * 0.98).toLong()) {
+            throw CorruptDownloadException(
+                "File is incomplete (${formatMb(actualSize)} of ${formatMb(expectedBytes)})"
+            )
+        }
+
+        val header = ByteArray(minOf(actualSize.toInt(), 512))
+        file.inputStream().use { input ->
+            var offset = 0
+            while (offset < header.size) {
+                val n = input.read(header, offset, header.size - offset)
+                if (n <= 0) break
+                offset += n
+            }
+        }
+        if (looksLikeHtmlOrErrorBytes(header)) {
+            throw CorruptDownloadException("Server returned an error page instead of a video")
+        }
+        if (actualSize < 16L * 1024L) {
+            throw CorruptDownloadException("Downloaded file is too small (${actualSize / 1024} KB)")
+        }
+
+        val lowerExt = ext.lowercase()
+        when (lowerExt) {
+            "mp4", "mov", "m4v" -> {
+                // ISO BMFF containers have a 4-byte box type (ftyp/styp/moov/mdat/free/wide/moof) at offset 4
+                val boxType = if (header.size >= 8) String(header, 4, 4, Charsets.US_ASCII) else ""
+                val validBox = boxType in setOf("ftyp", "styp", "moov", "mdat", "free", "wide", "moof", "skip")
+                if (!validBox) {
+                    throw CorruptDownloadException("Video container header is damaged (invalid MP4)")
+                }
+            }
+            "webm", "mkv" -> {
+                val isEbml = header.size >= 4 &&
+                    (header[0].toInt() and 0xFF) == 0x1A &&
+                    (header[1].toInt() and 0xFF) == 0x45 &&
+                    (header[2].toInt() and 0xFF) == 0xDF &&
+                    (header[3].toInt() and 0xFF) == 0xA3
+                if (!isEbml) {
+                    throw CorruptDownloadException("Video container header is damaged (invalid WebM/MKV)")
+                }
+            }
+            "ts" -> {
+                // MPEG-TS packets start with 0x47 sync byte (offset 0, or 188-byte cadence)
+                val hasSync = header.isNotEmpty() && (
+                    header[0] == 0x47.toByte() ||
+                        (header.size > 188 && header[188] == 0x47.toByte()) ||
+                        header.indexOf(0x47.toByte()) in 0..32
+                    )
+                if (!hasSync) {
+                    throw CorruptDownloadException("Stream data is corrupted (missing MPEG-TS sync)")
+                }
+            }
+        }
+
+        // Verify playability and extract real video height using Android's MediaMetadataRetriever
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+
+            if (lowerExt != "ts" && hasVideo != "yes" && width <= 0 && durationMs <= 0L) {
+                throw CorruptDownloadException("Video file cannot be decoded or has no playable track")
+            }
+            if (height > 0) formatHeightAsQuality(height) else null
+        } catch (e: CorruptDownloadException) {
+            throw e
+        } catch (_: Exception) {
+            if (lowerExt == "ts") {
+                // Some devices don't parse raw .ts metadata in MediaMetadataRetriever even when valid
+                null
+            } else {
+                throw CorruptDownloadException("Video file is damaged and cannot be played")
+            }
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun verifySavedUriIntegrity(uriStr: String): String? {
+        val uri = try {
+            Uri.parse(uriStr)
+        } catch (_: Exception) {
+            return "Invalid video file path"
+        }
+        try {
+            val size = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+            if (size == 0L) return "Saved video file is empty (0 bytes)"
+        } catch (_: Exception) {
+            return "Saved video file is missing or deleted"
+        }
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (hasVideo != "yes" && width <= 0 && duration <= 0L && !uriStr.endsWith(".ts", ignoreCase = true)) {
+                "Video file is corrupted and cannot be played"
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            if (uriStr.endsWith(".ts", ignoreCase = true)) null else "Video file is corrupted and cannot be played"
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun formatHeightAsQuality(h: Int): String {
+        return when {
+            h >= 2100 -> "2160p"
+            h in 1400..1480 -> "1440p"
+            h in 1060..1100 -> "1080p"
+            h in 700..740 -> "720p"
+            h in 520..560 -> "540p"
+            h in 460..500 -> "480p"
+            h in 340..380 -> "360p"
+            h in 220..260 -> "240p"
+            else -> "${h}p"
+        }
+    }
+
+    private fun isNetworkOrInterruptError(e: Exception): Boolean {
+        if (e is IOException) return true
+        val msg = (e.message ?: "").lowercase()
+        return msg.contains("timeout") ||
+            msg.contains("timed out") ||
+            msg.contains("reset") ||
+            msg.contains("closed") ||
+            msg.contains("eof") ||
+            msg.contains("network") ||
+            msg.contains("connect") ||
+            msg.contains("abort")
+    }
+
+    private fun friendlyErrorReason(e: Exception): String {
+        val msg = e.message?.trim().orEmpty()
+        val lower = msg.lowercase()
+        return when {
+            lower.contains("timeout") || lower.contains("timed out") -> "Connection timed out"
+            lower.contains("unable to resolve host") || lower.contains("unknownhost") -> "No internet connection"
+            lower.contains("reset") || lower.contains("broken pipe") || lower.contains("eof") -> "Connection dropped mid-download"
+            lower.contains("http 403") -> "Access expired (HTTP 403)"
+            lower.contains("http 404") -> "Video link expired (HTTP 404)"
+            msg.isNotBlank() -> msg
+            else -> "Download interrupted"
+        }
+    }
+
+    private fun findTask(taskId: String): DownloadTask? = _downloads.value.firstOrNull { it.id == taskId }
+
+    private fun reportDownloadIssue(task: DownloadTask, kind: DownloadIssueKind, message: String) {
+        _pendingDownloadIssue.update { existing ->
+            if (existing != null && existing.kind == kind) {
+                val merged = (existing.tasks.filterNot { it.id == task.id } + task)
+                existing.copy(tasks = merged, message = message)
+            } else {
+                DownloadIssueEvent(tasks = listOf(task), kind = kind, message = message)
+            }
+        }
+    }
+
     private fun writeToMovies(
         fileName: String,
         mimeType: String,
+        subfolder: String? = null,
         writer: (OutputStream) -> Unit
     ): Pair<String, String?> {
+        val cleanSub = sanitizePlaylistFolder(subfolder)
+        val relDir = if (cleanSub != null) "${Environment.DIRECTORY_MOVIES}/Brow/$cleanSub" else "${Environment.DIRECTORY_MOVIES}/Brow"
+        val displayDir = if (cleanSub != null) "Movies/Brow/$cleanSub" else "Movies/Brow"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Brow")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("MediaStore insert failed")
-            resolver.openOutputStream(uri)?.use { out ->
-                writer(out)
-            } ?: throw IllegalStateException("Cannot open MediaStore output stream")
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return "Movies/Brow/$fileName" to uri.toString()
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    writer(out)
+                } ?: throw IllegalStateException("Cannot open MediaStore output stream")
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                return "$displayDir/$fileName" to uri.toString()
+            } catch (e: Exception) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (_: Exception) {
+                }
+                throw e
+            }
         } else {
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                "Brow"
+                if (cleanSub != null) "Brow/$cleanSub" else "Brow"
             ).apply { mkdirs() }
             val file = File(dir, fileName)
-            FileOutputStream(file).use { out -> writer(out) }
-            return file.absolutePath to Uri.fromFile(file).toString()
+            try {
+                FileOutputStream(file).use { out -> writer(out) }
+                return file.absolutePath to Uri.fromFile(file).toString()
+            } catch (e: Exception) {
+                file.delete()
+                throw e
+            }
         }
     }
 
     private fun upsertTask(task: DownloadTask) {
         _downloads.update { list ->
-            // Remove existing entry with same ID OR any previous FAILED entry for the same URL
+            // Remove existing entry with same ID OR any previous FAILED/CORRUPTED/STOPPED entry for the same URL
             val cleaned = list.filterNot {
-                it.id == task.id || (it.url == task.url && it.status == DownloadStatus.FAILED)
+                it.id == task.id || (
+                    it.url == task.url && (
+                        it.status == DownloadStatus.FAILED ||
+                            it.status == DownloadStatus.CORRUPTED ||
+                            it.status == DownloadStatus.STOPPED
+                        )
+                    )
             }
             listOf(task) + cleaned
         }
@@ -627,9 +1142,7 @@ class MediaDownloadManager(
             list.map {
                 if (it.id == id) {
                     val updated = transform(it)
-                    if (updated.status != it.status &&
-                        (updated.status == DownloadStatus.COMPLETED || updated.status == DownloadStatus.FAILED)
-                    ) {
+                    if (updated.status != it.status) {
                         shouldPersist = true
                     }
                     updated
@@ -647,7 +1160,6 @@ class MediaDownloadManager(
         try {
             val arr = org.json.JSONArray()
             _downloads.value
-                .filter { it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.FAILED }
                 .take(200)
                 .forEach { task ->
                     arr.put(
@@ -657,10 +1169,16 @@ class MediaDownloadManager(
                             put("url", task.url)
                             put("kind", task.kind.name)
                             put("status", task.status.name)
+                            put("progress", task.progress.toDouble())
                             put("statusText", task.statusText)
                             put("savedLocation", task.savedLocation ?: "")
                             put("savedUri", task.savedUri ?: "")
                             put("thumbnailUrl", task.thumbnailUrl ?: "")
+                            put("qualityLabel", task.qualityLabel ?: "")
+                            put("playlistName", task.playlistName ?: "")
+                            put("pageUrl", task.pageUrl ?: "")
+                            put("errorReason", task.errorReason ?: "")
+                            put("userCancelled", task.userCancelled)
                             put("variantUrl", task.variantUrl ?: "")
                         }
                     )
@@ -675,6 +1193,7 @@ class MediaDownloadManager(
             val raw = prefs.getString("downloads_v1", null) ?: return
             val arr = org.json.JSONArray(raw)
             val restored = mutableListOf<DownloadTask>()
+            val interruptedTasks = mutableListOf<DownloadTask>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
@@ -686,29 +1205,71 @@ class MediaDownloadManager(
                 } catch (_: Exception) {
                     MediaKind.VIDEO
                 }
-                val status = try {
+                val rawStatus = try {
                     DownloadStatus.valueOf(obj.optString("status", "COMPLETED"))
                 } catch (_: Exception) {
                     DownloadStatus.COMPLETED
                 }
-                restored.add(
-                    DownloadTask(
-                        id = id,
-                        title = title,
-                        url = url,
-                        kind = kind,
-                        progress = if (status == DownloadStatus.COMPLETED) 1f else 0f,
-                        statusText = obj.optString("statusText", if (status == DownloadStatus.COMPLETED) "Saved" else "Failed"),
-                        status = status,
-                        savedLocation = obj.optString("savedLocation", "").ifBlank { null },
-                        savedUri = obj.optString("savedUri", "").ifBlank { null },
-                        thumbnailUrl = obj.optString("thumbnailUrl", "").ifBlank { null },
-                        variantUrl = obj.optString("variantUrl", "").ifBlank { null }
-                    )
+                val wasActive = rawStatus == DownloadStatus.QUEUED ||
+                    rawStatus == DownloadStatus.DOWNLOADING ||
+                    rawStatus == DownloadStatus.MUXING
+                val status = if (wasActive) DownloadStatus.STOPPED else rawStatus
+                val progress = if (status == DownloadStatus.COMPLETED) {
+                    1f
+                } else {
+                    obj.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f)
+                }
+                val errorReason = if (wasActive) {
+                    "Download stopped when Brow was closed"
+                } else {
+                    obj.optString("errorReason", "").ifBlank { null }
+                }
+                val statusText = if (wasActive) {
+                    val pct = (progress * 100).toInt()
+                    if (pct > 0) "Stopped at $pct% · Tap to redownload" else "Stopped before finishing"
+                } else {
+                    obj.optString("statusText", if (status == DownloadStatus.COMPLETED) "Saved" else "Failed")
+                }
+                val plName = obj.optString("playlistName", "").ifBlank { null }
+                if (plName != null) createPlaylist(plName)
+                val task = DownloadTask(
+                    id = id,
+                    title = title,
+                    url = url,
+                    kind = kind,
+                    progress = progress,
+                    statusText = statusText,
+                    status = status,
+                    savedLocation = obj.optString("savedLocation", "").ifBlank { null },
+                    savedUri = obj.optString("savedUri", "").ifBlank { null },
+                    thumbnailUrl = obj.optString("thumbnailUrl", "").ifBlank { null },
+                    qualityLabel = obj.optString("qualityLabel", "").ifBlank { null },
+                    playlistName = plName,
+                    pageUrl = obj.optString("pageUrl", "").ifBlank { null },
+                    errorReason = errorReason,
+                    userCancelled = if (wasActive) false else obj.optBoolean("userCancelled", false),
+                    variantUrl = obj.optString("variantUrl", "").ifBlank { null }
                 )
+                restored.add(task)
+                if (wasActive) {
+                    interruptedTasks.add(task)
+                }
             }
             if (restored.isNotEmpty()) {
                 _downloads.value = restored
+                if (interruptedTasks.isNotEmpty()) {
+                    persistDownloadsHistory()
+                    val msg = if (interruptedTasks.size == 1) {
+                        "\"${interruptedTasks.first().title}\" stopped before finishing."
+                    } else {
+                        "${interruptedTasks.size} downloads stopped before finishing."
+                    }
+                    _pendingDownloadIssue.value = DownloadIssueEvent(
+                        tasks = interruptedTasks,
+                        kind = DownloadIssueKind.STOPPED,
+                        message = msg
+                    )
+                }
             }
         } catch (_: Exception) {
         }

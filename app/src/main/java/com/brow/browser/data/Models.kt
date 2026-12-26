@@ -89,10 +89,22 @@ data class DetectedMedia(
             val seg = clean.substringAfterLast("/", "")
             return if (seg.length in 3..64) seg else "${kind.name.lowercase()}_video"
         }
+
+    val resolvedQualityLabel: String?
+        get() {
+            if (!qualityLabel.isNullOrBlank()) return qualityLabel
+            val match = QUALITY_URL_REGEX.find(url)
+            return match?.groupValues?.getOrNull(1)?.let { "${it}p" }
+        }
+
+    companion object {
+        private val QUALITY_URL_REGEX =
+            Regex("(?:^|[_\\-/.?=])(2160|1440|1080|720|540|480|360|240)p?(?:[_\\-/.?&#]|$)", RegexOption.IGNORE_CASE)
+    }
 }
 
 enum class DownloadStatus {
-    QUEUED, DOWNLOADING, MUXING, COMPLETED, FAILED
+    QUEUED, DOWNLOADING, MUXING, COMPLETED, STOPPED, CORRUPTED, FAILED
 }
 
 data class DownloadTask(
@@ -106,8 +118,23 @@ data class DownloadTask(
     val savedLocation: String? = null,
     val savedUri: String? = null,
     val thumbnailUrl: String? = null,
+    val qualityLabel: String? = null,
+    val playlistName: String? = null,
+    val pageUrl: String? = null,
+    val errorReason: String? = null,
+    val userCancelled: Boolean = false,
     val sourceMedia: DetectedMedia? = null,
     val variantUrl: String? = null
+)
+
+enum class DownloadIssueKind {
+    CORRUPTED, STOPPED
+}
+
+data class DownloadIssueEvent(
+    val tasks: List<DownloadTask>,
+    val kind: DownloadIssueKind,
+    val message: String
 )
 
 data class TabItem(
@@ -171,7 +198,8 @@ data class AddonUiState(
 data class LinkContextMenuData(
     val linkUrl: String?,
     val srcUrl: String?,
-    val title: String?
+    val title: String?,
+    val isBlankPageMenu: Boolean = false
 )
 
 data class BlockedPopupEvent(

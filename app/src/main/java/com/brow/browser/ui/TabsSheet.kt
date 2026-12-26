@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,15 +79,21 @@ fun TabsSheet(
             tabs.filter { it.siteDomain == initialSiteDomain }
         }
     }
-    val groupedTabs = visibleTabs.groupBy { it.siteDomain }
+    val groupedTabs = remember(visibleTabs) { visibleTabs.groupBy { it.siteDomain } }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+    // Keep sheet height stable while closing multiple tabs so the sheet never shrinks/regresses under the user's finger
+    val lockSheetHeight = remember { visibleTabs.size > 3 || tabs.size > 4 }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = SurfaceSlate
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (lockSheetHeight) Modifier.fillMaxHeight(0.76f) else Modifier)
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 28.dp)
         ) {
@@ -184,140 +193,132 @@ fun TabsSheet(
                 }
             } else {
                 LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    state = listState,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (lockSheetHeight) Modifier.weight(1f) else Modifier)
                 ) {
-                    items(groupedTabs.entries.toList(), key = { it.key }) { (domain, siteTabs) ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                            border = BorderStroke(1.dp, SurfaceBorder),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                // Site Group Header
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
+                    groupedTabs.forEach { (domain, siteTabs) ->
+                        item(key = "header_$domain") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AsyncImage(
+                                    model = "https://www.google.com/s2/favicons?domain=$domain&sz=64",
+                                    contentDescription = domain,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(SurfaceElevated),
+                                    contentScale = ContentScale.Crop
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = domain,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(SurfaceHover)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    AsyncImage(
-                                        model = "https://www.google.com/s2/favicons?domain=$domain&sz=64",
-                                        contentDescription = domain,
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(SurfaceSlate),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = domain,
-                                        color = TextPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 14.sp,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(SurfaceHover)
-                                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = "${siteTabs.size}",
-                                            color = TextSecondary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    TextButtonIcon(
-                                        label = "Close all",
-                                        onClick = { onCloseSiteGroup(domain) }
+                                        text = "${siteTabs.size}",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
                                     )
                                 }
+                                Spacer(modifier = Modifier.width(4.dp))
+                                TextButtonIcon(
+                                    label = "Close all",
+                                    onClick = { onCloseSiteGroup(domain) }
+                                )
+                            }
+                        }
 
-                                Spacer(modifier = Modifier.height(10.dp))
-
-                                // Individual tabs under this site
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    siteTabs.forEach { tab ->
-                                        val isActive = tab.id == activeTabId
-                                        val isAudio = tab.isPlayingAudio
-                                        Card(
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = when {
-                                                    isAudio -> AccentGreen.copy(alpha = 0.11f)
-                                                    isActive -> SurfaceHover
-                                                    else -> SurfaceSlate
-                                                }
-                                            ),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                when {
-                                                    isAudio -> AccentGreen.copy(alpha = 0.55f)
-                                                    isActive -> TextPrimary.copy(alpha = 0.45f)
-                                                    else -> SurfaceBorder.copy(alpha = 0.6f)
-                                                }
-                                            ),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    onSelectTab(tab.id)
-                                                    onDismiss()
-                                                }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                if (isAudio) {
-                                                    Icon(
-                                                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                                        contentDescription = "Playing audio",
-                                                        tint = AccentGreen,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                }
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = tab.title.ifBlank { tab.url },
-                                                        color = TextPrimary,
-                                                        fontWeight = if (isActive || isAudio) FontWeight.SemiBold else FontWeight.Normal,
-                                                        fontSize = 13.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = tab.url
-                                                            .removePrefix("https://")
-                                                            .removePrefix("http://")
-                                                            .removePrefix("www."),
-                                                        color = TextTertiary,
-                                                        fontSize = 11.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                IconButton(
-                                                    onClick = { onCloseTab(tab.id) },
-                                                    modifier = Modifier.size(28.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Close,
-                                                        contentDescription = "Close tab",
-                                                        tint = TextTertiary,
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
+                        items(siteTabs, key = { it.id }) { tab ->
+                            val isActive = tab.id == activeTabId
+                            val isAudio = tab.isPlayingAudio
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = when {
+                                        isAudio -> AccentGreen.copy(alpha = 0.11f)
+                                        isActive -> SurfaceHover
+                                        else -> SurfaceElevated
+                                    }
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        isAudio -> AccentGreen.copy(alpha = 0.55f)
+                                        isActive -> TextPrimary.copy(alpha = 0.45f)
+                                        else -> SurfaceBorder.copy(alpha = 0.7f)
+                                    }
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectTab(tab.id)
+                                        onDismiss()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isAudio) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                            contentDescription = "Playing audio",
+                                            tint = AccentGreen,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tab.title.ifBlank { tab.url },
+                                            color = TextPrimary,
+                                            fontWeight = if (isActive || isAudio) FontWeight.SemiBold else FontWeight.Normal,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = tab.url
+                                                .removePrefix("https://")
+                                                .removePrefix("http://")
+                                                .removePrefix("www."),
+                                            color = TextTertiary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onCloseTab(tab.id) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Close tab",
+                                            tint = TextTertiary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
                                     }
                                 }
                             }

@@ -104,7 +104,7 @@ fun FloatingPopupVideoPlayer(
     pauseForBackground: Boolean,
     externalPauseToken: Int,
     onPopupStartedPlaying: () -> Unit,
-    onClose: () -> Unit,
+    onClose: (lastPositionMs: Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -449,7 +449,10 @@ fun FloatingPopupVideoPlayer(
                         PopupControlIcon(
                             icon = Icons.Default.Close,
                             contentDescription = "Close popup",
-                            onClick = onClose
+                            onClick = {
+                                val latestPos = exoPlayer.currentPosition.coerceAtLeast(positionMs).coerceAtLeast(0L)
+                                onClose(latestPos)
+                            }
                         )
                     }
 

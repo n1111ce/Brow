@@ -36,8 +36,10 @@ import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
@@ -55,6 +57,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -114,8 +117,11 @@ fun BrowRootScreen(
     val blockPopups by viewModel.blockPopups.collectAsState()
     val learnedAdDomains by viewModel.learnedAdDomains.collectAsState()
     val allowedPopupOrigins by viewModel.allowedPopupOrigins.collectAsState()
+    val blockedPopups by viewModel.blockedPopups.collectAsState()
     val detectedMedia by viewModel.detectedMedia.collectAsState()
     val downloads by viewModel.downloads.collectAsState()
+    val playlists by viewModel.playlists.collectAsState()
+    val pendingDownloadIssue by viewModel.pendingDownloadIssue.collectAsState()
     val hlsVariantsMap by viewModel.hlsVariantsMap.collectAsState()
     val tabs by viewModel.tabs.collectAsState()
     val activeTabId by viewModel.activeTabId.collectAsState()
@@ -134,7 +140,9 @@ fun BrowRootScreen(
     val allowBackgroundVideo by viewModel.allowBackgroundVideo.collectAsState()
     val disableInfiniteScroll by viewModel.disableInfiniteScroll.collectAsState()
     val desktopMode by viewModel.desktopMode.collectAsState()
+    val desktopSiteDomains by viewModel.desktopSiteDomains.collectAsState()
     val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
+    val playlistDownloadPicker by viewModel.playlistDownloadPicker.collectAsState()
     val saveToListPrompt by viewModel.saveToListPrompt.collectAsState()
     val popupVideo by viewModel.popupVideo.collectAsState()
     val popupExternalPauseToken by viewModel.popupExternalPauseToken.collectAsState()
@@ -699,7 +707,7 @@ fun BrowRootScreen(
             pauseForBackground = isAppInBackground && !allowBackgroundVideo,
             externalPauseToken = popupExternalPauseToken,
             onPopupStartedPlaying = { viewModel.onPopupStartedPlaying() },
-            onClose = { viewModel.closePopupVideo() },
+            onClose = { lastPosMs -> viewModel.closePopupVideo(lastPosMs) },
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
@@ -725,9 +733,16 @@ fun BrowRootScreen(
             detectedMedia = detectedMedia,
             hlsVariantsMap = hlsVariantsMap,
             downloads = downloads,
+            playlists = playlists,
             onInspectHls = { viewModel.inspectHls(it) },
             onDownloadDirect = { viewModel.downloadDirect(it) },
             onDownloadHls = { media, url, label -> viewModel.downloadHls(media, url, label) },
+            onAddToPlaylist = { media ->
+                showMediaSheet = false
+                viewModel.openAddToPlaylistForMedia(media)
+            },
+            onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
+            onDeletePlaylist = { name -> viewModel.deletePlaylist(name) },
             onRetryTask = { viewModel.retryDownload(it) },
             onCancelTask = { viewModel.cancelDownload(it) },
             onRemoveTask = { viewModel.removeDownload(it) },
@@ -750,8 +765,10 @@ fun BrowRootScreen(
             allowBackgroundVideo = allowBackgroundVideo,
             disableInfiniteScroll = disableInfiniteScroll,
             desktopMode = desktopMode,
-            learnedAdDomainsCount = learnedAdDomains.size,
-            allowedPopupOriginsCount = allowedPopupOrigins.size,
+            learnedAdDomains = learnedAdDomains,
+            allowedPopupOrigins = allowedPopupOrigins,
+            blockedPopups = blockedPopups,
+            desktopSiteDomains = desktopSiteDomains,
             updateInfo = updateInfo,
             otaProgress = otaProgress,
             otaStatusMessage = otaStatusMessage,
@@ -768,8 +785,15 @@ fun BrowRootScreen(
             onToggleAllowBackgroundVideo = { viewModel.toggleAllowBackgroundVideo(it) },
             onToggleDisableInfiniteScroll = { viewModel.toggleDisableInfiniteScroll(it) },
             onToggleDesktopMode = { viewModel.toggleDesktopMode(it) },
+            onRemoveLearnedAdDomain = { viewModel.removeLearnedAdDomain(it) },
             onClearLearnedAdDomains = { viewModel.clearLearnedAdDomains() },
+            onRemoveAllowedPopupOrigin = { viewModel.removeAllowedPopupOrigin(it) },
             onClearAllowedPopupOrigins = { viewModel.clearAllowedPopupOrigins() },
+            onAllowBlockedPopup = { viewModel.allowBlockedPopupEvent(it) },
+            onRemoveBlockedPopup = { viewModel.removeBlockedPopupEvent(it) },
+            onClearBlockedPopups = { viewModel.clearBlockedPopups() },
+            onRemoveDesktopSiteDomain = { viewModel.removeDesktopSiteDomain(it) },
+            onClearDesktopSiteDomains = { viewModel.clearDesktopSiteDomains() },
             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
             onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
             onDebugSite = {
@@ -835,7 +859,11 @@ fun BrowRootScreen(
                     picker.variants.forEach { variant ->
                         Button(
                             onClick = {
-                                viewModel.downloadHls(picker.media, variant.url, variant.label)
+                                viewModel.downloadHls(
+                                    picker.media,
+                                    variant.url,
+                                    variant.shortQuality ?: variant.resolution ?: variant.label
+                                )
                                 viewModel.dismissDirectDownloadPicker()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
@@ -867,6 +895,144 @@ fun BrowRootScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { viewModel.dismissDirectDownloadPicker() }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // Add to Playlist Picker (downloads video directly into Movies/Brow/<PlaylistName>/)
+    if (playlistDownloadPicker != null && !safeBrowsingState.isLocked) {
+        val picker = playlistDownloadPicker!!
+        var newPlaylistName by remember(picker.media.id) { mutableStateOf("") }
+        var selectedVariantIdx by remember(picker.media.id, picker.variants.size) { mutableStateOf(0) }
+        val chosenVariant = picker.variants.getOrNull(selectedVariantIdx)
+
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.dismissPlaylistDownloadPicker() },
+            containerColor = SurfaceSlate,
+            title = {
+                Text(
+                    text = "Add to Playlist",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = picker.title,
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (picker.variants.size > 1) {
+                        Text(
+                            text = "Quality:",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                        androidx.compose.foundation.lazy.LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(picker.variants.size) { idx ->
+                                val v = picker.variants[idx]
+                                val isSel = idx == selectedVariantIdx
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (isSel) TextPrimary else SurfaceElevated)
+                                        .border(1.dp, if (isSel) TextPrimary else SurfaceBorder, CircleShape)
+                                        .clickable { selectedVariantIdx = idx }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = v.shortQuality ?: v.label,
+                                        color = if (isSel) BgObsidian else TextPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val q = picker.variants.firstOrNull()?.shortQuality ?: picker.media.resolvedQualityLabel
+                        if (!q.isNullOrBlank()) {
+                            Text(
+                                text = "Quality: $q",
+                                color = AccentPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (playlists.isNotEmpty()) {
+                        Text(
+                            text = "Choose a playlist folder:",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                        playlists.forEach { plName ->
+                            val count = downloads.count { it.playlistName.equals(plName, ignoreCase = true) }
+                            Button(
+                                onClick = { viewModel.confirmDownloadToPlaylist(plName, chosenVariant) },
+                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = plName,
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "$count video${if (count == 1) "" else "s"}",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    androidx.compose.material3.OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = { Text(if (playlists.isEmpty()) "New playlist name" else "Or create new playlist...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (newPlaylistName.isNotBlank()) {
+                        Button(
+                            onClick = { viewModel.confirmDownloadToPlaylist(newPlaylistName, chosenVariant) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TextPrimary,
+                                contentColor = BgObsidian
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Create & Download to \"$newPlaylistName\"", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissPlaylistDownloadPicker() }) {
                     Text("Cancel", color = TextSecondary)
                 }
             }
@@ -938,12 +1104,131 @@ fun BrowRootScreen(
         )
     }
 
-    // Long-Press Link / Media Context Menu ("Right Click")
+    // Corrupt or Stopped Download Alert Dialog (informs user and asks to redownload)
+    if (pendingDownloadIssue != null && !safeBrowsingState.isLocked) {
+        val issue = pendingDownloadIssue!!
+        val isCorrupt = issue.kind == com.brow.browser.data.DownloadIssueKind.CORRUPTED
+        val accent = if (isCorrupt) AccentRed else AccentGold
+        val heading = when {
+            isCorrupt && issue.tasks.size == 1 -> "Corrupt Download Detected"
+            isCorrupt -> "Corrupt Downloads Detected"
+            issue.tasks.size == 1 -> "Download Stopped"
+            else -> "Downloads Stopped"
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.dismissDownloadIssue() },
+            containerColor = SurfaceSlate,
+            title = {
+                Text(
+                    text = heading,
+                    color = accent,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isCorrupt) {
+                            "${issue.message}. The damaged file was not saved. Would you like to redownload it?"
+                        } else {
+                            "${issue.message} Would you like to redownload?"
+                        },
+                        color = TextSecondary,
+                        fontSize = 13.sp
+                    )
+                    issue.tasks.take(5).forEach { task ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceElevated)
+                                .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (!task.qualityLabel.isNullOrBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(AccentPrimary.copy(alpha = 0.16f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = task.qualityLabel,
+                                            color = AccentPrimary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = task.title,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            val detail = task.errorReason ?: task.statusText
+                            if (detail.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = detail,
+                                    color = accent,
+                                    fontSize = 11.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    if (issue.tasks.size > 5) {
+                        Text(
+                            text = "+${issue.tasks.size - 5} more in Downloads Library",
+                            color = TextTertiary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.redownloadIssueTasks(issue.tasks) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TextPrimary,
+                        contentColor = BgObsidian
+                    ),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = if (issue.tasks.size > 1) "Redownload All" else "Redownload",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissDownloadIssue() }) {
+                    Text(if (isCorrupt) "Dismiss" else "Later", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // Long-Press Link / Media / Blank Space Context Menu ("Right Click")
     if (contextMenuData != null) {
         val data = contextMenuData!!
-        val primaryUrl = data.linkUrl ?: data.srcUrl ?: ""
+        val primaryUrl = data.linkUrl ?: data.srcUrl ?: activeTab?.url ?: ""
+        val isBlankPage = data.isBlankPageMenu || (data.linkUrl == null && data.srcUrl == null)
+        val currentSiteDesktop = remember(activeTab?.url, desktopMode, desktopSiteDomains) {
+            viewModel.isCurrentSiteDesktop()
+        }
+        val contextSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { viewModel.dismissContextMenu() },
+            sheetState = contextSheetState,
             containerColor = SurfaceSlate
         ) {
             Column(
@@ -963,58 +1248,113 @@ fun BrowRootScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                 }
-                Text(
-                    text = primaryUrl,
-                    color = AccentCyan,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (primaryUrl.isNotBlank()) {
+                    Text(
+                        text = primaryUrl,
+                        color = AccentCyan,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(modifier = Modifier.height(12.dp))
                 HorizontalDivider(color = SurfaceElevated)
                 Spacer(modifier = Modifier.height(6.dp))
 
-                ContextMenuActionRow(
-                    icon = Icons.AutoMirrored.Filled.OpenInNew,
-                    label = "Open in New Tab",
-                    onClick = {
-                        viewModel.dismissContextMenu()
-                        viewModel.openUrlInNewTab(primaryUrl)
+                if (isBlankPage) {
+                    ContextMenuActionRow(
+                        icon = if (currentSiteDesktop) Icons.Default.PhoneAndroid else Icons.Default.DesktopWindows,
+                        label = if (currentSiteDesktop) "Request Mobile Version" else "Request Desktop Version",
+                        onClick = {
+                            viewModel.dismissContextMenu()
+                            viewModel.toggleDesktopForCurrentSite()
+                        }
+                    )
+                    ContextMenuActionRow(
+                        icon = Icons.Default.Refresh,
+                        label = "Reload Page",
+                        onClick = {
+                            viewModel.dismissContextMenu()
+                            viewModel.reload()
+                        }
+                    )
+                    if (primaryUrl.isNotBlank()) {
+                        ContextMenuActionRow(
+                            icon = Icons.Default.ContentCopy,
+                            label = "Copy Page Link",
+                            onClick = {
+                                viewModel.dismissContextMenu()
+                                viewModel.copyUrlToClipboard(primaryUrl)
+                            }
+                        )
+                        ContextMenuActionRow(
+                            icon = Icons.Default.Share,
+                            label = "Share Page",
+                            onClick = {
+                                viewModel.dismissContextMenu()
+                                viewModel.shareUrl(primaryUrl)
+                            }
+                        )
+                        ContextMenuActionRow(
+                            icon = Icons.Outlined.StarBorder,
+                            label = "Save to Shortcuts",
+                            onClick = {
+                                viewModel.dismissContextMenu()
+                                viewModel.toggleSaveCurrentPage()
+                            }
+                        )
                     }
-                )
-                ContextMenuActionRow(
-                    icon = Icons.Default.Tab,
-                    label = "Open in Background",
-                    onClick = {
-                        viewModel.dismissContextMenu()
-                        viewModel.openUrlInBackgroundTab(primaryUrl)
-                    }
-                )
-                ContextMenuActionRow(
-                    icon = Icons.Default.ContentCopy,
-                    label = "Copy Link",
-                    onClick = {
-                        viewModel.dismissContextMenu()
-                        viewModel.copyUrlToClipboard(primaryUrl)
-                    }
-                )
-                ContextMenuActionRow(
-                    icon = Icons.Default.Share,
-                    label = "Share",
-                    onClick = {
-                        viewModel.dismissContextMenu()
-                        viewModel.shareUrl(primaryUrl)
-                    }
-                )
-                ContextMenuActionRow(
-                    icon = Icons.Outlined.StarBorder,
-                    label = "Save to Shortcuts",
-                    onClick = {
-                        viewModel.dismissContextMenu()
-                        viewModel.addLinkManually(primaryUrl, data.title ?: "")
-                        Toast.makeText(context, "Saved to Shortcuts", Toast.LENGTH_SHORT).show()
-                    }
-                )
+                } else {
+                    ContextMenuActionRow(
+                        icon = Icons.AutoMirrored.Filled.OpenInNew,
+                        label = "Open in New Tab",
+                        onClick = {
+                            viewModel.dismissContextMenu()
+                            viewModel.openUrlInNewTab(primaryUrl)
+                        }
+                    )
+                    ContextMenuActionRow(
+                        icon = Icons.Default.Tab,
+                        label = "Open in Background",
+                        onClick = {
+                            viewModel.dismissContextMenu()
+                            viewModel.openUrlInBackgroundTab(primaryUrl)
+                        }
+                    )
+                    ContextMenuActionRow(
+                        icon = Icons.Default.ContentCopy,
+                        label = "Copy Link",
+                        onClick = {
+                            viewModel.dismissContextMenu()
+                            viewModel.copyUrlToClipboard(primaryUrl)
+                        }
+                    )
+                    ContextMenuActionRow(
+                        icon = Icons.Default.Share,
+                        label = "Share",
+                        onClick = {
+                            viewModel.dismissContextMenu()
+                            viewModel.shareUrl(primaryUrl)
+                        }
+                    )
+                    ContextMenuActionRow(
+                        icon = Icons.Outlined.StarBorder,
+                        label = "Save to Shortcuts",
+                        onClick = {
+                            viewModel.dismissContextMenu()
+                            viewModel.addLinkManually(primaryUrl, data.title ?: "")
+                            Toast.makeText(context, "Saved to Shortcuts", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                    ContextMenuActionRow(
+                        icon = if (currentSiteDesktop) Icons.Default.PhoneAndroid else Icons.Default.DesktopWindows,
+                        label = if (currentSiteDesktop) "Request Mobile Version" else "Request Desktop Version",
+                        onClick = {
+                            viewModel.dismissContextMenu()
+                            viewModel.toggleDesktopForCurrentSite()
+                        }
+                    )
+                }
             }
         }
     }

@@ -27,6 +27,7 @@ class DownloadForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var wakeLock: PowerManager.WakeLock? = null
     private val notifiedCompletedIds = mutableSetOf<String>()
+    private val notifiedIssueIds = mutableSetOf<String>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -50,6 +51,23 @@ class DownloadForegroundService : Service() {
                             buildCompletedNotification(doneTask.title, doneTask.statusText)
                         )
                     }
+
+                // Notify immediately if a download is corrupted or stopped unexpectedly
+                list.filter {
+                    (it.status == DownloadStatus.CORRUPTED || (it.status == DownloadStatus.STOPPED && !it.userCancelled)) &&
+                        it.id !in notifiedIssueIds
+                }.forEach { issueTask ->
+                    notifiedIssueIds.add(issueTask.id)
+                    val heading = if (issueTask.status == DownloadStatus.CORRUPTED) {
+                        "Corrupt download detected"
+                    } else {
+                        "Download stopped · Tap to redownload"
+                    }
+                    nm.notify(
+                        issueTask.id.hashCode(),
+                        buildIssueNotification(heading, "${issueTask.title} • ${issueTask.errorReason ?: issueTask.statusText}")
+                    )
+                }
 
                 val active = list.filter {
                     it.status == DownloadStatus.DOWNLOADING ||
@@ -159,6 +177,17 @@ class DownloadForegroundService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Download complete")
             .setContentText("$title • $detail")
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent())
+            .build()
+    }
+
+    private fun buildIssueNotification(title: String, detail: String): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_DONE)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle(title)
+            .setContentText(detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
             .setAutoCancel(true)
             .setContentIntent(openAppIntent())
             .build()

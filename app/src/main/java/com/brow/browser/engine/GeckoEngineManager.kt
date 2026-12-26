@@ -56,6 +56,7 @@ class GeckoEngineManager(
     private var vpnConnected: Boolean = true
     private var disableInfiniteScroll: Boolean = true
     private var desktopMode: Boolean = false
+    private var desktopDomains: Set<String> = emptySet()
 
     private val _adBlockedCount = MutableStateFlow(0)
     val adBlockedCount: StateFlow<Int> = _adBlockedCount.asStateFlow()
@@ -72,11 +73,17 @@ class GeckoEngineManager(
     private val _directDownloadFlow = MutableSharedFlow<com.brow.browser.data.DirectDownloadEvent>(extraBufferCapacity = 4)
     val directDownloadFlow: SharedFlow<com.brow.browser.data.DirectDownloadEvent> = _directDownloadFlow.asSharedFlow()
 
+    private val _addToPlaylistFlow = MutableSharedFlow<com.brow.browser.data.DirectDownloadEvent>(extraBufferCapacity = 4)
+    val addToPlaylistFlow: SharedFlow<com.brow.browser.data.DirectDownloadEvent> = _addToPlaylistFlow.asSharedFlow()
+
     private val _popupVideoFlow = MutableSharedFlow<com.brow.browser.data.PopupVideoState>(extraBufferCapacity = 4)
     val popupVideoFlow: SharedFlow<com.brow.browser.data.PopupVideoState> = _popupVideoFlow.asSharedFlow()
 
     private val _pageVideoPlayingFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val pageVideoPlayingFlow: SharedFlow<Unit> = _pageVideoPlayingFlow.asSharedFlow()
+
+    private val _blankContextMenuFlow = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 2)
+    val blankContextMenuFlow: SharedFlow<Pair<String, String>> = _blankContextMenuFlow.asSharedFlow()
 
     private val _latestPageThumbnail = MutableStateFlow<String?>(null)
     val latestPageThumbnail: StateFlow<String?> = _latestPageThumbnail.asStateFlow()
@@ -413,7 +420,8 @@ class GeckoEngineManager(
                     )
                 }
             }
-            "directDownloadRequest" -> {
+            "directDownloadRequest", "addToPlaylistRequest" -> {
+                val isPlaylist = json.optString("type") == "addToPlaylistRequest"
                 val url = json.optString("url", "")
                 if (url.isBlank()) return
                 val kind = when (json.optString("kind", "VIDEO").uppercase()) {
@@ -444,15 +452,22 @@ class GeckoEngineManager(
                     qualityLabel = quality,
                     thumbnailUrl = thumb
                 )
-                _directDownloadFlow.tryEmit(
-                    com.brow.browser.data.DirectDownloadEvent(media = item, title = title)
-                )
+                val ev = com.brow.browser.data.DirectDownloadEvent(media = item, title = title)
+                if (isPlaylist) {
+                    _addToPlaylistFlow.tryEmit(ev)
+                } else {
+                    _directDownloadFlow.tryEmit(ev)
+                }
             }
-            "directDownloadNotFound" -> {
+            "directDownloadNotFound", "addToPlaylistNotFound" -> {
+                val isPlaylist = json.optString("type") == "addToPlaylistNotFound"
                 val title = json.optString("title", "").ifBlank { "video" }
-                _directDownloadFlow.tryEmit(
-                    com.brow.browser.data.DirectDownloadEvent(media = null, title = title, notFound = true)
-                )
+                val ev = com.brow.browser.data.DirectDownloadEvent(media = null, title = title, notFound = true)
+                if (isPlaylist) {
+                    _addToPlaylistFlow.tryEmit(ev)
+                } else {
+                    _directDownloadFlow.tryEmit(ev)
+                }
             }
             "popupVideoPlayer" -> {
                 val url = json.optString("url", "")
@@ -497,6 +512,11 @@ class GeckoEngineManager(
             }
             "pageVideoPlaying" -> {
                 _pageVideoPlayingFlow.tryEmit(Unit)
+            }
+            "blankContextMenu" -> {
+                val pageUrl = json.optString("pageUrl", "")
+                val pageTitle = json.optString("pageTitle", "")
+                _blankContextMenuFlow.tryEmit(pageUrl to pageTitle)
             }
         }
     }
@@ -584,24 +604,70 @@ class GeckoEngineManager(
         pushConfigToExtension()
     }
 
-    fun setDesktopMode(enabled: Boolean) {
-        desktopMode = enabled
-        val uaMode = if (enabled) {
+    private fun normalizeDesktopHost(raw: String): String {
+        return raw.trim().lowercase()
+            .removePrefix("www.")
+            .removePrefix("m.")
+            .removePrefix("mobile.")
+    }
+
+    fun shouldUseDesktopForUrl(url: String?): Boolean {
+        if (desktopMode) return true
+        if (url.isNullOrBlank()) return false
+        val host = normalizeDesktopHost(BrowRepository.extractDomain(url))
+        if (host.isBlank() || host == "other") return false
+        return desktopDomains.any { host == it || host.endsWith(".$it") }
+    }
+
+    private fun applyDesktopModeToSession(session: GeckoSession, url: String?) {
+        val useDesktop = shouldUseDesktopForUrl(url)
+        val uaMode = if (useDesktop) {
             GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
         } else {
             GeckoSessionSettings.USER_AGENT_MODE_MOBILE
         }
-        val vpMode = if (enabled) {
+        val vpMode = if (useDesktop) {
             GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
         } else {
             GeckoSessionSettings.VIEWPORT_MODE_MOBILE
         }
-        sessions.values.forEach { session ->
-            try {
+        try {
+            if (session.settings.userAgentMode != uaMode) {
                 session.settings.userAgentMode = uaMode
-                session.settings.viewportMode = vpMode
-            } catch (_: Exception) {
             }
+            if (session.settings.viewportMode != vpMode) {
+                session.settings.viewportMode = vpMode
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun setDesktopMode(enabled: Boolean) {
+        desktopMode = enabled
+        sessions.forEach { (tabId, session) ->
+            applyDesktopModeToSession(session, sessionCurrentUrls[tabId])
+        }
+    }
+
+    fun setDesktopDomains(domains: Set<String>) {
+        desktopDomains = domains.map { normalizeDesktopHost(it) }.filter { it.isNotBlank() }.toSet()
+        sessions.forEach { (tabId, session) ->
+            applyDesktopModeToSession(session, sessionCurrentUrls[tabId])
+        }
+    }
+
+    fun syncVideoPosition(positionMs: Long, videoUrl: String, pageUrl: String) {
+        if (positionMs < 0L) return
+        try {
+            nativePort?.postMessage(
+                JSONObject().apply {
+                    put("type", "seekVideoPosition")
+                    put("positionMs", positionMs)
+                    put("videoUrl", videoUrl)
+                    put("pageUrl", pageUrl)
+                }
+            )
+        } catch (_: Exception) {
         }
     }
 
@@ -741,6 +807,7 @@ class GeckoEngineManager(
     fun getOrCreateSession(
         tabId: String,
         openImmediately: Boolean = true,
+        initialUrl: String? = null,
         onLocationChange: (url: String) -> Unit,
         onTitleChange: (title: String) -> Unit,
         onProgressChange: (progress: Int) -> Unit,
@@ -754,16 +821,22 @@ class GeckoEngineManager(
         onContextMenu: (linkUrl: String?, srcUrl: String?, title: String?) -> Unit,
         onFullScreenChange: (Boolean) -> Unit
     ): GeckoSession {
-        sessions[tabId]?.let { return it }
+        sessions[tabId]?.let { existing ->
+            if (!initialUrl.isNullOrBlank()) {
+                applyDesktopModeToSession(existing, initialUrl)
+            }
+            return existing
+        }
 
+        val initialDesktop = shouldUseDesktopForUrl(initialUrl)
         val sessionSettings = GeckoSessionSettings.Builder()
             .useTrackingProtection(true)
             .userAgentMode(
-                if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                if (initialDesktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
             )
             .viewportMode(
-                if (desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                if (initialDesktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                 else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
             )
             .build()
@@ -779,6 +852,7 @@ class GeckoEngineManager(
             ) {
                 if (!url.isNullOrBlank() && url != "about:blank") {
                     sessionCurrentUrls[tabId] = url
+                    applyDesktopModeToSession(session, url)
                     onLocationChange(url)
                 }
             }
@@ -814,6 +888,10 @@ class GeckoEngineManager(
                             )
                         )
                         return GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+                    // Apply per-site desktop/mobile user agent before main-frame navigation loads
+                    if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) {
+                        applyDesktopModeToSession(session, uri)
                     }
                 }
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
@@ -901,9 +979,7 @@ class GeckoEngineManager(
             ) {
                 val link = element.linkUri?.takeIf { it.isNotBlank() }
                 val src = element.srcUri?.takeIf { it.isNotBlank() }
-                if (link != null || src != null) {
-                    onContextMenu(link, src, element.title?.takeIf { it.isNotBlank() })
-                }
+                onContextMenu(link, src, element.title?.takeIf { it.isNotBlank() })
             }
 
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {

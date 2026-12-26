@@ -55,11 +55,14 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val adBlockedCount: StateFlow<Int> = geckoEngine.adBlockedCount
     val detectedMedia: StateFlow<List<DetectedMedia>> = geckoEngine.detectedMedia
     val downloads: StateFlow<List<DownloadTask>> = downloadManager.downloads
+    val playlists: StateFlow<List<String>> = downloadManager.playlists
+    val pendingDownloadIssue = downloadManager.pendingDownloadIssue
     val ublockState = geckoEngine.ublockState
     val adguardState = geckoEngine.adguardState
     val learnedAdDomains: StateFlow<Set<String>> = adBlockRuleStore.blockedDomains
     val blockPopups: StateFlow<Boolean> = adBlockRuleStore.blockPopups
     val allowedPopupOrigins: StateFlow<Set<String>> = adBlockRuleStore.allowedPopupOrigins
+    val blockedPopups: StateFlow<List<BlockedPopupEvent>> = adBlockRuleStore.blockedPopups
 
     private val _adBlockEnabled = MutableStateFlow(true)
     val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
@@ -149,10 +152,22 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _desktopMode = MutableStateFlow(browserPrefs.getBoolean("desktop_mode", false))
     val desktopMode: StateFlow<Boolean> = _desktopMode.asStateFlow()
 
+    private val _desktopSiteDomains = MutableStateFlow(
+        browserPrefs.getStringSet("desktop_site_domains", emptySet())?.toSet() ?: emptySet()
+    )
+    val desktopSiteDomains: StateFlow<Set<String>> = _desktopSiteDomains.asStateFlow()
+
     data class DirectDownloadPickerState(
         val media: DetectedMedia,
         val title: String,
         val variants: List<HlsVariant>
+    )
+
+    data class PlaylistDownloadPickerState(
+        val media: DetectedMedia,
+        val title: String,
+        val pageUrl: String,
+        val variants: List<HlsVariant> = emptyList()
     )
 
     data class SaveToListPromptState(
@@ -165,6 +180,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _directDownloadPicker = MutableStateFlow<DirectDownloadPickerState?>(null)
     val directDownloadPicker: StateFlow<DirectDownloadPickerState?> = _directDownloadPicker.asStateFlow()
+
+    private val _playlistDownloadPicker = MutableStateFlow<PlaylistDownloadPickerState?>(null)
+    val playlistDownloadPicker: StateFlow<PlaylistDownloadPickerState?> = _playlistDownloadPicker.asStateFlow()
 
     private val _saveToListPrompt = MutableStateFlow<SaveToListPromptState?>(null)
     val saveToListPrompt: StateFlow<SaveToListPromptState?> = _saveToListPrompt.asStateFlow()
@@ -188,6 +206,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         geckoEngine.setDesktopMode(_desktopMode.value)
+        geckoEngine.setDesktopDomains(_desktopSiteDomains.value)
         restorePersistedTabs()
 
         // Auto-persist open tabs & active tab state so tabs survive restarts and OTA upgrades
@@ -271,9 +290,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Surface blocked popups as an interactive banner (auto-dismisses after 7s)
+        // Surface blocked popups as an interactive banner (auto-dismisses after 7s) and record for Settings undo list
         viewModelScope.launch {
             geckoEngine.popupBlockedFlow.collect { event ->
+                adBlockRuleStore.recordBlockedPopup(event)
                 _lastBlockedPopup.value = event
                 popupDismissJob?.cancel()
                 popupDismissJob = launch {
@@ -340,16 +360,19 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                             variants = variants
                         )
                     } else {
-                        val chosenUrl = variants.firstOrNull()?.url ?: media.url
-                        val label = variants.firstOrNull()?.label ?: ""
-                        val name = if (label.isNotBlank()) "${title}_$label" else title
+                        val chosenVariant = variants.firstOrNull()
+                        val chosenUrl = chosenVariant?.url ?: media.url
+                        val qLabel = chosenVariant?.shortQuality ?: chosenVariant?.resolution ?: media.resolvedQualityLabel
+                        val name = if (!qLabel.isNullOrBlank()) "${title}_$qLabel" else title
                         downloadManager.startHlsDownload(
                             media = media,
                             variantUrl = chosenUrl,
                             customName = name,
+                            qualityLabel = qLabel,
                             fallbackPageUrl = pageUrl
                         )
-                        Toast.makeText(app, "Downloading $title...", Toast.LENGTH_SHORT).show()
+                        val qSuffix = if (!qLabel.isNullOrBlank()) " ($qLabel)" else ""
+                        Toast.makeText(app, "Downloading$qSuffix · $title", Toast.LENGTH_SHORT).show()
                     }
                 } else {
                     downloadManager.startDirectDownload(
@@ -357,7 +380,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                         customName = title,
                         fallbackPageUrl = pageUrl
                     )
-                    Toast.makeText(app, "Downloading $title...", Toast.LENGTH_SHORT).show()
+                    val qLabel = media.resolvedQualityLabel
+                    val qSuffix = if (!qLabel.isNullOrBlank()) " ($qLabel)" else ""
+                    Toast.makeText(app, "Downloading$qSuffix · $title", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -397,16 +422,140 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Long-press on blank space -> open page context menu (with Request desktop version)
+        viewModelScope.launch {
+            geckoEngine.blankContextMenuFlow.collect { (_, pageTitle) ->
+                if (!_showDashboard.value && _contextMenuData.value == null) {
+                    _contextMenuData.value = LinkContextMenuData(
+                        linkUrl = null,
+                        srcUrl = null,
+                        title = pageTitle.ifBlank { getActiveTab()?.title },
+                        isBlankPageMenu = true
+                    )
+                }
+            }
+        }
+
+        // Hovering Add to Playlist pill: resolve stream variants (if HLS) and show playlist picker
+        viewModelScope.launch {
+            geckoEngine.addToPlaylistFlow.collect { event ->
+                if (event.notFound || event.media == null) {
+                    Toast.makeText(
+                        app,
+                        "Play video for 1 second first so Brow can detect its stream",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@collect
+                }
+                val media = event.media
+                val active = getActiveTab()
+                val title = event.title.ifBlank { active?.title?.ifBlank { "video" } ?: "video" }
+                val pageUrl = media.pageUrl.ifBlank { active?.url ?: "" }
+                val variants = if (media.kind == MediaKind.HLS) {
+                    downloadManager.inspectHlsVariants(media, fallbackPageUrl = pageUrl).getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                _playlistDownloadPicker.value = PlaylistDownloadPickerState(
+                    media = media,
+                    title = title,
+                    pageUrl = pageUrl,
+                    variants = variants
+                )
+            }
+        }
+
         // Silent OTA check on startup
         checkForUpdates(silent = true)
+    }
+
+    fun openAddToPlaylistForMedia(media: DetectedMedia) {
+        val active = getActiveTab()
+        val title = active?.title?.ifBlank { media.fileNameHint } ?: media.fileNameHint
+        val pageUrl = media.pageUrl.ifBlank { active?.url ?: "" }
+        val cachedVariants = _hlsVariantsMap.value[media.id] ?: emptyList()
+        _playlistDownloadPicker.value = PlaylistDownloadPickerState(
+            media = media,
+            title = title,
+            pageUrl = pageUrl,
+            variants = cachedVariants
+        )
+        if (media.kind == MediaKind.HLS && cachedVariants.isEmpty()) {
+            viewModelScope.launch {
+                val variants = downloadManager.inspectHlsVariants(media, fallbackPageUrl = pageUrl).getOrDefault(emptyList())
+                if (variants.isNotEmpty()) {
+                    _hlsVariantsMap.update { it + (media.id to variants) }
+                    _playlistDownloadPicker.update { cur ->
+                        if (cur != null && cur.media.id == media.id) cur.copy(variants = variants) else cur
+                    }
+                }
+            }
+        }
+    }
+
+    fun confirmDownloadToPlaylist(playlistName: String, chosenVariant: HlsVariant? = null) {
+        val picker = _playlistDownloadPicker.value ?: return
+        val created = downloadManager.createPlaylist(playlistName)
+        if (created == null) {
+            Toast.makeText(app, "Enter a valid playlist name", Toast.LENGTH_SHORT).show()
+            return
+        }
+        _playlistDownloadPicker.value = null
+        val media = picker.media
+        if (media.kind == MediaKind.HLS) {
+            val v = chosenVariant ?: picker.variants.firstOrNull()
+            val targetUrl = v?.url ?: media.url
+            val qLabel = v?.shortQuality ?: v?.resolution ?: media.resolvedQualityLabel
+            val name = if (!qLabel.isNullOrBlank()) "${picker.title}_$qLabel" else picker.title
+            downloadManager.startHlsDownload(
+                media = media,
+                variantUrl = targetUrl,
+                customName = name,
+                qualityLabel = qLabel,
+                fallbackPageUrl = picker.pageUrl,
+                playlistName = created
+            )
+        } else {
+            downloadManager.startDirectDownload(
+                media = media,
+                customName = picker.title,
+                fallbackPageUrl = picker.pageUrl,
+                playlistName = created
+            )
+        }
+        Toast.makeText(app, "Downloading to \"$created\" playlist…", Toast.LENGTH_SHORT).show()
+    }
+
+    fun dismissPlaylistDownloadPicker() {
+        _playlistDownloadPicker.value = null
+    }
+
+    fun createPlaylist(name: String) {
+        val created = downloadManager.createPlaylist(name)
+        if (created != null) {
+            Toast.makeText(app, "Playlist \"$created\" created", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun deletePlaylist(name: String) {
+        downloadManager.deletePlaylist(name)
+        Toast.makeText(app, "Removed playlist \"$name\"", Toast.LENGTH_SHORT).show()
     }
 
     fun onPopupStartedPlaying() {
         geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)
     }
 
-    fun closePopupVideo() {
+    fun closePopupVideo(lastPositionMs: Long = 0L) {
+        val current = _popupVideo.value
         _popupVideo.value = null
+        if (current != null && lastPositionMs >= 0L) {
+            geckoEngine.syncVideoPosition(
+                positionMs = lastPositionMs,
+                videoUrl = current.url,
+                pageUrl = current.pageUrl
+            )
+        }
     }
 
     fun dismissDirectDownloadPicker() {
@@ -438,9 +587,73 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
         Toast.makeText(
             app,
-            if (enabled) "Desktop site enabled" else "Mobile site enabled",
+            if (enabled) "Desktop site enabled for all sites" else "Mobile site enabled",
             Toast.LENGTH_SHORT
         ).show()
+    }
+
+    private fun normalizeDesktopDomain(raw: String): String {
+        return raw.trim().lowercase()
+            .removePrefix("www.")
+            .removePrefix("m.")
+            .removePrefix("mobile.")
+    }
+
+    fun isCurrentSiteDesktop(): Boolean {
+        val active = getActiveTab() ?: return _desktopMode.value
+        return geckoEngine.shouldUseDesktopForUrl(active.url)
+    }
+
+    fun toggleDesktopForCurrentSite() {
+        val active = getActiveTab() ?: return
+        val domain = normalizeDesktopDomain(active.siteDomain.ifBlank { BrowRepository.extractDomain(active.url) })
+        if (domain.isBlank() || domain == "other") {
+            toggleDesktopMode(!_desktopMode.value)
+            return
+        }
+        val currentlyRemembered = _desktopSiteDomains.value.any { domain == it || domain.endsWith(".$it") }
+        val updated = if (currentlyRemembered) {
+            _desktopSiteDomains.value.filterNot { domain == it || domain.endsWith(".$it") }.toSet()
+        } else {
+            _desktopSiteDomains.value + domain
+        }
+        browserPrefs.edit().putStringSet("desktop_site_domains", updated).apply()
+        _desktopSiteDomains.value = updated
+        geckoEngine.setDesktopDomains(updated)
+        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        }
+        Toast.makeText(
+            app,
+            if (currentlyRemembered) "Mobile version restored for $domain" else "Desktop version remembered for $domain",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun removeDesktopSiteDomain(domain: String) {
+        val norm = normalizeDesktopDomain(domain)
+        val updated = _desktopSiteDomains.value - norm
+        browserPrefs.edit().putStringSet("desktop_site_domains", updated).apply()
+        _desktopSiteDomains.value = updated
+        geckoEngine.setDesktopDomains(updated)
+        val active = getActiveTab()
+        if (active != null && !_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            val activeNorm = normalizeDesktopDomain(active.siteDomain)
+            if (activeNorm == norm || activeNorm.endsWith(".$norm")) {
+                getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+            }
+        }
+        Toast.makeText(app, "Removed $norm from desktop sites", Toast.LENGTH_SHORT).show()
+    }
+
+    fun clearDesktopSiteDomains() {
+        browserPrefs.edit().remove("desktop_site_domains").apply()
+        _desktopSiteDomains.value = emptySet()
+        geckoEngine.setDesktopDomains(emptySet())
+        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        }
+        Toast.makeText(app, "Reset remembered desktop sites", Toast.LENGTH_SHORT).show()
     }
 
     fun onAppBackgrounded() {
@@ -489,6 +702,34 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         Toast.makeText(app, "Reset allowed popup sites", Toast.LENGTH_SHORT).show()
     }
 
+    fun removeAllowedPopupOrigin(domain: String) {
+        adBlockRuleStore.removeAllowedPopupOrigin(domain)
+        Toast.makeText(app, "Removed $domain from allowed popup sites", Toast.LENGTH_SHORT).show()
+    }
+
+    fun allowBlockedPopupEvent(event: BlockedPopupEvent) {
+        if (event.popupDomain.isNotBlank() && adBlockRuleStore.isUrlBlocked("https://${event.popupDomain}")) {
+            adBlockRuleStore.removeBlockedDomain(event.popupDomain)
+            geckoEngine.syncCustomBlockedDomains()
+        }
+        if (event.sourceDomain.isNotBlank()) {
+            adBlockRuleStore.allowPopupOrigin(event.sourceDomain)
+            Toast.makeText(app, "Popups allowed for ${event.sourceDomain}", Toast.LENGTH_SHORT).show()
+        } else if (event.popupDomain.isNotBlank()) {
+            Toast.makeText(app, "Unblocked ${event.popupDomain}", Toast.LENGTH_SHORT).show()
+        }
+        adBlockRuleStore.removeBlockedPopup(event)
+    }
+
+    fun removeBlockedPopupEvent(event: BlockedPopupEvent) {
+        adBlockRuleStore.removeBlockedPopup(event)
+    }
+
+    fun clearBlockedPopups() {
+        adBlockRuleStore.clearBlockedPopups()
+        Toast.makeText(app, "Cleared blocked popups list", Toast.LENGTH_SHORT).show()
+    }
+
     fun getActiveTab(): TabItem? {
         val id = _activeTabId.value ?: return null
         return _tabs.value.find { it.id == id }
@@ -532,6 +773,12 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleBlockPopups(enabled: Boolean) {
         adBlockRuleStore.setBlockPopups(enabled)
+    }
+
+    fun removeLearnedAdDomain(domain: String) {
+        adBlockRuleStore.removeBlockedDomain(domain)
+        geckoEngine.syncCustomBlockedDomains()
+        Toast.makeText(app, "Unblocked $domain", Toast.LENGTH_SHORT).show()
     }
 
     fun clearLearnedAdDomains() {
@@ -584,7 +831,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         _tabs.update { it + tab }
         _activeTabId.value = tabId
         _showDashboard.value = false
-        val session = ensureSession(tabId)
+        val session = ensureSession(tabId, initialUrl = url)
         session.loadUri(url)
         return tabId
     }
@@ -649,7 +896,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         _showDashboard.value = false
         // Do NOT open or call loadUri here — GeckoView requires an unopened GeckoSession from onNewSession
         // and opens/loads it internally while preserving window.opener for Google Sign-In / OAuth!
-        return ensureSession(tabId, openImmediately = false)
+        return ensureSession(tabId, openImmediately = false, initialUrl = cleanUrl.ifBlank { null })
     }
 
     fun openShortcutEditorForCurrentPage() {
@@ -685,7 +932,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val domain = BrowRepository.extractDomain(url)
         val tab = TabItem(id = tabId, url = url, title = domain, siteDomain = domain, isLoading = true)
         _tabs.update { it + tab }
-        val session = ensureSession(tabId)
+        val session = ensureSession(tabId, initialUrl = url)
         session.loadUri(url)
         Toast.makeText(app, "Opened in background · $domain", Toast.LENGTH_SHORT).show()
     }
@@ -709,7 +956,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             _tabs.update { list ->
                 list.map { if (it.id == currentId) it.copy(url = url, siteDomain = domain) else it }
             }
-            ensureSession(currentId).loadUri(url)
+            ensureSession(currentId, initialUrl = url).loadUri(url)
         }
     }
 
@@ -729,7 +976,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             if (vpnManager.isBlockingTraffic()) {
                 _pendingBlockedUrl.value = tab.url
             } else {
-                ensureSession(tabId).loadUri(tab.url)
+                ensureSession(tabId, initialUrl = tab.url).loadUri(tab.url)
             }
         }
     }
@@ -1009,20 +1256,23 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             customName = active?.title ?: "",
             fallbackPageUrl = active?.url ?: ""
         )
-        Toast.makeText(app, "Saving video…", Toast.LENGTH_SHORT).show()
+        val q = media.resolvedQualityLabel
+        Toast.makeText(app, if (!q.isNullOrBlank()) "Saving $q video…" else "Saving video…", Toast.LENGTH_SHORT).show()
     }
 
     fun downloadHls(media: DetectedMedia, variantUrl: String, label: String = "") {
         val active = getActiveTab()
         val baseTitle = active?.title?.ifBlank { "hls_video" } ?: "hls_video"
-        val name = if (label.isNotBlank()) "${baseTitle}_$label" else baseTitle
+        val cleanLabel = label.trim().takeIf { it.isNotBlank() && !it.equals("hls", ignoreCase = true) }
+        val name = if (cleanLabel != null) "${baseTitle}_$cleanLabel" else baseTitle
         downloadManager.startHlsDownload(
             media = media,
             variantUrl = variantUrl,
             customName = name,
+            qualityLabel = cleanLabel,
             fallbackPageUrl = active?.url ?: ""
         )
-        Toast.makeText(app, "Saving stream…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(app, if (cleanLabel != null) "Saving $cleanLabel stream…" else "Saving stream…", Toast.LENGTH_SHORT).show()
     }
 
     fun retryDownload(task: DownloadTask) = downloadManager.retryTask(task)
@@ -1031,6 +1281,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     fun clearFailedDownloads() = downloadManager.clearFailed()
     fun clearCompletedDownloads() = downloadManager.clearCompleted()
     fun openDownloadedVideo(task: DownloadTask) = downloadManager.openDownloadedVideo(task)
+    fun dismissDownloadIssue() = downloadManager.dismissDownloadIssue()
+    fun redownloadIssueTasks(tasks: List<DownloadTask>) = downloadManager.redownloadIssueTasks(tasks)
 
     fun checkForUpdates(silent: Boolean = false) {
         viewModelScope.launch {
@@ -1140,7 +1392,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                         if (vpnManager.isBlockingTraffic()) {
                             _pendingBlockedUrl.value = active.url
                         } else {
-                            ensureSession(active.id).loadUri(active.url)
+                            ensureSession(active.id, initialUrl = active.url).loadUri(active.url)
                         }
                     }
                 }
@@ -1149,10 +1401,15 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun ensureSession(tabId: String, openImmediately: Boolean = true): GeckoSession {
+    private fun ensureSession(
+        tabId: String,
+        openImmediately: Boolean = true,
+        initialUrl: String? = null
+    ): GeckoSession {
         return geckoEngine.getOrCreateSession(
             tabId = tabId,
             openImmediately = openImmediately,
+            initialUrl = initialUrl,
             onLocationChange = { newUrl ->
                 val newDomain = BrowRepository.extractDomain(newUrl)
                 _tabs.update { list ->
@@ -1209,7 +1466,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 _contextMenuData.value = LinkContextMenuData(
                     linkUrl = linkUrl,
                     srcUrl = srcUrl,
-                    title = title
+                    title = title ?: getActiveTab()?.title,
+                    isBlankPageMenu = linkUrl == null && srcUrl == null
                 )
             },
             onFullScreenChange = { fullScreen ->

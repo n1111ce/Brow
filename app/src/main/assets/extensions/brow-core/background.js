@@ -66,6 +66,17 @@ function connectNative() {
             p.postMessage({ type: "unmuteAutoMutedMedia" });
           } catch (e) {}
         });
+      } else if (msg.type === "seekVideoPosition") {
+        contentPorts.forEach((p) => {
+          try {
+            p.postMessage({
+              type: "seekVideoPosition",
+              positionMs: msg.positionMs,
+              videoUrl: msg.videoUrl || "",
+              pageUrl: msg.pageUrl || ""
+            });
+          } catch (e) {}
+        });
       } else if (msg.type === "browserFetch" && msg.reqId && msg.url) {
         handleBrowserFetch(msg.reqId, msg.url, msg.referer || "", !!msg.asBase64, msg.range || "");
       }
@@ -655,7 +666,10 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       tabId,
       frameId
     );
-  } else if (msg.type === "directVideoDownload") {
+  } else if (msg.type === "directVideoDownload" || msg.type === "addToPlaylistRequest") {
+    const isPlaylist = msg.type === "addToPlaylistRequest";
+    const nativeType = isPlaylist ? "addToPlaylistRequest" : "directDownloadRequest";
+    const notFoundType = isPlaylist ? "addToPlaylistNotFound" : "directDownloadNotFound";
     const directUrl = (msg.url && (msg.url.startsWith("http://") || msg.url.startsWith("https://"))) ? msg.url : "";
     const resolvedThumb = msg.poster || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "";
     if (directUrl) {
@@ -663,7 +677,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       const kind = classifyMediaUrl(directUrl, ct) || "VIDEO";
       const hdrs = recentHeaders.get(directUrl) || {};
       postToNative({
-        type: "directDownloadRequest",
+        type: nativeType,
         url: directUrl,
         kind: kind,
         contentType: ct,
@@ -681,20 +695,20 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         (tabId >= 0 ? tabLatestMedia.get(tabId) : null);
       if (matched && matched.url) {
         postToNative({
-          type: "directDownloadRequest",
+          type: nativeType,
           url: matched.url,
           kind: matched.kind || "HLS",
           contentType: matched.contentType || "",
           sizeBytes: matched.sizeBytes || -1,
           pageUrl: matched.pageUrl || msg.pageUrl || senderUrl || "",
           headers: matched.headers || {},
-          qualityLabel: matched.qualityLabel || "",
+          qualityLabel: msg.qualityLabel || matched.qualityLabel || "",
           thumbnailUrl: resolvedThumb || matched.thumbnailUrl || "",
           title: msg.title || ""
         });
       } else {
         postToNative({
-          type: "directDownloadNotFound",
+          type: notFoundType,
           title: msg.title || ""
         });
       }
@@ -738,5 +752,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     }
   } else if (msg.type === "pageVideoPlaying") {
     postToNative({ type: "pageVideoPlaying" });
+  } else if (msg.type === "blankContextMenu") {
+    postToNative({
+      type: "blankContextMenu",
+      pageUrl: msg.pageUrl || senderUrl || "",
+      pageTitle: msg.pageTitle || ""
+    });
   }
 });

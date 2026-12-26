@@ -30,10 +30,82 @@ class AdBlockRuleStore(context: Context) {
     )
     val allowedPopupOrigins: StateFlow<Set<String>> = _allowedPopupOrigins.asStateFlow()
 
+    private val _blockedPopups = MutableStateFlow(loadBlockedPopups())
+    val blockedPopups: StateFlow<List<BlockedPopupEvent>> = _blockedPopups.asStateFlow()
+
+    fun recordBlockedPopup(event: BlockedPopupEvent) {
+        if (event.popupDomain.isBlank() && event.popupUrl.isBlank()) return
+        val current = _blockedPopups.value
+        val deduped = current.filterNot {
+            it.popupDomain.equals(event.popupDomain, ignoreCase = true) &&
+                it.sourceDomain.equals(event.sourceDomain, ignoreCase = true)
+        }
+        val updated = (listOf(event) + deduped).take(50)
+        _blockedPopups.value = updated
+        saveBlockedPopups(updated)
+    }
+
+    fun removeBlockedPopup(event: BlockedPopupEvent) {
+        val updated = _blockedPopups.value.filterNot {
+            it.popupDomain.equals(event.popupDomain, ignoreCase = true) &&
+                it.sourceDomain.equals(event.sourceDomain, ignoreCase = true)
+        }
+        _blockedPopups.value = updated
+        saveBlockedPopups(updated)
+    }
+
+    fun clearBlockedPopups() {
+        _blockedPopups.value = emptyList()
+        prefs.edit().remove(KEY_BLOCKED_POPUPS).apply()
+    }
+
+    private fun loadBlockedPopups(): List<BlockedPopupEvent> {
+        return try {
+            val raw = prefs.getString(KEY_BLOCKED_POPUPS, null) ?: return emptyList()
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val url = obj.optString("popupUrl", "")
+                    val domain = obj.optString("popupDomain", "")
+                    val source = obj.optString("sourceDomain", "")
+                    if (domain.isNotBlank() || url.isNotBlank()) {
+                        add(BlockedPopupEvent(popupUrl = url, popupDomain = domain, sourceDomain = source))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveBlockedPopups(list: List<BlockedPopupEvent>) {
+        try {
+            val arr = org.json.JSONArray()
+            list.forEach { e ->
+                arr.put(
+                    org.json.JSONObject().apply {
+                        put("popupUrl", e.popupUrl)
+                        put("popupDomain", e.popupDomain)
+                        put("sourceDomain", e.sourceDomain)
+                    }
+                )
+            }
+            prefs.edit().putString(KEY_BLOCKED_POPUPS, arr.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
     fun allowPopupOrigin(domain: String) {
         val norm = normalizeHost(domain)
         if (norm.isBlank() || norm == "other") return
         val updated = _allowedPopupOrigins.value + norm
+        prefs.edit().putStringSet(KEY_ALLOWED_POPUP_ORIGINS, updated).apply()
+        _allowedPopupOrigins.value = updated
+    }
+
+    fun removeAllowedPopupOrigin(domain: String) {
+        val updated = _allowedPopupOrigins.value - normalizeHost(domain)
         prefs.edit().putStringSet(KEY_ALLOWED_POPUP_ORIGINS, updated).apply()
         _allowedPopupOrigins.value = updated
     }
@@ -101,5 +173,6 @@ class AdBlockRuleStore(context: Context) {
         private const val KEY_DOMAINS = "learned_ad_domains"
         private const val KEY_BLOCK_POPUPS = "block_cross_domain_popups"
         private const val KEY_ALLOWED_POPUP_ORIGINS = "allowed_popup_origins"
+        private const val KEY_BLOCKED_POPUPS = "blocked_popups_history_v1"
     }
 }

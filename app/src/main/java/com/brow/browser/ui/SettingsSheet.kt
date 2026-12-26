@@ -1,5 +1,6 @@
 package com.brow.browser.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +19,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,6 +32,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
@@ -43,10 +50,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.brow.browser.BuildConfig
 import com.brow.browser.data.AddonUiState
+import com.brow.browser.data.BlockedPopupEvent
 import com.brow.browser.data.UpdateInfo
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
@@ -88,8 +97,10 @@ fun SettingsSheet(
     allowBackgroundVideo: Boolean,
     disableInfiniteScroll: Boolean,
     desktopMode: Boolean,
-    learnedAdDomainsCount: Int,
-    allowedPopupOriginsCount: Int,
+    learnedAdDomains: Set<String>,
+    allowedPopupOrigins: Set<String>,
+    blockedPopups: List<BlockedPopupEvent>,
+    desktopSiteDomains: Set<String>,
     updateInfo: UpdateInfo?,
     otaProgress: Float?,
     otaStatusMessage: String?,
@@ -106,8 +117,15 @@ fun SettingsSheet(
     onToggleAllowBackgroundVideo: (Boolean) -> Unit,
     onToggleDisableInfiniteScroll: (Boolean) -> Unit,
     onToggleDesktopMode: (Boolean) -> Unit,
+    onRemoveLearnedAdDomain: (String) -> Unit,
     onClearLearnedAdDomains: () -> Unit,
+    onRemoveAllowedPopupOrigin: (String) -> Unit,
     onClearAllowedPopupOrigins: () -> Unit,
+    onAllowBlockedPopup: (BlockedPopupEvent) -> Unit,
+    onRemoveBlockedPopup: (BlockedPopupEvent) -> Unit,
+    onClearBlockedPopups: () -> Unit,
+    onRemoveDesktopSiteDomain: (String) -> Unit,
+    onClearDesktopSiteDomains: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onDebugSite: () -> Unit,
@@ -425,41 +443,31 @@ fun SettingsSheet(
                             )
                         }
 
-                        if (learnedAdDomainsCount > 0) {
-                            HorizontalDivider(color = SurfaceBorder)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Custom blocked domains ($learnedAdDomainsCount)",
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                                TextButton(onClick = onClearLearnedAdDomains) {
-                                    Text("Reset", color = AccentRed, fontSize = 12.sp)
-                                }
-                            }
-                        }
+                        HorizontalDivider(color = SurfaceBorder)
+                        ExpandableBlockedPopupsSection(
+                            blockedPopups = blockedPopups,
+                            onAllow = onAllowBlockedPopup,
+                            onRemove = onRemoveBlockedPopup,
+                            onClearAll = onClearBlockedPopups
+                        )
 
-                        if (allowedPopupOriginsCount > 0) {
-                            HorizontalDivider(color = SurfaceBorder)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Allowed popup sites ($allowedPopupOriginsCount)",
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                                TextButton(onClick = onClearAllowedPopupOrigins) {
-                                    Text("Reset", color = AccentRed, fontSize = 12.sp)
-                                }
-                            }
-                        }
+                        HorizontalDivider(color = SurfaceBorder)
+                        ExpandableDomainListSection(
+                            title = "Allowed popup sites",
+                            emptyText = "No sites allowed yet",
+                            domains = allowedPopupOrigins.sorted(),
+                            onRemoveDomain = onRemoveAllowedPopupOrigin,
+                            onResetAll = onClearAllowedPopupOrigins
+                        )
+
+                        HorizontalDivider(color = SurfaceBorder)
+                        ExpandableDomainListSection(
+                            title = "Custom blocked domains",
+                            emptyText = "No custom blocked domains",
+                            domains = learnedAdDomains.sorted(),
+                            onRemoveDomain = onRemoveLearnedAdDomain,
+                            onResetAll = onClearLearnedAdDomains
+                        )
                     }
                 }
             }
@@ -488,16 +496,16 @@ fun SettingsSheet(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Desktop Site",
+                                    "Desktop Site (All)",
                                     color = TextPrimary,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 14.sp
                                 )
                                 Text(
                                     if (desktopMode) {
-                                        "Requesting desktop layouts for web pages"
+                                        "Requesting desktop layouts for all web pages"
                                     } else {
-                                        "Request desktop layouts instead of mobile sites"
+                                        "Request desktop layouts globally (or long-press blank space per site)"
                                     },
                                     color = TextSecondary,
                                     fontSize = 12.sp
@@ -510,6 +518,19 @@ fun SettingsSheet(
                                 colors = browSwitchColors()
                             )
                         }
+
+                        HorizontalDivider(
+                            color = SurfaceBorder,
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        )
+
+                        ExpandableDomainListSection(
+                            title = "Remembered desktop sites",
+                            emptyText = "Long-press blank space on any page to request desktop version",
+                            domains = desktopSiteDomains.sorted(),
+                            onRemoveDomain = onRemoveDesktopSiteDomain,
+                            onResetAll = onClearDesktopSiteDomains
+                        )
 
                         HorizontalDivider(
                             color = SurfaceBorder,
@@ -785,6 +806,224 @@ private fun AddonToggleRow(
                 onCheckedChange = onToggle,
                 colors = browSwitchColors()
             )
+        }
+    }
+}
+
+@Composable
+private fun ExpandableDomainListSection(
+    title: String,
+    emptyText: String,
+    domains: List<String>,
+    onRemoveDomain: (String) -> Unit,
+    onResetAll: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "$title (${domains.size})",
+                    color = TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            if (domains.isNotEmpty()) {
+                TextButton(
+                    onClick = onResetAll,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(26.dp)
+                ) {
+                    Text("Reset", color = AccentRed, fontSize = 12.sp)
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+            ) {
+                if (domains.isEmpty()) {
+                    Text(
+                        text = emptyText,
+                        color = TextTertiary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(start = 24.dp, bottom = 4.dp)
+                    )
+                } else {
+                    domains.forEach { domain ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceSlate)
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = domain,
+                                color = TextPrimary,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { onRemoveDomain(domain) },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Undo $domain",
+                                    tint = AccentRed,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandableBlockedPopupsSection(
+    blockedPopups: List<BlockedPopupEvent>,
+    onAllow: (BlockedPopupEvent) -> Unit,
+    onRemove: (BlockedPopupEvent) -> Unit,
+    onClearAll: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Blocked popups (${blockedPopups.size})",
+                    color = TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            if (blockedPopups.isNotEmpty()) {
+                TextButton(
+                    onClick = onClearAll,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(26.dp)
+                ) {
+                    Text("Clear", color = AccentRed, fontSize = 12.sp)
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+            ) {
+                if (blockedPopups.isEmpty()) {
+                    Text(
+                        text = "No blocked popups recorded",
+                        color = TextTertiary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(start = 24.dp, bottom = 4.dp)
+                    )
+                } else {
+                    blockedPopups.forEach { event ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceSlate)
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = event.popupDomain.ifBlank { event.popupUrl },
+                                    color = TextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (event.sourceDomain.isNotBlank()) {
+                                    Text(
+                                        text = "from ${event.sourceDomain}",
+                                        color = TextTertiary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = { onAllow(event) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Text("Undo", color = AccentPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            IconButton(
+                                onClick = { onRemove(event) },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = TextTertiary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -548,7 +548,53 @@
     return "";
   }
 
+  function formatHeightAsQuality(h) {
+    if (!h || !isFinite(h) || h <= 0) return "";
+    if (h >= 2100) return "2160p";
+    if (h >= 1400 && h <= 1480) return "1440p";
+    if (h >= 1060 && h <= 1100) return "1080p";
+    if (h >= 700 && h <= 740) return "720p";
+    if (h >= 520 && h <= 560) return "540p";
+    if (h >= 460 && h <= 500) return "480p";
+    if (h >= 340 && h <= 380) return "360p";
+    if (h >= 220 && h <= 260) return "240p";
+    return Math.round(h) + "p";
+  }
+
+  function resolveVideoResolution(video) {
+    try {
+      if (video && video.videoHeight && video.videoHeight > 0) {
+        return formatHeightAsQuality(video.videoHeight);
+      }
+      const src = resolveDirectVideoSrc(video);
+      if (src) {
+        const fromReported = reported.get(src);
+        if (fromReported) return fromReported;
+        const inferred = inferQualityFromUrl(src);
+        if (inferred) return inferred;
+      }
+      const attrQ =
+        video.getAttribute("data-quality") ||
+        video.getAttribute("data-res") ||
+        video.getAttribute("label");
+      if (attrQ) return normalizeQuality(attrQ) || "";
+    } catch (e) {}
+    return "";
+  }
+
   const dismissedHoverVideos = new WeakSet();
+  let lastPopupVideo = null;
+
+  function updateSavePillLabel(dlBtn, video) {
+    if (!dlBtn || dlBtn.dataset.browSaving === "1") return;
+    const labelSpan = dlBtn.querySelector("span");
+    if (!labelSpan) return;
+    const res = resolveVideoResolution(video);
+    const nextText = res ? ("Save · " + res) : "Save";
+    if (labelSpan.textContent !== nextText) {
+      labelSpan.textContent = nextText;
+    }
+  }
 
   function createHoverDownloadButton(video) {
     const wrap = document.createElement("div");
@@ -632,7 +678,7 @@
       "display:inline-flex",
       "align-items:center",
       "justify-content:center",
-      "padding:6px 11px",
+      "padding:5px 9px",
       "border-radius:999px",
       "background:rgba(15,15,18,0.84)",
       "color:#F4F4F6",
@@ -654,7 +700,7 @@
     popupBtn.setAttribute("aria-label", "Open popup video");
     popupBtn.innerHTML =
       '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#F4F4F6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><rect x="2" y="3" width="20" height="14" rx="2"/><rect x="12" y="10" width="8" height="5" rx="1" fill="#F4F4F6"/></svg>' +
-      '<span style="margin-left:5px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:600;letter-spacing:-0.1px;white-space:nowrap">Popup</span>';
+      '<span style="margin-left:4px;font-family:system-ui,-apple-system,sans-serif;font-size:11.5px;font-weight:600;letter-spacing:-0.1px;white-space:nowrap">Popup</span>';
     popupBtn.style.cssText = baseBtnCss;
 
     const triggerPopup = (ev) => {
@@ -662,6 +708,7 @@
       ev.stopPropagation();
       ev.stopImmediatePropagation();
       if (Date.now() < suppressClickUntil) return;
+      lastPopupVideo = video;
       try { video.pause(); } catch (e) {}
       const url = resolveDirectVideoSrc(video);
       const isBlob = !url && (
@@ -691,14 +738,62 @@
     popupBtn.addEventListener("click", triggerPopup, true);
     popupBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); }, true);
 
-    // 2. Save (Download) button
+    // 2. Add to Playlist button
+    const playlistBtn = document.createElement("button");
+    playlistBtn.type = "button";
+    playlistBtn.className = "brow-hover-playlist-btn";
+    playlistBtn.setAttribute("aria-label", "Add to playlist");
+    playlistBtn.innerHTML =
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#F4F4F6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><line x1="3" y1="6" x2="15" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="11" y2="18"/><line x1="18" y1="14" x2="18" y2="20"/><line x1="15" y1="17" x2="21" y2="17"/></svg>' +
+      '<span style="margin-left:4px;font-family:system-ui,-apple-system,sans-serif;font-size:11.5px;font-weight:600;letter-spacing:-0.1px;white-space:nowrap">Add to playlist</span>';
+    playlistBtn.style.cssText = baseBtnCss;
+
+    const triggerAddToPlaylist = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      if (Date.now() < suppressClickUntil) return;
+      const url = resolveDirectVideoSrc(video);
+      const isBlob = !url && (
+        (video.currentSrc || "").startsWith("blob:") ||
+        (video.src || "").startsWith("blob:") ||
+        video.readyState >= 1
+      );
+      const poster = resolveVideoPoster(video);
+      const title = resolveVideoTitle(video);
+      const qualityLabel = resolveVideoResolution(video);
+      const labelSpan = playlistBtn.querySelector("span");
+      if (labelSpan) labelSpan.textContent = "Adding…";
+      setTimeout(() => {
+        if (labelSpan) labelSpan.textContent = "Add to playlist";
+      }, 1200);
+      try {
+        browser.runtime.sendMessage({
+          type: "addToPlaylistRequest",
+          url: url,
+          isBlob: isBlob,
+          poster: poster,
+          title: title,
+          qualityLabel: qualityLabel || "",
+          pageUrl: location.href
+        });
+      } catch (e) {}
+    };
+
+    playlistBtn.addEventListener("click", triggerAddToPlaylist, true);
+    playlistBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); }, true);
+
+    // 3. Save (Download) button
     const dlBtn = document.createElement("button");
     dlBtn.type = "button";
     dlBtn.className = "brow-hover-dl-btn";
     dlBtn.setAttribute("aria-label", "Save video");
+    const initRes = resolveVideoResolution(video);
     dlBtn.innerHTML =
       '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#F4F4F6" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
-      '<span style="margin-left:5px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:600;letter-spacing:-0.1px;white-space:nowrap">Save</span>';
+      '<span style="margin-left:4px;font-family:system-ui,-apple-system,sans-serif;font-size:11.5px;font-weight:600;letter-spacing:-0.1px;white-space:nowrap">' +
+      (initRes ? ("Save · " + initRes) : "Save") +
+      '</span>';
     dlBtn.style.cssText = baseBtnCss;
 
     const triggerDownload = (ev) => {
@@ -714,10 +809,13 @@
       );
       const poster = resolveVideoPoster(video);
       const title = resolveVideoTitle(video);
+      const qualityLabel = resolveVideoResolution(video);
       const labelSpan = dlBtn.querySelector("span");
-      if (labelSpan) labelSpan.textContent = "Saving…";
+      dlBtn.dataset.browSaving = "1";
+      if (labelSpan) labelSpan.textContent = qualityLabel ? ("Saving " + qualityLabel + "…") : "Saving…";
       setTimeout(() => {
-        if (labelSpan) labelSpan.textContent = "Save";
+        delete dlBtn.dataset.browSaving;
+        updateSavePillLabel(dlBtn, video);
       }, 1400);
       try {
         browser.runtime.sendMessage({
@@ -726,6 +824,7 @@
           isBlob: isBlob,
           poster: poster,
           title: title,
+          qualityLabel: qualityLabel || "",
           pageUrl: location.href
         });
       } catch (e) {}
@@ -735,6 +834,7 @@
     dlBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); }, true);
 
     wrap.appendChild(popupBtn);
+    wrap.appendChild(playlistBtn);
     wrap.appendChild(dlBtn);
     (document.body || document.documentElement).appendChild(wrap);
     return wrap;
@@ -782,38 +882,27 @@
         videoButtons.set(vid, btn);
       }
 
-      // Anchor above the video (or tightly wrapping player container) so pills sit strictly OUTSIDE above
-      let anchorTop = rect.top;
-      let anchorRight = rect.right;
-      try {
-        const parent = vid.parentElement;
-        if (parent && parent !== document.body && parent !== document.documentElement) {
-          const pRect = parent.getBoundingClientRect();
-          if (
-            pRect.width >= rect.width * 0.95 &&
-            pRect.width <= rect.width * 1.15 &&
-            pRect.height >= rect.height * 0.95 &&
-            pRect.height <= rect.height * 1.3 &&
-            pRect.top <= rect.top
-          ) {
-            anchorTop = pRect.top;
-            anchorRight = pRect.right;
-          }
-        }
-      } catch (e) {}
+      const dlBtn = btn.querySelector(".brow-hover-dl-btn");
+      if (dlBtn) updateSavePillLabel(dlBtn, vid);
 
+      // Position pills INSIDE the video frame (top-right corner with clean inset)
+      const inset = 8;
       btn.style.display = "inline-flex";
       const btnW = btn.offsetWidth || 168;
       const btnH = btn.offsetHeight || 30;
-      const topPx = anchorTop - btnH - 6;
 
-      // Never clamp pills downward inside the video; if scrolled above the viewport, hide cleanly
-      if (topPx + btnH < 0 || topPx > vh) {
+      let topPx = rect.top + inset;
+      if (topPx < inset && rect.bottom - btnH - inset >= inset) {
+        topPx = inset;
+      }
+      if (topPx < rect.top + 2 || topPx + btnH > rect.bottom - 2 || topPx + btnH < 0 || topPx > vh) {
         btn.style.display = "none";
         return;
       }
 
-      const leftPx = Math.max(8, Math.min(vw - btnW - 8, anchorRight - btnW));
+      const minLeft = Math.max(inset, rect.left + inset);
+      const maxLeft = Math.min(vw - btnW - inset, rect.right - btnW - inset);
+      const leftPx = maxLeft >= minLeft ? maxLeft : minLeft;
       btn.style.top = topPx + "px";
       btn.style.left = leftPx + "px";
     });
@@ -826,7 +915,7 @@
 
   // Capture-phase media events fire for all <video> elements in this frame
   let lastPlayNotifyMs = 0;
-  ["pause", "play", "playing", "loadedmetadata", "loadeddata", "emptied", "ended"].forEach((evtName) => {
+  ["pause", "play", "playing", "loadedmetadata", "loadeddata", "resize", "emptied", "ended"].forEach((evtName) => {
     document.addEventListener(evtName, (e) => {
       if (e.target && e.target.tagName === "VIDEO") {
         scheduleButtonUpdate();
@@ -865,7 +954,88 @@
     attributeFilter: ["poster"]
   });
 
-  // Connect every frame to background.js so pauseAllMedia stops video/audio in nested iframes too;
+  // =========================================================================
+  // 3. Long-Press on Blank Space -> Page Context Menu ("Request desktop version")
+  // =========================================================================
+  if (window === window.top) {
+    let lpTimer = null;
+    let lpStartX = 0;
+    let lpStartY = 0;
+
+    function isInteractiveOrMediaTarget(el) {
+      if (!el || el.nodeType !== 1) return false;
+      try {
+        if (el.closest(".brow-hover-dl-wrap")) return true;
+        if (el.closest("a[href], img, video, audio, input, textarea, select, button, [contenteditable='true'], [role='button'], [role='link']")) {
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    function cancelBlankLongPress() {
+      if (lpTimer) {
+        clearTimeout(lpTimer);
+        lpTimer = null;
+      }
+    }
+
+    document.addEventListener("touchstart", (e) => {
+      cancelBlankLongPress();
+      if (!e.touches || e.touches.length !== 1) return;
+      if (isInteractiveOrMediaTarget(e.target)) return;
+      lpStartX = e.touches[0].clientX;
+      lpStartY = e.touches[0].clientY;
+      lpTimer = setTimeout(() => {
+        lpTimer = null;
+        try {
+          const sel = window.getSelection ? String(window.getSelection()).trim() : "";
+          if (sel.length > 0) return;
+          browser.runtime.sendMessage({
+            type: "blankContextMenu",
+            pageUrl: location.href,
+            pageTitle: document.title || ""
+          });
+        } catch (err) {}
+      }, 520);
+    }, { capture: true, passive: true });
+
+    document.addEventListener("touchmove", (e) => {
+      if (!lpTimer || !e.touches || e.touches.length !== 1) {
+        cancelBlankLongPress();
+        return;
+      }
+      const dx = Math.abs(e.touches[0].clientX - lpStartX);
+      const dy = Math.abs(e.touches[0].clientY - lpStartY);
+      if (dx > 10 || dy > 10) {
+        cancelBlankLongPress();
+      }
+    }, { capture: true, passive: true });
+
+    document.addEventListener("touchend", cancelBlankLongPress, { capture: true, passive: true });
+    document.addEventListener("touchcancel", cancelBlankLongPress, { capture: true, passive: true });
+    window.addEventListener("scroll", cancelBlankLongPress, { capture: true, passive: true });
+  }
+
+  function applySeekToVideo(video, targetSec) {
+    if (!video || !isFinite(targetSec) || targetSec < 0) return;
+    try {
+      const doSeek = () => {
+        try {
+          const dur = video.duration;
+          const clamped = (isFinite(dur) && dur > 0) ? Math.min(targetSec, Math.max(0, dur - 0.25)) : targetSec;
+          video.currentTime = clamped;
+        } catch (e) {}
+      };
+      if (video.readyState >= 1) {
+        doSeek();
+      } else {
+        video.addEventListener("loadedmetadata", doSeek, { once: true });
+      }
+    } catch (e) {}
+  }
+
+  // Connect every frame to background.js so pauseAllMedia & seekVideoPosition reach nested iframes too;
   // only top frame responds to debugSite requests.
   try {
     const cPort = browser.runtime.connect({ name: "browContent" });
@@ -899,6 +1069,26 @@
             } catch (e) {}
           });
         } catch (e) {}
+      } else if (msg.type === "seekVideoPosition") {
+        const posMs = typeof msg.positionMs === "number" ? msg.positionMs : -1;
+        if (posMs < 0) return;
+        const targetSec = posMs / 1000;
+        let targetVideo = (lastPopupVideo && lastPopupVideo.isConnected) ? lastPopupVideo : null;
+        if (!targetVideo) {
+          const videos = Array.from(document.querySelectorAll("video"));
+          if (msg.videoUrl) {
+            targetVideo = videos.find((v) => {
+              const s = resolveDirectVideoSrc(v);
+              return s && s === msg.videoUrl;
+            }) || null;
+          }
+          if (!targetVideo && msg.pageUrl && location.href === msg.pageUrl) {
+            targetVideo = videos.find((v) => v.readyState >= 1 || v.currentSrc || v.src) || videos[0] || null;
+          }
+        }
+        if (targetVideo) {
+          applySeekToVideo(targetVideo, targetSec);
+        }
       } else if (msg.type === "debugSite" && window === window.top) {
         const report = buildAnonymizedDebugReport();
         cPort.postMessage({ type: "debugSiteResult", report: report });

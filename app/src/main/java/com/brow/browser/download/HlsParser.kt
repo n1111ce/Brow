@@ -7,7 +7,14 @@ data class HlsVariant(
     val bandwidth: Long,
     val resolution: String?,
     val url: String
-)
+) {
+    val shortQuality: String?
+        get() {
+            val res = resolution ?: return null
+            val height = res.lowercase().substringAfter("x", "").toIntOrNull()
+            return if (height != null && height > 0) "${height}p" else res
+        }
+}
 
 data class HlsKeyInfo(
     val method: String,
@@ -49,9 +56,16 @@ object HlsParser {
                     while (j < lines.size && lines[j].startsWith("#")) j++
                     if (j < lines.size) {
                         val variantUrl = resolveUrl(baseUrl, lines[j])
+                        val height = resolution?.lowercase()?.substringAfter("x", "")?.toIntOrNull()
                         val label = buildString {
-                            if (resolution != null) append(resolution) else append("Stream")
-                            if (bandwidth > 0) append(" (${bandwidth / 1000} kbps)")
+                            if (height != null && height > 0) {
+                                append("${height}p ($resolution)")
+                            } else if (resolution != null) {
+                                append(resolution)
+                            } else {
+                                append("Stream")
+                            }
+                            if (bandwidth > 0) append(" · ${bandwidth / 1000} kbps")
                         }
                         variants.add(HlsVariant(label, bandwidth, resolution, variantUrl))
                         i = j
