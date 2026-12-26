@@ -57,6 +57,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val downloads: StateFlow<List<DownloadTask>> = downloadManager.downloads
     val playlists: StateFlow<List<String>> = downloadManager.playlists
     val playlistExportState = downloadManager.exportState
+    val archivedVideos = downloadManager.archivedVideos
+    val archivedPlaylists = downloadManager.archivedPlaylists
     val pendingDownloadIssue = downloadManager.pendingDownloadIssue
     val ublockState = geckoEngine.ublockState
     val adguardState = geckoEngine.adguardState
@@ -568,6 +570,35 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelPlaylistExport() = downloadManager.cancelPlaylistExport()
 
     fun dismissPlaylistExport() = downloadManager.dismissPlaylistExport()
+
+    fun archiveVideo(task: DownloadTask, deleteOriginalFile: Boolean) {
+        downloadManager.archiveVideo(task, deleteOriginalFile)
+        val msg = if (deleteOriginalFile) {
+            "Archived & removed \"${task.title}\""
+        } else {
+            "Archived \"${task.title}\""
+        }
+        Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun archivePlaylist(playlistName: String, deleteOriginalFiles: Boolean) {
+        downloadManager.archivePlaylist(playlistName, deleteOriginalFiles)
+        val msg = if (deleteOriginalFiles) {
+            "Archived & removed playlist \"$playlistName\""
+        } else {
+            "Archived playlist \"$playlistName\""
+        }
+        Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun deleteArchivedVideo(entryId: String) = downloadManager.deleteArchivedVideo(entryId)
+
+    fun deleteArchivedPlaylist(entryId: String) = downloadManager.deleteArchivedPlaylist(entryId)
+
+    fun clearArchive() {
+        downloadManager.clearArchive()
+        Toast.makeText(app, "Archive cleared", Toast.LENGTH_SHORT).show()
+    }
 
     fun onPopupStartedPlaying() {
         geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)

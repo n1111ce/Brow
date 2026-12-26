@@ -89,6 +89,12 @@ class MediaDownloadManager(
     private val _playlists = MutableStateFlow<List<String>>(emptyList())
     val playlists: StateFlow<List<String>> = _playlists.asStateFlow()
 
+    private val _archivedVideos = MutableStateFlow<List<com.brow.browser.data.ArchivedVideoEntry>>(emptyList())
+    val archivedVideos: StateFlow<List<com.brow.browser.data.ArchivedVideoEntry>> = _archivedVideos.asStateFlow()
+
+    private val _archivedPlaylists = MutableStateFlow<List<com.brow.browser.data.ArchivedPlaylistEntry>>(emptyList())
+    val archivedPlaylists: StateFlow<List<com.brow.browser.data.ArchivedPlaylistEntry>> = _archivedPlaylists.asStateFlow()
+
     private val playlistExporter = PlaylistExporter(
         context = context.applicationContext,
         onExportSaved = { playlistName, outputFile, fileName, qualityLabel, width, height, durationMs ->
@@ -124,6 +130,7 @@ class MediaDownloadManager(
 
     init {
         _playlists.value = loadPlaylists()
+        loadArchiveState()
         restorePersistedDownloads()
     }
 
@@ -1572,5 +1579,254 @@ class MediaDownloadManager(
             out[i / 2] = ((Character.digit(hex[i], 16) shl 4) + Character.digit(hex[i + 1], 16)).toByte()
         }
         return out
+    }
+
+    // ── Video & Playlist Archive (lightweight metadata + local thumbnail snapshot) ──
+
+    fun archiveVideo(task: DownloadTask, deleteOriginalFile: Boolean) {
+        scope.launch {
+            val entry = buildArchivedVideoEntry(task)
+            _archivedVideos.update { current -> listOf(entry) + current }
+            saveArchiveState()
+            if (deleteOriginalFile) {
+                deleteSavedMediaFile(task.savedUri)
+                removeTask(task.id)
+            }
+        }
+    }
+
+    fun archivePlaylist(playlistName: String, deleteOriginalFiles: Boolean) {
+        val cleanName = playlistName.trim()
+        if (cleanName.isBlank()) return
+        scope.launch {
+            val tasksInPlaylist = _downloads.value.filter { it.playlistName == cleanName }
+            val archivedItems = tasksInPlaylist.map { buildArchivedVideoEntry(it) }
+            val plEntry = com.brow.browser.data.ArchivedPlaylistEntry(
+                id = UUID.randomUUID().toString(),
+                playlistName = cleanName,
+                archivedAt = System.currentTimeMillis(),
+                videos = archivedItems
+            )
+            _archivedPlaylists.update { current -> listOf(plEntry) + current }
+            saveArchiveState()
+            if (deleteOriginalFiles) {
+                tasksInPlaylist.forEach { t ->
+                    deleteSavedMediaFile(t.savedUri)
+                    removeTask(t.id)
+                }
+                deletePlaylist(cleanName)
+            }
+        }
+    }
+
+    fun deleteArchivedVideo(entryId: String) {
+        val removed = _archivedVideos.value.firstOrNull { it.id == entryId }
+        _archivedVideos.update { it.filterNot { e -> e.id == entryId } }
+        removed?.thumbnailPath?.let { path ->
+            try { File(path).delete() } catch (_: Exception) {}
+        }
+        saveArchiveState()
+    }
+
+    fun deleteArchivedPlaylist(entryId: String) {
+        val removed = _archivedPlaylists.value.firstOrNull { it.id == entryId }
+        _archivedPlaylists.update { it.filterNot { e -> e.id == entryId } }
+        removed?.videos?.forEach { v ->
+            v.thumbnailPath?.let { path ->
+                try { File(path).delete() } catch (_: Exception) {}
+            }
+        }
+        saveArchiveState()
+    }
+
+    fun clearArchive() {
+        _archivedVideos.value = emptyList()
+        _archivedPlaylists.value = emptyList()
+        saveArchiveState()
+        scope.launch {
+            try {
+                File(context.filesDir, "archive_thumbs").deleteRecursively()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun buildArchivedVideoEntry(task: DownloadTask): com.brow.browser.data.ArchivedVideoEntry {
+        val entryId = UUID.randomUUID().toString()
+        val thumbPath = captureAndSaveArchiveThumbnail(entryId, task.savedUri, task.thumbnailUrl)
+        val resolvedPage = task.pageUrl?.takeIf { it.isNotBlank() }
+            ?: task.sourceMedia?.pageUrl?.takeIf { it.isNotBlank() }
+            ?: task.url
+        return com.brow.browser.data.ArchivedVideoEntry(
+            id = entryId,
+            title = task.title,
+            videoUrl = task.url,
+            pageUrl = resolvedPage,
+            thumbnailPath = thumbPath,
+            thumbnailUrl = task.thumbnailUrl,
+            qualityLabel = task.qualityLabel,
+            durationMs = task.durationMs,
+            playlistName = task.playlistName,
+            archivedAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun captureAndSaveArchiveThumbnail(
+        entryId: String,
+        savedUri: String?,
+        remoteThumbUrl: String?
+    ): String? {
+        val dir = File(context.filesDir, "archive_thumbs").apply { mkdirs() }
+        val outFile = File(dir, "$entryId.jpg")
+        // 1. Try local video frame first
+        if (!savedUri.isNullOrBlank()) {
+            val bmp = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    context.contentResolver.loadThumbnail(Uri.parse(savedUri), android.util.Size(320, 180), null)
+                } else {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, Uri.parse(savedUri))
+                        retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } finally {
+                        try { retriever.release() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (bmp != null) {
+                return try {
+                    FileOutputStream(outFile).use { fos ->
+                        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, fos)
+                    }
+                    bmp.recycle()
+                    outFile.absolutePath
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+        // 2. Fallback: download remote thumbnail URL if available
+        if (!remoteThumbUrl.isNullOrBlank() && remoteThumbUrl.startsWith("http")) {
+            try {
+                val req = Request.Builder().url(remoteThumbUrl).build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bytes = resp.body?.bytes()
+                        if (bytes != null && bytes.isNotEmpty() && bytes.size < 2 * 1024 * 1024) {
+                            outFile.writeBytes(bytes)
+                            return outFile.absolutePath
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun deleteSavedMediaFile(savedUri: String?) {
+        if (savedUri.isNullOrBlank()) return
+        try {
+            val uri = Uri.parse(savedUri)
+            if (uri.scheme == "content") {
+                context.contentResolver.delete(uri, null, null)
+            } else if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                File(uri.path!!).delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun loadArchiveState() {
+        try {
+            val raw = prefs.getString("brow_media_archive_v1", null) ?: return
+            val root = org.json.JSONObject(raw)
+            val vidsArr = root.optJSONArray("videos") ?: org.json.JSONArray()
+            val vids = buildList {
+                for (i in 0 until vidsArr.length()) {
+                    val o = vidsArr.optJSONObject(i) ?: continue
+                    add(parseArchivedVideoJson(o))
+                }
+            }
+            val plsArr = root.optJSONArray("playlists") ?: org.json.JSONArray()
+            val pls = buildList {
+                for (i in 0 until plsArr.length()) {
+                    val o = plsArr.optJSONObject(i) ?: continue
+                    val itemsArr = o.optJSONArray("videos") ?: org.json.JSONArray()
+                    val items = buildList {
+                        for (j in 0 until itemsArr.length()) {
+                            val vo = itemsArr.optJSONObject(j) ?: continue
+                            add(parseArchivedVideoJson(vo))
+                        }
+                    }
+                    add(
+                        com.brow.browser.data.ArchivedPlaylistEntry(
+                            id = o.optString("id", UUID.randomUUID().toString()),
+                            playlistName = o.optString("playlistName", "Playlist"),
+                            archivedAt = o.optLong("archivedAt", 0L),
+                            videos = items
+                        )
+                    )
+                }
+            }
+            _archivedVideos.value = vids
+            _archivedPlaylists.value = pls
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun saveArchiveState() {
+        try {
+            val root = org.json.JSONObject()
+            val vidsArr = org.json.JSONArray()
+            _archivedVideos.value.forEach { vidsArr.put(toArchivedVideoJson(it)) }
+            root.put("videos", vidsArr)
+
+            val plsArr = org.json.JSONArray()
+            _archivedPlaylists.value.forEach { pl ->
+                val po = org.json.JSONObject()
+                po.put("id", pl.id)
+                po.put("playlistName", pl.playlistName)
+                po.put("archivedAt", pl.archivedAt)
+                val itemsArr = org.json.JSONArray()
+                pl.videos.forEach { itemsArr.put(toArchivedVideoJson(it)) }
+                po.put("videos", itemsArr)
+                plsArr.put(po)
+            }
+            root.put("playlists", plsArr)
+            prefs.edit().putString("brow_media_archive_v1", root.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun toArchivedVideoJson(v: com.brow.browser.data.ArchivedVideoEntry): org.json.JSONObject {
+        return org.json.JSONObject().apply {
+            put("id", v.id)
+            put("title", v.title)
+            put("videoUrl", v.videoUrl)
+            put("pageUrl", v.pageUrl)
+            put("thumbnailPath", v.thumbnailPath ?: "")
+            put("thumbnailUrl", v.thumbnailUrl ?: "")
+            put("qualityLabel", v.qualityLabel ?: "")
+            put("durationMs", v.durationMs)
+            put("playlistName", v.playlistName ?: "")
+            put("archivedAt", v.archivedAt)
+        }
+    }
+
+    private fun parseArchivedVideoJson(o: org.json.JSONObject): com.brow.browser.data.ArchivedVideoEntry {
+        return com.brow.browser.data.ArchivedVideoEntry(
+            id = o.optString("id", UUID.randomUUID().toString()),
+            title = o.optString("title", "Video"),
+            videoUrl = o.optString("videoUrl", ""),
+            pageUrl = o.optString("pageUrl", ""),
+            thumbnailPath = o.optString("thumbnailPath", "").ifBlank { null },
+            thumbnailUrl = o.optString("thumbnailUrl", "").ifBlank { null },
+            qualityLabel = o.optString("qualityLabel", "").ifBlank { null },
+            durationMs = o.optLong("durationMs", 0L),
+            playlistName = o.optString("playlistName", "").ifBlank { null },
+            archivedAt = o.optLong("archivedAt", 0L)
+        )
     }
 }

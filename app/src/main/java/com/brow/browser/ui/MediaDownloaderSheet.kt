@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
@@ -143,6 +144,8 @@ fun MediaDownloaderSheet(
     ) -> Unit,
     onCancelPlaylistExport: () -> Unit,
     onDismissPlaylistExport: () -> Unit,
+    onArchiveVideo: (DownloadTask, deleteOriginalFile: Boolean) -> Unit,
+    onArchivePlaylist: (String, deleteOriginalFiles: Boolean) -> Unit,
     onRetryTask: (DownloadTask) -> Unit,
     onCancelTask: (String) -> Unit,
     onRemoveTask: (String) -> Unit,
@@ -156,6 +159,8 @@ fun MediaDownloaderSheet(
     var activeFilter by remember { mutableStateOf(DownloadFilter.ALL) }
     var selectedPlaylist by remember { mutableStateOf<String?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var archiveVideoPrompt by remember { mutableStateOf<DownloadTask?>(null) }
+    var archivePlaylistPrompt by remember { mutableStateOf<String?>(null) }
 
     // Playlist detail state: Sort, Multi-select Move, and Export dialog
     var playlistSortMode by remember(selectedPlaylist) { mutableStateOf(PlaylistSortMode.NEWEST) }
@@ -570,6 +575,7 @@ fun MediaDownloaderSheet(
                         items(filteredDownloads, key = { it.id }) { task ->
                             DownloadTaskCard(
                                 task = task,
+                                onArchive = { archiveVideoPrompt = task },
                                 onRetry = { onRetryTask(task) },
                                 onCancel = { onCancelTask(task.id) },
                                 onRemove = { onRemoveTask(task.id) },
@@ -837,6 +843,18 @@ fun MediaDownloaderSheet(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            IconButton(
+                                onClick = { archivePlaylistPrompt = activePl },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Archive,
+                                    contentDescription = "Archive playlist",
+                                    tint = AccentGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -1166,6 +1184,7 @@ fun MediaDownloaderSheet(
                                             selectedTaskIds = setOf(task.id)
                                         }
                                     },
+                                    onArchive = { archiveVideoPrompt = task },
                                     onRetry = { onRetryTask(task) },
                                     onCancel = { onCancelTask(task.id) },
                                     onRemove = { onRemoveTask(task.id) },
@@ -1475,6 +1494,98 @@ fun MediaDownloaderSheet(
             }
         )
     }
+
+    // Archive Single Video Dialog
+    archiveVideoPrompt?.let { taskToArchive ->
+        AlertDialog(
+            onDismissRequest = { archiveVideoPrompt = null },
+            containerColor = SurfaceSlate,
+            title = { Text("Archive Video", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Saves thumbnail, title, and source link of \"${taskToArchive.title}\" in Settings → Archive.",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = {
+                            onArchiveVideo(taskToArchive, true)
+                            archiveVideoPrompt = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = BgObsidian),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Archive & Delete Video File", fontWeight = FontWeight.Bold)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            onArchiveVideo(taskToArchive, false)
+                            archiveVideoPrompt = null
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Archive & Keep Video File", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { archiveVideoPrompt = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // Archive Playlist Dialog
+    archivePlaylistPrompt?.let { plToArchive ->
+        val plCount = downloads.count { it.playlistName == plToArchive }
+        AlertDialog(
+            onDismissRequest = { archivePlaylistPrompt = null },
+            containerColor = SurfaceSlate,
+            title = { Text("Archive Playlist", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Saves thumbnails, titles, and source links for all $plCount video${if (plCount == 1) "" else "s"} in \"$plToArchive\" under Settings → Archive.",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = {
+                            onArchivePlaylist(plToArchive, true)
+                            archivePlaylistPrompt = null
+                            selectedPlaylist = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = BgObsidian),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Archive & Delete Playlist Files", fontWeight = FontWeight.Bold)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            onArchivePlaylist(plToArchive, false)
+                            archivePlaylistPrompt = null
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Archive & Keep Playlist Files", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { archivePlaylistPrompt = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1486,6 +1597,7 @@ private fun DownloadTaskCard(
     similarityTag: String? = null,
     onToggleSelect: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
+    onArchive: (() -> Unit)? = null,
     onRetry: () -> Unit,
     onCancel: () -> Unit,
     onRemove: () -> Unit,
@@ -1665,6 +1777,11 @@ private fun DownloadTaskCard(
                     if (task.status == DownloadStatus.COMPLETED && task.savedUri != null) {
                         IconButton(onClick = onPlay, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                        }
+                        if (onArchive != null) {
+                            IconButton(onClick = onArchive, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.Archive, contentDescription = "Archive", tint = AccentGold, modifier = Modifier.size(17.dp))
+                            }
                         }
                     }
                     if (isIssue) {

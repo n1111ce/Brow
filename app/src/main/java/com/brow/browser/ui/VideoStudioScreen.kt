@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckBox
@@ -142,6 +143,8 @@ fun VideoStudioScreen(
     onStartPlaylistExport: (String, List<DownloadTask>, ExportAspectRatio, ExportQuality, ExportBitrateTier) -> Unit,
     onCancelPlaylistExport: () -> Unit,
     onDismissPlaylistExport: () -> Unit,
+    onArchiveVideo: (DownloadTask, deleteOriginalFile: Boolean) -> Unit,
+    onArchivePlaylist: (String, deleteOriginalFiles: Boolean) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -173,6 +176,8 @@ fun VideoStudioScreen(
     var newPlaylistName by remember { mutableStateOf("") }
     var showMoveDialog by remember { mutableStateOf(false) }
     var moveNewPlaylistName by remember { mutableStateOf("") }
+    var archiveVideoPrompt by remember { mutableStateOf<DownloadTask?>(null) }
+    var archivePlaylistPrompt by remember { mutableStateOf<String?>(null) }
 
     // Production / Export settings + live crop preview state
     var chosenAspect by remember { mutableStateOf(ExportAspectRatio.RATIO_16_9) }
@@ -890,6 +895,19 @@ fun VideoStudioScreen(
                                                 fontSize = 11.sp
                                             )
                                         }
+                                        if (activeScope != SCOPE_ALL) {
+                                            IconButton(
+                                                onClick = { archivePlaylistPrompt = activeScope },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Archive,
+                                                    contentDescription = "Archive playlist",
+                                                    tint = AccentGold,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
                                         Icon(
                                             imageVector = if (detailsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                             contentDescription = "Toggle details",
@@ -1081,7 +1099,8 @@ fun VideoStudioScreen(
                                     onLongClick = {
                                         selectionMode = true
                                         selectedTaskIds = selectedTaskIds + task.id
-                                    }
+                                    },
+                                    onArchive = { archiveVideoPrompt = task }
                                 )
                             }
                         }
@@ -1515,6 +1534,98 @@ fun VideoStudioScreen(
             }
         )
     }
+
+    // Archive Single Video Dialog
+    archiveVideoPrompt?.let { taskToArchive ->
+        AlertDialog(
+            onDismissRequest = { archiveVideoPrompt = null },
+            containerColor = SurfaceSlate,
+            title = { Text("Archive Video", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Saves thumbnail, title, and source link of \"${taskToArchive.title}\" in Settings → Archive.",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = {
+                            onArchiveVideo(taskToArchive, true)
+                            archiveVideoPrompt = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = BgObsidian),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Archive & Delete Video File", fontWeight = FontWeight.Bold)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            onArchiveVideo(taskToArchive, false)
+                            archiveVideoPrompt = null
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Archive & Keep Video File", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { archiveVideoPrompt = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // Archive Playlist Dialog
+    archivePlaylistPrompt?.let { plToArchive ->
+        val plCount = allPlayable.count { it.playlistName == plToArchive }
+        AlertDialog(
+            onDismissRequest = { archivePlaylistPrompt = null },
+            containerColor = SurfaceSlate,
+            title = { Text("Archive Playlist", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Saves thumbnails, titles, and source links for all $plCount video${if (plCount == 1) "" else "s"} in \"$plToArchive\" under Settings → Archive.",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = {
+                            onArchivePlaylist(plToArchive, true)
+                            archivePlaylistPrompt = null
+                            activeScope = SCOPE_ALL
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = BgObsidian),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Archive & Delete Playlist Files", fontWeight = FontWeight.Bold)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            onArchivePlaylist(plToArchive, false)
+                            archivePlaylistPrompt = null
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Archive & Keep Playlist Files", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { archivePlaylistPrompt = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1550,7 +1661,8 @@ private fun StudioVideoRow(
     isSelected: Boolean,
     similarityBadge: String?,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onArchive: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(
@@ -1662,6 +1774,16 @@ private fun StudioVideoRow(
                             )
                         }
                     }
+                }
+            }
+            if (!selectionMode) {
+                IconButton(onClick = onArchive, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Archive,
+                        contentDescription = "Archive video",
+                        tint = AccentGold,
+                        modifier = Modifier.size(17.dp)
+                    )
                 }
             }
         }

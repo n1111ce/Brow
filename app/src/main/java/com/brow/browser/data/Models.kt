@@ -142,6 +142,26 @@ data class PlaylistExportState(
     val outputUri: String? = null
 )
 
+data class ArchivedVideoEntry(
+    val id: String,
+    val title: String,
+    val videoUrl: String,
+    val pageUrl: String,
+    val thumbnailPath: String? = null,
+    val thumbnailUrl: String? = null,
+    val qualityLabel: String? = null,
+    val durationMs: Long = 0L,
+    val playlistName: String? = null,
+    val archivedAt: Long = System.currentTimeMillis()
+)
+
+data class ArchivedPlaylistEntry(
+    val id: String,
+    val playlistName: String,
+    val archivedAt: Long = System.currentTimeMillis(),
+    val videos: List<ArchivedVideoEntry>
+)
+
 enum class DownloadIssueKind {
     CORRUPTED, STOPPED
 }

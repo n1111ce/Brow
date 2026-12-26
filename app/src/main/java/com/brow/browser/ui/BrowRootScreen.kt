@@ -146,6 +146,8 @@ fun BrowRootScreen(
     val playlistDownloadPicker by viewModel.playlistDownloadPicker.collectAsState()
     val saveToListPrompt by viewModel.saveToListPrompt.collectAsState()
     val playlistExportState by viewModel.playlistExportState.collectAsState()
+    val archivedVideos by viewModel.archivedVideos.collectAsState()
+    val archivedPlaylists by viewModel.archivedPlaylists.collectAsState()
     val popupVideo by viewModel.popupVideo.collectAsState()
     val popupExternalPauseToken by viewModel.popupExternalPauseToken.collectAsState()
     val isAppInBackground by viewModel.isAppInBackground.collectAsState()
@@ -756,6 +758,8 @@ fun BrowRootScreen(
             },
             onCancelPlaylistExport = { viewModel.cancelPlaylistExport() },
             onDismissPlaylistExport = { viewModel.dismissPlaylistExport() },
+            onArchiveVideo = { task, del -> viewModel.archiveVideo(task, del) },
+            onArchivePlaylist = { pl, del -> viewModel.archivePlaylist(pl, del) },
             onClose = { showVideoStudio = false }
         )
     }
@@ -795,6 +799,8 @@ fun BrowRootScreen(
             },
             onCancelPlaylistExport = { viewModel.cancelPlaylistExport() },
             onDismissPlaylistExport = { viewModel.dismissPlaylistExport() },
+            onArchiveVideo = { task, del -> viewModel.archiveVideo(task, del) },
+            onArchivePlaylist = { pl, del -> viewModel.archivePlaylist(pl, del) },
             onRetryTask = { viewModel.retryDownload(it) },
             onCancelTask = { viewModel.cancelDownload(it) },
             onRemoveTask = { viewModel.removeDownload(it) },
@@ -821,6 +827,8 @@ fun BrowRootScreen(
             allowedPopupOrigins = allowedPopupOrigins,
             blockedPopups = blockedPopups,
             desktopSiteDomains = desktopSiteDomains,
+            archivedVideos = archivedVideos,
+            archivedPlaylists = archivedPlaylists,
             updateInfo = updateInfo,
             otaProgress = otaProgress,
             otaStatusMessage = otaStatusMessage,
@@ -846,6 +854,11 @@ fun BrowRootScreen(
             onClearBlockedPopups = { viewModel.clearBlockedPopups() },
             onRemoveDesktopSiteDomain = { viewModel.removeDesktopSiteDomain(it) },
             onClearDesktopSiteDomains = { viewModel.clearDesktopSiteDomains() },
+            onOpenArchivedUrl = { url -> viewModel.openUrlInActiveOrNewTab(url) },
+            onCopyArchivedUrl = { url -> viewModel.copyUrlToClipboard(url) },
+            onDeleteArchivedVideo = { viewModel.deleteArchivedVideo(it) },
+            onDeleteArchivedPlaylist = { viewModel.deleteArchivedPlaylist(it) },
+            onClearArchive = { viewModel.clearArchive() },
             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
             onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
             onDebugSite = {
