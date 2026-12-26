@@ -258,13 +258,18 @@ class LocalWifiSyncManager(
                     .url("http://$cleanHost:$port/pair")
                     .post(reqJson.toString().toRequestBody(JSON_MEDIA_TYPE))
                     .build()
-                wifiHttpClient().newCall(req).execute().use { resp ->
-                    val bodyStr = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
+                val resp = try {
+                    wifiHttpClient().newCall(req).execute()
+                } catch (_: Exception) {
+                    http.newCall(req).execute()
+                }
+                resp.use { r ->
+                    val bodyStr = r.body?.string().orEmpty()
+                    if (!r.isSuccessful) {
                         val err = try {
-                            JSONObject(bodyStr).optString("error", "Pairing failed (${resp.code})")
+                            JSONObject(bodyStr).optString("error", "Pairing failed (${r.code})")
                         } catch (_: Exception) {
-                            "Pairing failed (${resp.code})"
+                            "Pairing failed (${r.code})"
                         }
                         _state.update { it.copy(lastPairingFeedback = err, lastPairingIsError = true) }
                         onResult(false, err)
@@ -295,9 +300,16 @@ class LocalWifiSyncManager(
                     syncWithPairedDevice(peer, cleanHost, port)
                 }
             } catch (e: Exception) {
-                val errMsg = "Could not reach $cleanHost:$port. Make sure both devices are on the same Wi-Fi (if VPN is active, reconnect VPN or pause it briefly)."
-                _state.update { it.copy(lastPairingFeedback = errMsg, lastPairingIsError = true) }
-                onResult(false, errMsg)
+                val hint = when (e) {
+                    is java.net.SocketTimeoutException ->
+                        "Timed out reaching $cleanHost:$port. Your Wi-Fi router likely has AP/Client Isolation enabled (blocks device-to-device traffic), or VPN is on the other device."
+                    is java.net.ConnectException ->
+                        "Connection refused by $cleanHost:$port. Keep the other device awake and tap Show QR again."
+                    else ->
+                        "Could not reach $cleanHost:$port (${e.javaClass.simpleName}: ${e.message ?: "network error"})."
+                }
+                _state.update { it.copy(lastPairingFeedback = hint, lastPairingIsError = true) }
+                onResult(false, hint)
             }
         }
     }
@@ -556,7 +568,10 @@ class LocalWifiSyncManager(
         serverJob?.cancel()
         serverJob = scope.launch {
             try {
-                val ss = ServerSocket(0)
+                val ss = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(java.net.InetSocketAddress("0.0.0.0", 0), 50)
+                }
                 serverSocket = ss
                 val port = ss.localPort
                 val localIp = findLocalIpv4()
