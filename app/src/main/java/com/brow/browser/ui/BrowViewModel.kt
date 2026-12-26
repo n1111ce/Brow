@@ -60,6 +60,15 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val archivedVideos = downloadManager.archivedVideos
     val archivedPlaylists = downloadManager.archivedPlaylists
     val pendingDownloadIssue = downloadManager.pendingDownloadIssue
+
+    private val wifiSyncManager = com.brow.browser.sync.LocalWifiSyncManager(
+        context = app,
+        buildLocalSyncPayload = { buildLocalSyncPayload() },
+        applyRemoteSyncPayload = { payload, peerId, peerName ->
+            applyRemoteSyncPayload(payload, peerId, peerName)
+        }
+    )
+    val wifiSyncState = wifiSyncManager.state
     val ublockState = geckoEngine.ublockState
     val adguardState = geckoEngine.adguardState
     val learnedAdDomains: StateFlow<Set<String>> = adBlockRuleStore.blockedDomains
@@ -1539,5 +1548,202 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         )
+    }
+
+    // ── Local Wi-Fi Auto-Sync ───────────────────────────────────────────────
+
+    fun toggleWifiSync(enabled: Boolean) {
+        wifiSyncManager.setEnabled(enabled)
+    }
+
+    fun startWifiPairing() {
+        val code = wifiSyncManager.startPairingMode()
+        Toast.makeText(app, "Pairing code: $code", Toast.LENGTH_SHORT).show()
+    }
+
+    fun cancelWifiPairing() {
+        wifiSyncManager.cancelPairingMode()
+    }
+
+    fun pairWifiPeer(host: String, port: Int, code: String) {
+        wifiSyncManager.pairWithPeer(host, port, code) { _, message ->
+            viewModelScope.launch {
+                Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun syncWifiNow(deviceId: String? = null) {
+        wifiSyncManager.syncNow(deviceId)
+    }
+
+    fun unpairWifiDevice(deviceId: String) {
+        wifiSyncManager.unpairDevice(deviceId)
+        Toast.makeText(app, "Device unpaired", Toast.LENGTH_SHORT).show()
+    }
+
+    fun refreshWifiSyncMetrics() {
+        wifiSyncManager.refreshMetrics()
+    }
+
+    private fun buildLocalSyncPayload(): org.json.JSONObject {
+        val root = org.json.JSONObject()
+
+        // 1. Shortcuts, custom lists & saved links
+        val sitesArr = org.json.JSONArray()
+        sitesWithLinks.value.forEach { swl ->
+            val listNameById = swl.lists.associate { it.id to it.name }
+            val listNamesArr = org.json.JSONArray()
+            swl.lists.forEach { listNamesArr.put(it.name) }
+
+            val linksArr = org.json.JSONArray()
+            swl.links.forEach { link ->
+                linksArr.put(
+                    org.json.JSONObject().apply {
+                        put("url", link.url)
+                        put("title", link.title)
+                        put("listName", link.listId?.let { listNameById[it] } ?: "")
+                        put("thumbnailUrl", link.thumbnailUrl ?: "")
+                    }
+                )
+            }
+            sitesArr.put(
+                org.json.JSONObject().apply {
+                    put("domain", swl.site.domain)
+                    put("displayName", swl.site.displayName)
+                    put("homepageUrl", swl.site.homepageUrl)
+                    put("lists", listNamesArr)
+                    put("links", linksArr)
+                }
+            )
+        }
+        root.put("sites", sitesArr)
+
+        // 2. Playlists, downloaded video metadata, archive & compressed thumbnails
+        root.put("media", downloadManager.exportSyncMediaJson())
+
+        // 3. Open tabs (shared as "Tabs from other devices")
+        val tabsArr = org.json.JSONArray()
+        _tabs.value.forEach { t ->
+            if (t.url.isNotBlank()) {
+                tabsArr.put(
+                    org.json.JSONObject().apply {
+                        put("url", t.url)
+                        put("title", t.title)
+                        put("siteDomain", t.siteDomain)
+                    }
+                )
+            }
+        }
+        root.put("tabs", tabsArr)
+
+        // 4. Remembered desktop sites
+        val desktopArr = org.json.JSONArray()
+        _desktopSiteDomains.value.forEach { desktopArr.put(it) }
+        root.put("desktopSites", desktopArr)
+
+        return root
+    }
+
+    private suspend fun applyRemoteSyncPayload(
+        payload: org.json.JSONObject,
+        peerDeviceId: String,
+        peerDeviceName: String
+    ): String {
+        var addedLinks = 0
+
+        // 1. Merge shortcuts, lists & saved links
+        val sitesArr = payload.optJSONArray("sites")
+        if (sitesArr != null) {
+            for (i in 0 until sitesArr.length()) {
+                val so = sitesArr.optJSONObject(i) ?: continue
+                val domain = so.optString("domain", "")
+                if (domain.isBlank()) continue
+                val displayName = so.optString("displayName", domain)
+                val homepageUrl = so.optString("homepageUrl", "https://$domain")
+                val listsJson = so.optJSONArray("lists")
+                val listNames = buildList {
+                    if (listsJson != null) {
+                        for (j in 0 until listsJson.length()) {
+                            val n = listsJson.optString(j, "").trim()
+                            if (n.isNotBlank()) add(n)
+                        }
+                    }
+                }
+                val linksJson = so.optJSONArray("links")
+                val links = buildList {
+                    if (linksJson != null) {
+                        for (j in 0 until linksJson.length()) {
+                            val lo = linksJson.optJSONObject(j) ?: continue
+                            val u = lo.optString("url", "")
+                            if (u.isNotBlank()) {
+                                add(
+                                    BrowRepository.SyncedLinkInput(
+                                        url = u,
+                                        title = lo.optString("title", u),
+                                        listName = lo.optString("listName", "").ifBlank { null },
+                                        thumbnailUrl = lo.optString("thumbnailUrl", "").ifBlank { null }
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                addedLinks += repo.mergeSyncedSite(domain, displayName, homepageUrl, listNames, links)
+            }
+        }
+
+        // 2. Merge playlists, video metadata, archive & thumbnails
+        val mediaObj = payload.optJSONObject("media")
+        val (addedPlaylists, addedVideos, addedArchive) = if (mediaObj != null) {
+            downloadManager.mergeSyncMediaJson(mediaObj, peerDeviceName)
+        } else {
+            Triple(0, 0, 0)
+        }
+
+        // 3. Store remote open tabs
+        val tabsArr = payload.optJSONArray("tabs")
+        val remoteTabs = buildList {
+            if (tabsArr != null) {
+                for (i in 0 until tabsArr.length()) {
+                    val to = tabsArr.optJSONObject(i) ?: continue
+                    val u = to.optString("url", "")
+                    if (u.isNotBlank()) {
+                        add(
+                            com.brow.browser.sync.SyncedTabSnapshot(
+                                url = u,
+                                title = to.optString("title", u),
+                                siteDomain = to.optString("siteDomain", "")
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        wifiSyncManager.updateRemoteTabs(peerDeviceId, peerDeviceName, remoteTabs)
+
+        // 4. Merge remembered desktop sites
+        val desktopArr = payload.optJSONArray("desktopSites")
+        if (desktopArr != null && desktopArr.length() > 0) {
+            val merged = _desktopSiteDomains.value.toMutableSet()
+            for (i in 0 until desktopArr.length()) {
+                val d = normalizeDesktopDomain(desktopArr.optString(i, ""))
+                if (d.isNotBlank()) merged.add(d)
+            }
+            if (merged.size != _desktopSiteDomains.value.size) {
+                browserPrefs.edit().putStringSet("desktop_site_domains", merged).apply()
+                _desktopSiteDomains.value = merged
+                geckoEngine.setDesktopDomains(merged)
+            }
+        }
+
+        val parts = buildList {
+            if (addedLinks > 0) add("+$addedLinks links")
+            if (addedPlaylists > 0) add("+$addedPlaylists playlists")
+            if (addedVideos > 0) add("+$addedVideos videos")
+            if (addedArchive > 0) add("+$addedArchive archived")
+            if (remoteTabs.isNotEmpty()) add("${remoteTabs.size} remote tabs")
+        }
+        return if (parts.isEmpty()) "Everything up to date" else "Synced: ${parts.joinToString(", ")}"
     }
 }

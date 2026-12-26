@@ -148,6 +148,7 @@ fun BrowRootScreen(
     val playlistExportState by viewModel.playlistExportState.collectAsState()
     val archivedVideos by viewModel.archivedVideos.collectAsState()
     val archivedPlaylists by viewModel.archivedPlaylists.collectAsState()
+    val wifiSyncState by viewModel.wifiSyncState.collectAsState()
     val popupVideo by viewModel.popupVideo.collectAsState()
     val popupExternalPauseToken by viewModel.popupExternalPauseToken.collectAsState()
     val isAppInBackground by viewModel.isAppInBackground.collectAsState()
@@ -812,7 +813,11 @@ fun BrowRootScreen(
     }
 
     if (showSettingsSheet) {
+        LaunchedEffect(Unit) {
+            viewModel.refreshWifiSyncMetrics()
+        }
         SettingsSheet(
+            wifiSyncState = wifiSyncState,
             vpnState = vpnState,
             safeBrowsingState = safeBrowsingState,
             adBlockEnabled = adBlockEnabled,
@@ -832,6 +837,12 @@ fun BrowRootScreen(
             updateInfo = updateInfo,
             otaProgress = otaProgress,
             otaStatusMessage = otaStatusMessage,
+            onToggleWifiSync = { viewModel.toggleWifiSync(it) },
+            onStartWifiPairing = { viewModel.startWifiPairing() },
+            onCancelWifiPairing = { viewModel.cancelWifiPairing() },
+            onPairWifiPeer = { host, port, code -> viewModel.pairWifiPeer(host, port, code) },
+            onSyncWifiNow = { deviceId -> viewModel.syncWifiNow(deviceId) },
+            onUnpairWifiDevice = { deviceId -> viewModel.unpairWifiDevice(deviceId) },
             onConnectVpn = onRequestVpnConnect,
             onDisconnectVpn = { viewModel.vpnManager.disconnect() },
             onToggleKillSwitch = { viewModel.toggleKillSwitch(it) },

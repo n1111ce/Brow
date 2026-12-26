@@ -1829,4 +1829,242 @@ class MediaDownloadManager(
             archivedAt = o.optLong("archivedAt", 0L)
         )
     }
+
+    // ── Local Wi-Fi Sync Export & Merge (playlists, video metadata, archive, thumbnails) ──
+
+    fun exportSyncMediaJson(): org.json.JSONObject {
+        val obj = org.json.JSONObject()
+
+        val plArr = org.json.JSONArray()
+        _playlists.value.forEach { plArr.put(it) }
+        obj.put("playlists", plArr)
+
+        val dlArr = org.json.JSONArray()
+        _downloads.value
+            .filter { it.status == DownloadStatus.COMPLETED }
+            .take(400)
+            .forEach { t ->
+                dlArr.put(
+                    org.json.JSONObject().apply {
+                        put("id", t.id)
+                        put("title", t.title)
+                        put("url", t.url)
+                        put("kind", t.kind.name)
+                        put("pageUrl", t.pageUrl ?: t.sourceMedia?.pageUrl ?: "")
+                        put("playlistName", t.playlistName ?: "")
+                        put("qualityLabel", t.qualityLabel ?: "")
+                        put("thumbnailUrl", t.thumbnailUrl ?: "")
+                        put("durationMs", t.durationMs)
+                        put("fileSizeBytes", t.fileSizeBytes)
+                        put("videoWidth", t.videoWidth)
+                        put("videoHeight", t.videoHeight)
+                        put("contentFingerprint", t.contentFingerprint ?: "")
+                    }
+                )
+            }
+        obj.put("downloads", dlArr)
+
+        val thumbsObj = org.json.JSONObject()
+        var thumbsAdded = 0
+        fun packThumb(id: String, path: String?) {
+            if (thumbsAdded >= 120 || path.isNullOrBlank()) return
+            try {
+                val f = File(path)
+                if (f.exists() && f.length() in 1..90_000) {
+                    val b64 = android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
+                    thumbsObj.put(id, b64)
+                    thumbsAdded++
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val archVidsArr = org.json.JSONArray()
+        _archivedVideos.value.forEach { v ->
+            archVidsArr.put(toArchivedVideoJson(v))
+            packThumb(v.id, v.thumbnailPath)
+        }
+        obj.put("archivedVideos", archVidsArr)
+
+        val archPlsArr = org.json.JSONArray()
+        _archivedPlaylists.value.forEach { pl ->
+            val po = org.json.JSONObject().apply {
+                put("id", pl.id)
+                put("playlistName", pl.playlistName)
+                put("archivedAt", pl.archivedAt)
+                val items = org.json.JSONArray()
+                pl.videos.forEach { v ->
+                    items.put(toArchivedVideoJson(v))
+                    packThumb(v.id, v.thumbnailPath)
+                }
+                put("videos", items)
+            }
+            archPlsArr.put(po)
+        }
+        obj.put("archivedPlaylists", archPlsArr)
+        obj.put("thumbnails", thumbsObj)
+        return obj
+    }
+
+    fun mergeSyncMediaJson(mediaJson: org.json.JSONObject, peerDeviceName: String): Triple<Int, Int, Int> {
+        var addedPlaylists = 0
+        var addedVideos = 0
+        var addedArchive = 0
+
+        // 1. Merge playlists
+        val plArr = mediaJson.optJSONArray("playlists")
+        if (plArr != null) {
+            val existingLower = _playlists.value.map { it.lowercase() }.toMutableSet()
+            for (i in 0 until plArr.length()) {
+                val name = plArr.optString(i, "").trim()
+                if (name.isNotBlank() && existingLower.add(name.lowercase())) {
+                    createPlaylist(name)
+                    addedPlaylists++
+                }
+            }
+        }
+
+        // 2. Unpack any synced archive thumbnails to local archive_thumbs dir
+        val thumbsDir = File(context.filesDir, "archive_thumbs").apply { mkdirs() }
+        val thumbsObj = mediaJson.optJSONObject("thumbnails")
+        val savedThumbPathById = mutableMapOf<String, String>()
+        if (thumbsObj != null) {
+            val keys = thumbsObj.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val safeId = id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val outFile = File(thumbsDir, "$safeId.jpg")
+                if (!outFile.exists()) {
+                    try {
+                        val b64 = thumbsObj.optString(id, "")
+                        if (b64.isNotBlank()) {
+                            val bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)
+                            if (bytes.isNotEmpty() && bytes.size <= 120_000) {
+                                outFile.writeBytes(bytes)
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                if (outFile.exists()) {
+                    savedThumbPathById[id] = outFile.absolutePath
+                }
+            }
+        }
+
+        // 3. Merge downloaded video metadata (links, titles, playlist membership)
+        val dlArr = mediaJson.optJSONArray("downloads")
+        if (dlArr != null) {
+            val current = _downloads.value
+            val existingKeys = current.map { "${it.url}|${it.title}|${it.playlistName ?: ""}" }.toMutableSet()
+            val toAdd = mutableListOf<DownloadTask>()
+            for (i in 0 until dlArr.length()) {
+                val o = dlArr.optJSONObject(i) ?: continue
+                val title = o.optString("title", "Video")
+                val url = o.optString("url", "")
+                val plName = o.optString("playlistName", "").ifBlank { null }
+                if (url.isBlank()) continue
+                val key = "$url|$title|${plName ?: ""}"
+                if (!existingKeys.add(key)) continue
+                val kind = try {
+                    MediaKind.valueOf(o.optString("kind", MediaKind.VIDEO.name))
+                } catch (_: Exception) {
+                    MediaKind.VIDEO
+                }
+                toAdd.add(
+                    DownloadTask(
+                        id = UUID.randomUUID().toString(),
+                        title = title,
+                        url = url,
+                        kind = kind,
+                        progress = 1f,
+                        status = DownloadStatus.COMPLETED,
+                        statusText = "Synced from $peerDeviceName (metadata)",
+                        savedLocation = "Synced from $peerDeviceName",
+                        savedUri = null,
+                        thumbnailUrl = o.optString("thumbnailUrl", "").ifBlank { null },
+                        qualityLabel = o.optString("qualityLabel", "").ifBlank { null },
+                        playlistName = plName,
+                        durationMs = o.optLong("durationMs", 0L),
+                        fileSizeBytes = o.optLong("fileSizeBytes", 0L),
+                        videoWidth = o.optInt("videoWidth", 0),
+                        videoHeight = o.optInt("videoHeight", 0),
+                        contentFingerprint = o.optString("contentFingerprint", "").ifBlank { null },
+                        pageUrl = o.optString("pageUrl", "").ifBlank { null }
+                    )
+                )
+                addedVideos++
+            }
+            if (toAdd.isNotEmpty()) {
+                _downloads.update { it + toAdd }
+                persistDownloadsHistory()
+            }
+        }
+
+        // 4. Merge archived videos
+        val archVidsArr = mediaJson.optJSONArray("archivedVideos")
+        if (archVidsArr != null) {
+            val cur = _archivedVideos.value
+            val existingIds = cur.map { it.id }.toMutableSet()
+            val existingSig = cur.map { "${it.title}|${it.pageUrl}" }.toMutableSet()
+            val newEntries = mutableListOf<com.brow.browser.data.ArchivedVideoEntry>()
+            for (i in 0 until archVidsArr.length()) {
+                val o = archVidsArr.optJSONObject(i) ?: continue
+                val parsed = parseArchivedVideoJson(o)
+                val sig = "${parsed.title}|${parsed.pageUrl}"
+                if (parsed.id in existingIds || sig in existingSig) continue
+                existingIds.add(parsed.id)
+                existingSig.add(sig)
+                val localThumb = savedThumbPathById[parsed.id]
+                    ?: parsed.thumbnailPath?.takeIf { File(it).exists() }
+                newEntries.add(parsed.copy(thumbnailPath = localThumb))
+                addedArchive++
+            }
+            if (newEntries.isNotEmpty()) {
+                _archivedVideos.update { newEntries + it }
+            }
+        }
+
+        // 5. Merge archived playlists
+        val archPlsArr = mediaJson.optJSONArray("archivedPlaylists")
+        if (archPlsArr != null) {
+            val cur = _archivedPlaylists.value
+            val existingIds = cur.map { it.id }.toMutableSet()
+            val newPls = mutableListOf<com.brow.browser.data.ArchivedPlaylistEntry>()
+            for (i in 0 until archPlsArr.length()) {
+                val o = archPlsArr.optJSONObject(i) ?: continue
+                val id = o.optString("id", UUID.randomUUID().toString())
+                if (id in existingIds) continue
+                existingIds.add(id)
+                val itemsArr = o.optJSONArray("videos") ?: org.json.JSONArray()
+                val items = buildList {
+                    for (j in 0 until itemsArr.length()) {
+                        val vo = itemsArr.optJSONObject(j) ?: continue
+                        val parsed = parseArchivedVideoJson(vo)
+                        val localThumb = savedThumbPathById[parsed.id]
+                            ?: parsed.thumbnailPath?.takeIf { File(it).exists() }
+                        add(parsed.copy(thumbnailPath = localThumb))
+                    }
+                }
+                newPls.add(
+                    com.brow.browser.data.ArchivedPlaylistEntry(
+                        id = id,
+                        playlistName = o.optString("playlistName", "Playlist"),
+                        archivedAt = o.optLong("archivedAt", 0L),
+                        videos = items
+                    )
+                )
+                addedArchive++
+            }
+            if (newPls.isNotEmpty()) {
+                _archivedPlaylists.update { newPls + it }
+            }
+        }
+
+        if (addedArchive > 0) {
+            saveArchiveState()
+        }
+
+        return Triple(addedPlaylists, addedVideos, addedArchive)
+    }
 }

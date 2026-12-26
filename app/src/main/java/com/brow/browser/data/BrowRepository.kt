@@ -208,6 +208,63 @@ class BrowRepository(private val dao: SavedSiteDao) {
         return created
     }
 
+    suspend fun mergeSyncedSite(
+        domain: String,
+        displayName: String,
+        homepageUrl: String,
+        listNames: List<String>,
+        links: List<SyncedLinkInput>
+    ): Int {
+        if (domain.isBlank()) return 0
+        val sampleUrl = homepageUrl.ifBlank { "https://$domain" }
+        val site = getOrCreateSite(domain, sampleUrl, displayName)
+        val existingLists = getListsForSite(site.id).toMutableList()
+        val listIdByName = mutableMapOf<String, Long>()
+        existingLists.forEach { listIdByName[it.name.lowercase(Locale.US)] = it.id }
+
+        listNames.forEach { rawName ->
+            val clean = rawName.trim()
+            if (clean.isNotBlank() && !listIdByName.containsKey(clean.lowercase(Locale.US))) {
+                val created = createList(site.id, clean)
+                listIdByName[created.name.lowercase(Locale.US)] = created.id
+            }
+        }
+
+        var addedCount = 0
+        links.forEach { link ->
+            val normalized = normalizeUrl(link.url)
+            val targetListId = link.listName
+                ?.trim()
+                ?.lowercase(Locale.US)
+                ?.let { listIdByName[it] }
+                ?: existingLists.firstOrNull()?.id
+                ?: ensureDefaultList(site.id).id
+            val existing = dao.getLinkBySiteAndUrl(site.id, normalized)
+            if (existing == null) {
+                dao.insertLink(
+                    SavedLinkEntity(
+                        siteId = site.id,
+                        title = link.title.ifBlank { domain },
+                        url = normalized,
+                        listId = targetListId,
+                        thumbnailUrl = link.thumbnailUrl?.takeIf { it.isNotBlank() }
+                    )
+                )
+                addedCount++
+            } else if (existing.thumbnailUrl.isNullOrBlank() && !link.thumbnailUrl.isNullOrBlank()) {
+                dao.updateLink(existing.copy(thumbnailUrl = link.thumbnailUrl))
+            }
+        }
+        return addedCount
+    }
+
+    data class SyncedLinkInput(
+        val url: String,
+        val title: String,
+        val listName: String?,
+        val thumbnailUrl: String?
+    )
+
     companion object {
         fun normalizeUrl(input: String): String {
             val trimmed = input.trim()

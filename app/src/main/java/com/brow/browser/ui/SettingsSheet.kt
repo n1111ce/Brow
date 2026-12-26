@@ -24,9 +24,12 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,6 +73,8 @@ import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
 import com.brow.browser.safebrowsing.PairedBtDevice
 import com.brow.browser.safebrowsing.SafeBrowsingState
+import com.brow.browser.sync.DiscoveredSyncPeer
+import com.brow.browser.sync.WifiSyncUiState
 import com.brow.browser.ui.theme.AccentGold
 import java.io.File
 import java.text.SimpleDateFormat
@@ -100,6 +105,7 @@ private fun browSwitchColors() = SwitchDefaults.colors(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
+    wifiSyncState: WifiSyncUiState,
     vpnState: VpnUiState,
     safeBrowsingState: SafeBrowsingState,
     adBlockEnabled: Boolean,
@@ -119,6 +125,12 @@ fun SettingsSheet(
     updateInfo: UpdateInfo?,
     otaProgress: Float?,
     otaStatusMessage: String?,
+    onToggleWifiSync: (Boolean) -> Unit,
+    onStartWifiPairing: () -> Unit,
+    onCancelWifiPairing: () -> Unit,
+    onPairWifiPeer: (host: String, port: Int, code: String) -> Unit,
+    onSyncWifiNow: (deviceId: String?) -> Unit,
+    onUnpairWifiDevice: (String) -> Unit,
     onConnectVpn: () -> Unit,
     onDisconnectVpn: () -> Unit,
     onToggleKillSwitch: (Boolean) -> Unit,
@@ -176,11 +188,28 @@ fun SettingsSheet(
                         letterSpacing = (-0.3).sp
                     )
                     Text(
-                        text = "Privacy, playback & updates",
+                        text = "Sync, privacy, playback & updates",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
                 }
+            }
+
+            // 0. Local Wi-Fi Auto-Sync (first item in Settings)
+            item(key = "wifi_sync") {
+                LocalWifiSyncSettingsCard(
+                    state = wifiSyncState,
+                    onToggleEnabled = onToggleWifiSync,
+                    onStartPairing = onStartWifiPairing,
+                    onCancelPairing = onCancelWifiPairing,
+                    onPairPeer = onPairWifiPeer,
+                    onSyncNow = onSyncWifiNow,
+                    onUnpairDevice = onUnpairWifiDevice,
+                    onOpenRemoteTab = { url ->
+                        onDismiss()
+                        onOpenArchivedUrl(url)
+                    }
+                )
             }
 
             // 1. Private Connection (Cloudflare WARP)
@@ -1434,5 +1463,580 @@ private fun ArchivedVideoRow(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun LocalWifiSyncSettingsCard(
+    state: WifiSyncUiState,
+    onToggleEnabled: (Boolean) -> Unit,
+    onStartPairing: () -> Unit,
+    onCancelPairing: () -> Unit,
+    onPairPeer: (host: String, port: Int, code: String) -> Unit,
+    onSyncNow: (deviceId: String?) -> Unit,
+    onUnpairDevice: (String) -> Unit,
+    onOpenRemoteTab: (String) -> Unit
+) {
+    var pairingTargetPeer by remember { mutableStateOf<DiscoveredSyncPeer?>(null) }
+    var showManualPairDialog by remember { mutableStateOf(false) }
+    var pairCodeInput by remember { mutableStateOf("") }
+    var manualHostInput by remember { mutableStateOf("") }
+    var manualPortInput by remember { mutableStateOf("") }
+    var remoteTabsExpanded by remember { mutableStateOf(false) }
+
+    val nearbyIds = remember(state.nearbyPeers) { state.nearbyPeers.map { it.deviceId }.toSet() }
+    val pairedIds = remember(state.pairedDevices) { state.pairedDevices.map { it.deviceId }.toSet() }
+    val unpairedNearby = remember(state.nearbyPeers, pairedIds) {
+        state.nearbyPeers.filter { it.deviceId !in pairedIds }
+    }
+    val totalRemoteTabs = remember(state.remoteDeviceTabs) {
+        state.remoteDeviceTabs.sumOf { it.tabs.size }
+    }
+    val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+        border = BorderStroke(1.dp, if (state.enabled) AccentPrimary.copy(alpha = 0.45f) else SurfaceBorder),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Wifi,
+                        contentDescription = null,
+                        tint = if (state.enabled) AccentPrimary else TextTertiary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Local Wi-Fi Auto-Sync",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = state.statusMessage,
+                            color = if (state.isSyncing) AccentPrimary else TextSecondary,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Switch(
+                    checked = state.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    colors = browSwitchColors()
+                )
+            }
+
+            if (state.isSyncing) {
+                Spacer(modifier = Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    color = AccentPrimary,
+                    trackColor = SurfaceBorder,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                )
+            }
+
+            // Compact Sync Storage, Last Sync & Unsynced Meter
+            Spacer(modifier = Modifier.height(10.dp))
+            val usedBytes = state.syncStorageBytes.coerceAtLeast(0L)
+            val maxBytes = state.maxSyncBytes.coerceAtLeast(1L)
+            val usageFraction = (usedBytes.toFloat() / maxBytes.toFloat()).coerceIn(0f, 1f)
+            val unsyncedCount = state.unsyncedItemCount.coerceAtLeast(0)
+            val unsyncedLabel = when {
+                unsyncedCount == 0 && state.lastSyncedAt > 0L -> "All synced"
+                unsyncedCount == 0 -> "0 items pending"
+                state.unsyncedBytes > 0L -> "$unsyncedCount item${if (unsyncedCount == 1) "" else "s"} (~${formatBytesCompact(state.unsyncedBytes)}) not synced"
+                else -> "$unsyncedCount item${if (unsyncedCount == 1) "" else "s"} not synced"
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(SurfaceSlate)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Sync data: ${formatBytesCompact(usedBytes)} / ${formatBytesCompact(maxBytes)}",
+                        color = TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Last sync: ${formatRelativeSyncTime(state.lastSyncedAt)}",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { usageFraction.coerceAtLeast(if (usedBytes > 0L) 0.02f else 0f) },
+                    color = if (usageFraction > 0.85f) AccentRed else AccentPrimary,
+                    trackColor = SurfaceBorder,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                )
+                Text(
+                    text = unsyncedLabel,
+                    color = if (unsyncedCount == 0 && state.lastSyncedAt > 0L) AccentGreen else AccentGold,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            if (state.enabled) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = buildString {
+                        append("This device: ${state.deviceName}")
+                        if (!state.localAddress.isNullOrBlank() && state.listeningPort > 0) {
+                            append(" · ${state.localAddress}:${state.listeningPort}")
+                        }
+                    },
+                    color = TextTertiary,
+                    fontSize = 11.sp
+                )
+                if (!state.lastSyncSummary.isNullOrBlank()) {
+                    Text(
+                        text = state.lastSyncSummary,
+                        color = AccentGreen,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            if (state.activePairingCode != null) onCancelPairing() else onStartPairing()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = if (state.activePairingCode != null) "Hide Code" else "Pair Device",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Button(
+                        onClick = { onSyncNow(null) },
+                        enabled = state.pairedDevices.isNotEmpty() && !state.isSyncing,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Sync Now", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                // Active 6-digit pairing code banner
+                if (!state.activePairingCode.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val spacedCode = state.activePairingCode.chunked(3).joinToString(" ")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AccentPrimary.copy(alpha = 0.14f))
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Enter this code on your other device",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = spacedCode,
+                            color = TextPrimary,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 3.sp
+                        )
+                        if (!state.localAddress.isNullOrBlank() && state.listeningPort > 0) {
+                            Text(
+                                text = "${state.localAddress}:${state.listeningPort}",
+                                color = TextTertiary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                // Nearby unpaired Brow devices discovered over Wi-Fi mDNS
+                if (unpairedNearby.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Nearby Brow Devices",
+                        color = TextSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        unpairedNearby.forEach { peer ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(SurfaceSlate)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Devices,
+                                    contentDescription = null,
+                                    tint = AccentPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = peer.deviceName,
+                                        color = TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "${peer.host}:${peer.port}",
+                                        color = TextTertiary,
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        pairCodeInput = ""
+                                        pairingTargetPeer = peer
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Text("Pair", color = AccentPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Paired devices list
+                if (state.pairedDevices.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Paired Devices (${state.pairedDevices.size}) · Auto-syncs on Wi-Fi",
+                        color = TextSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.pairedDevices.forEach { dev ->
+                            val isOnline = dev.deviceId in nearbyIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(SurfaceSlate)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isOnline) AccentGreen else TextTertiary)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = dev.deviceName,
+                                        color = TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val sub = buildString {
+                                        append(if (isOnline) "Online on Wi-Fi" else "Offline")
+                                        if (dev.lastSyncedAt > 0L) {
+                                            append(" · Synced ${timeFormatter.format(Date(dev.lastSyncedAt))}")
+                                        }
+                                    }
+                                    Text(text = sub, color = TextTertiary, fontSize = 10.5.sp)
+                                }
+                                IconButton(
+                                    onClick = { onSyncNow(dev.deviceId) },
+                                    enabled = !state.isSyncing,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Sync,
+                                        contentDescription = "Sync device",
+                                        tint = AccentPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onUnpairDevice(dev.deviceId) },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Unpair device",
+                                        tint = TextTertiary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Manual IP pair fallback (for routers that block mDNS)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = {
+                            manualHostInput = ""
+                            manualPortInput = ""
+                            pairCodeInput = ""
+                            showManualPairDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp)
+                    ) {
+                        Text("Pair by IP instead", color = TextTertiary, fontSize = 11.sp)
+                    }
+                }
+
+                // Synced Tabs from Other Devices
+                if (totalRemoteTabs > 0) {
+                    HorizontalDivider(
+                        color = SurfaceBorder,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { remoteTabsExpanded = !remoteTabsExpanded }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Tabs from other devices ($totalRemoteTabs)",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (remoteTabsExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    AnimatedVisibility(visible = remoteTabsExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            state.remoteDeviceTabs.forEach { group ->
+                                if (group.tabs.isNotEmpty()) {
+                                    Text(
+                                        text = "${group.deviceName} (${group.tabs.size})",
+                                        color = AccentPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    group.tabs.forEach { tab ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(SurfaceSlate)
+                                                .clickable { onOpenRemoteTab(tab.url) }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = tab.title.ifBlank { tab.siteDomain },
+                                                    color = TextPrimary,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = tab.url,
+                                                    color = TextTertiary,
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                contentDescription = "Open tab",
+                                                tint = AccentPrimary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pair with discovered nearby peer dialog
+    pairingTargetPeer?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pairingTargetPeer = null },
+            containerColor = SurfaceSlate,
+            title = { Text("Pair with ${target.deviceName}", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Tap \"Pair Device\" on ${target.deviceName} and enter its 6-digit code:",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = pairCodeInput,
+                        onValueChange = { pairCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                        label = { Text("6-digit code") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onPairPeer(target.host, target.port, pairCodeInput)
+                        pairingTargetPeer = null
+                    },
+                    enabled = pairCodeInput.length == 6,
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary)
+                ) {
+                    Text("Pair & Sync")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pairingTargetPeer = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // Manual IP:Port pair dialog
+    if (showManualPairDialog) {
+        AlertDialog(
+            onDismissRequest = { showManualPairDialog = false },
+            containerColor = SurfaceSlate,
+            title = { Text("Pair by IP Address", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Tap \"Pair Device\" on the other phone and enter its IP, port, and 6-digit code:",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = manualHostInput,
+                        onValueChange = { manualHostInput = it },
+                        label = { Text("IP address (e.g. 192.168.1.42)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = manualPortInput,
+                        onValueChange = { manualPortInput = it.filter { ch -> ch.isDigit() }.take(5) },
+                        label = { Text("Port") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pairCodeInput,
+                        onValueChange = { pairCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                        label = { Text("6-digit code") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val port = manualPortInput.toIntOrNull() ?: 0
+                        onPairPeer(manualHostInput.trim(), port, pairCodeInput)
+                        showManualPairDialog = false
+                    },
+                    enabled = manualHostInput.isNotBlank() && (manualPortInput.toIntOrNull() ?: 0) in 1..65535 && pairCodeInput.length == 6,
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary)
+                ) {
+                    Text("Pair & Sync")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManualPairDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+private fun formatRelativeSyncTime(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "Never"
+    val diffMs = (System.currentTimeMillis() - timestampMs).coerceAtLeast(0L)
+    val mins = diffMs / 60_000L
+    val hours = mins / 60L
+    return when {
+        mins < 1L -> "Just now"
+        mins < 60L -> "${mins}m ago"
+        hours < 24L -> "${hours}h ago"
+        else -> SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(timestampMs))
     }
 }
