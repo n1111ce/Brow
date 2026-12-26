@@ -131,4 +131,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-transformer:$media3Version")
     implementation("androidx.media3:media3-effect:$media3Version")
+
+    // QR Code generation & scanner for one-tap Local Wi-Fi Sync pairing
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }

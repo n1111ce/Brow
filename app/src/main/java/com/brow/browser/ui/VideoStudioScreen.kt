@@ -1,5 +1,6 @@
 package com.brow.browser.ui
 
+import android.content.res.Configuration
 import android.net.Uri
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
@@ -12,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -85,6 +87,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -422,21 +425,18 @@ fun VideoStudioScreen(
             HorizontalDivider(color = SurfaceBorder)
         }
 
-        // ── Live Video Player Stage ─────────────────────────────────────────
-        val stageModifier = if (isPlayerFullscreen) {
-            Modifier
+        val config = LocalConfiguration.current
+        val isLandscapeLayout = config.orientation == Configuration.ORIENTATION_LANDSCAPE || config.screenWidthDp >= 640
+        val portraitPlayerHeight = (config.screenHeightDp * 0.27f).dp.coerceIn(170.dp, 240.dp)
+
+        // ── Live Video Player Stage + Transport Controls ────────────────────
+        val playerSection: @Composable (Modifier) -> Unit = { mod ->
+        Column(modifier = mod) {
+        Box(
+            modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(Color.Black)
-        } else {
-            Modifier
-                .fillMaxWidth()
-                .height(220.dp)
-                .background(Color.Black)
-        }
-
-        Box(
-            modifier = stageModifier,
+                .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
             if (allPlayable.isEmpty()) {
@@ -465,15 +465,26 @@ fun VideoStudioScreen(
                     )
                 }
             } else {
-                val targetRatio = chosenAspect.ratioW.toFloat() / chosenAspect.ratioH.toFloat()
-                val playerFrameModifier = if (previewCropEnabled) {
-                    Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(targetRatio, matchHeightConstraintsFirst = true)
-                        .border(1.5.dp, AccentOrange.copy(alpha = 0.85f))
-                } else {
-                    Modifier.fillMaxSize()
-                }
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else 1.77f
+                    val targetRatio = chosenAspect.ratioW.toFloat() / chosenAspect.ratioH.toFloat()
+                    val playerFrameModifier = if (previewCropEnabled) {
+                        val fitted = if (targetRatio > containerRatio) {
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(targetRatio)
+                        } else {
+                            Modifier
+                                .fillMaxHeight()
+                                .aspectRatio(targetRatio, matchHeightConstraintsFirst = true)
+                        }
+                        fitted.border(1.5.dp, AccentOrange.copy(alpha = 0.85f))
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
 
                 Box(
                     modifier = playerFrameModifier,
@@ -505,6 +516,7 @@ fun VideoStudioScreen(
                                 if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                             }
                     )
+                }
                 }
 
                 // Overlay badges on top of the player stage
@@ -689,9 +701,10 @@ fun VideoStudioScreen(
                 }
             }
         }
-        HorizontalDivider(color = SurfaceBorder)
+        }
 
-        if (!isPlayerFullscreen) {
+        val workspaceSection: @Composable (Modifier) -> Unit = { mod ->
+            Column(modifier = mod) {
             // ── Export Progress Banner (always visible when active) ─────────
             if (exportState != null) {
                 val accent = when {
@@ -1431,6 +1444,27 @@ fun VideoStudioScreen(
                 }
             }
         }
+        }
+
+        // Responsive layout: side-by-side split studio on landscape/tablets, balanced stacked studio on portrait
+        if (isPlayerFullscreen) {
+            playerSection(Modifier.fillMaxWidth().weight(1f))
+        } else if (isLandscapeLayout) {
+            Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                playerSection(Modifier.weight(0.52f).fillMaxHeight())
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(SurfaceBorder)
+                )
+                workspaceSection(Modifier.weight(0.48f).fillMaxHeight())
+            }
+        } else {
+            playerSection(Modifier.fillMaxWidth().height(portraitPlayerHeight + 76.dp))
+            HorizontalDivider(color = SurfaceBorder)
+            workspaceSection(Modifier.fillMaxWidth().weight(1f))
+        }
     }
 
     // ── Create Playlist Dialog ──────────────────────────────────────────────
@@ -1734,6 +1768,14 @@ private fun StudioVideoRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (task.hasAudio != null) {
+                        Icon(
+                            imageVector = if (task.hasAudio) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = if (task.hasAudio) "Has audio" else "No audio",
+                            tint = if (task.hasAudio) AccentGreen else AccentRed,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                     val res = resolveTaskQualityLabel(task)
                     if (!res.isNullOrBlank()) {
                         Text(text = res, color = AccentPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)

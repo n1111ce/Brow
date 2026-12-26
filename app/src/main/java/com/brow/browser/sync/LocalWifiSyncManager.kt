@@ -85,6 +85,8 @@ data class WifiSyncUiState(
     val lastSyncedAt: Long = 0L,
     val unsyncedItemCount: Int = 0,
     val unsyncedBytes: Long = 0L,
+    val lastPairingFeedback: String? = null,
+    val lastPairingIsError: Boolean = false,
     val pairedDevices: List<PairedSyncDevice> = emptyList(),
     val nearbyPeers: List<DiscoveredSyncPeer> = emptyList(),
     val remoteDeviceTabs: List<RemoteDeviceTabs> = emptyList()
@@ -237,6 +239,13 @@ class LocalWifiSyncManager(
             setEnabled(true)
         }
 
+        _state.update {
+            it.copy(
+                lastPairingFeedback = "Connecting to $cleanHost:$port...",
+                lastPairingIsError = false
+            )
+        }
+
         scope.launch {
             try {
                 val reqJson = JSONObject().apply {
@@ -249,7 +258,7 @@ class LocalWifiSyncManager(
                     .url("http://$cleanHost:$port/pair")
                     .post(reqJson.toString().toRequestBody(JSON_MEDIA_TYPE))
                     .build()
-                http.newCall(req).execute().use { resp ->
+                wifiHttpClient().newCall(req).execute().use { resp ->
                     val bodyStr = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         val err = try {
@@ -257,6 +266,7 @@ class LocalWifiSyncManager(
                         } catch (_: Exception) {
                             "Pairing failed (${resp.code})"
                         }
+                        _state.update { it.copy(lastPairingFeedback = err, lastPairingIsError = true) }
                         onResult(false, err)
                         return@launch
                     }
@@ -273,12 +283,21 @@ class LocalWifiSyncManager(
                         lastSyncedAt = 0L
                     )
                     upsertPairedDevice(peer)
+                    _state.update {
+                        it.copy(
+                            lastPairingFeedback = "Paired with $peerName!",
+                            lastPairingIsError = false,
+                            statusMessage = "Paired with $peerName"
+                        )
+                    }
                     onResult(true, "Paired with $peerName")
                     // Immediately run initial bidirectional sync!
                     syncWithPairedDevice(peer, cleanHost, port)
                 }
             } catch (e: Exception) {
-                onResult(false, e.message ?: "Could not reach device on Wi-Fi")
+                val errMsg = "Could not reach $cleanHost:$port. Make sure both devices are on the same Wi-Fi (if VPN is active, reconnect VPN or pause it briefly)."
+                _state.update { it.copy(lastPairingFeedback = errMsg, lastPairingIsError = true) }
+                onResult(false, errMsg)
             }
         }
     }
@@ -488,7 +507,7 @@ class LocalWifiSyncManager(
                 .url("http://$host:$port/sync")
                 .post(envelope.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
-            http.newCall(req).execute().use { resp ->
+            wifiHttpClient().newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     _state.update {
                         it.copy(
@@ -1057,24 +1076,75 @@ class LocalWifiSyncManager(
         }
     }
 
-    private fun findLocalIpv4(): String? {
+    private fun findWifiNetwork(): android.net.Network? {
         return try {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
-            while (interfaces.hasMoreElements()) {
-                val iface = interfaces.nextElement()
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return null
+            @Suppress("DEPRECATION")
+            val networks = cm.allNetworks
+            networks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun wifiHttpClient(): OkHttpClient {
+        val wifiNet = findWifiNetwork() ?: return http
+        return try {
+            http.newBuilder()
+                .socketFactory(wifiNet.socketFactory)
+                .build()
+        } catch (_: Exception) {
+            http
+        }
+    }
+
+    private fun findLocalIpv4(): String? {
+        // 1. Prefer ConnectivityManager Wi-Fi LinkProperties (immune to VPN tun0/wg0 interfaces)
+        try {
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val wifiNet = findWifiNetwork()
+            if (cm != null && wifiNet != null) {
+                val lp = cm.getLinkProperties(wifiNet)
+                val wifiIp = lp?.linkAddresses
+                    ?.map { it.address }
+                    ?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }
+                    ?.hostAddress
+                if (!wifiIp.isNullOrBlank()) return wifiIp
+            }
+        } catch (_: Exception) {
+        }
+
+        // 2. Fallback: scan NetworkInterfaces, strictly preferring wlan/wifi and skipping VPN/cellular
+        return try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            val excludedPrefixes = listOf("tun", "wg", "ppp", "rmnet", "ccmni", "v4-rmnet", "dummy", "lo")
+            val candidates = mutableListOf<Pair<Int, String>>()
+            for (iface in interfaces) {
                 if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                if (excludedPrefixes.any { name.startsWith(it) }) continue
+                val priority = when {
+                    name.startsWith("wlan") || name.startsWith("wifi") -> 0
+                    name.startsWith("ap") || name.startsWith("swlan") -> 1
+                    name.startsWith("eth") -> 2
+                    else -> 3
+                }
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
                     if (!addr.isLoopbackAddress && addr is Inet4Address) {
                         val host = addr.hostAddress
-                        if (!host.isNullOrBlank() && !host.startsWith("169.254.")) {
-                            return host
+                        if (!host.isNullOrBlank() && !host.startsWith("169.254.") && !host.startsWith("172.16.0.2")) {
+                            candidates.add(priority to host)
                         }
                     }
                 }
             }
-            null
+            candidates.minByOrNull { it.first }?.second
         } catch (_: Exception) {
             null
         }

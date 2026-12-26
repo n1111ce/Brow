@@ -62,7 +62,8 @@ class MediaDownloadManager(
         val width: Int = 0,
         val height: Int = 0,
         val fileSizeBytes: Long = 0L,
-        val fingerprint: String? = null
+        val fingerprint: String? = null,
+        val hasAudio: Boolean? = null
     )
 
     private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
@@ -502,6 +503,7 @@ class MediaDownloadManager(
                         videoWidth = meta.width,
                         videoHeight = meta.height,
                         contentFingerprint = meta.fingerprint,
+                        hasAudio = meta.hasAudio,
                         errorReason = null,
                         savedLocation = saved.first,
                         savedUri = saved.second
@@ -723,6 +725,7 @@ class MediaDownloadManager(
                         videoWidth = meta.width,
                         videoHeight = meta.height,
                         contentFingerprint = meta.fingerprint,
+                        hasAudio = meta.hasAudio,
                         errorReason = null,
                         savedLocation = saved.first,
                         savedUri = saved.second
@@ -1100,6 +1103,8 @@ class MediaDownloadManager(
         return try {
             retriever.setDataSource(file.absolutePath)
             val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+            val hasAudioTrack = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                ?.equals("yes", ignoreCase = true) ?: false
             val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
@@ -1118,7 +1123,8 @@ class MediaDownloadManager(
                 width = width.coerceAtLeast(0),
                 height = height.coerceAtLeast(0),
                 fileSizeBytes = actualSize,
-                fingerprint = fp
+                fingerprint = fp,
+                hasAudio = hasAudioTrack
             )
         } catch (e: CorruptDownloadException) {
             throw e
@@ -1386,6 +1392,7 @@ class MediaDownloadManager(
                             put("videoWidth", task.videoWidth)
                             put("videoHeight", task.videoHeight)
                             put("contentFingerprint", task.contentFingerprint ?: "")
+                            if (task.hasAudio != null) put("hasAudio", task.hasAudio)
                             put("pageUrl", task.pageUrl ?: "")
                             put("errorReason", task.errorReason ?: "")
                             put("userCancelled", task.userCancelled)
@@ -1460,6 +1467,10 @@ class MediaDownloadManager(
                     videoWidth = obj.optInt("videoWidth", 0).coerceAtLeast(0),
                     videoHeight = obj.optInt("videoHeight", 0).coerceAtLeast(0),
                     contentFingerprint = obj.optString("contentFingerprint", "").ifBlank { null },
+                    hasAudio = when {
+                        obj.has("hasAudio") && !obj.isNull("hasAudio") -> obj.optBoolean("hasAudio")
+                        else -> null
+                    },
                     pageUrl = obj.optString("pageUrl", "").ifBlank { null },
                     errorReason = errorReason,
                     userCancelled = if (wasActive) false else obj.optBoolean("userCancelled", false),
@@ -1485,18 +1496,18 @@ class MediaDownloadManager(
                         message = msg
                     )
                 }
-                // Backfill duration, size, dimensions & content fingerprint for older completed downloads
+                // Backfill duration, size, dimensions, audio flag & content fingerprint for older completed downloads
                 val needProbe = restored.filter {
                     it.status == DownloadStatus.COMPLETED &&
                         !it.savedUri.isNullOrBlank() &&
-                        (it.durationMs <= 0L || it.fileSizeBytes <= 0L || it.videoWidth <= 0 || it.contentFingerprint.isNullOrBlank())
+                        (it.durationMs <= 0L || it.fileSizeBytes <= 0L || it.videoWidth <= 0 || it.contentFingerprint.isNullOrBlank() || it.hasAudio == null)
                 }
                 if (needProbe.isNotEmpty()) {
                     scope.launch {
                         var updatedAny = false
                         needProbe.forEach { t ->
                             val probed = probeSavedUriMeta(t.savedUri!!)
-                            if (probed.durationMs > 0L || probed.fileSizeBytes > 0L || probed.width > 0 || probed.fingerprint != null) {
+                            if (probed.durationMs > 0L || probed.fileSizeBytes > 0L || probed.width > 0 || probed.fingerprint != null || probed.hasAudio != null) {
                                 _downloads.update { list ->
                                     list.map { cur ->
                                         if (cur.id == t.id) {
@@ -1506,7 +1517,8 @@ class MediaDownloadManager(
                                                 videoWidth = if (cur.videoWidth > 0) cur.videoWidth else probed.width,
                                                 videoHeight = if (cur.videoHeight > 0) cur.videoHeight else probed.height,
                                                 qualityLabel = cur.qualityLabel ?: probed.qualityLabel,
-                                                contentFingerprint = cur.contentFingerprint ?: probed.fingerprint
+                                                contentFingerprint = cur.contentFingerprint ?: probed.fingerprint,
+                                                hasAudio = cur.hasAudio ?: probed.hasAudio
                                             )
                                         } else cur
                                     }
@@ -1527,6 +1539,8 @@ class MediaDownloadManager(
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, Uri.parse(uriStr))
+            val hasAudioTrack = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                ?.equals("yes", ignoreCase = true) ?: false
             val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
@@ -1541,7 +1555,8 @@ class MediaDownloadManager(
                 width = width.coerceAtLeast(0),
                 height = height.coerceAtLeast(0),
                 fileSizeBytes = sizeBytes,
-                fingerprint = fp
+                fingerprint = fp,
+                hasAudio = hasAudioTrack
             )
         } catch (_: Exception) {
             VideoProbeMeta(fileSizeBytes = sizeBytes, fingerprint = fp)

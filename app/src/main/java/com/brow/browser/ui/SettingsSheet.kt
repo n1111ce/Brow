@@ -1,7 +1,10 @@
 package com.brow.browser.ui
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +31,8 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
@@ -57,7 +62,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,7 +82,10 @@ import com.brow.browser.data.VpnUiState
 import com.brow.browser.safebrowsing.PairedBtDevice
 import com.brow.browser.safebrowsing.SafeBrowsingState
 import com.brow.browser.sync.DiscoveredSyncPeer
+import com.brow.browser.sync.WifiSyncQrHelper
 import com.brow.browser.sync.WifiSyncUiState
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.brow.browser.ui.theme.AccentGold
 import java.io.File
 import java.text.SimpleDateFormat
@@ -199,6 +210,7 @@ fun SettingsSheet(
             item(key = "wifi_sync") {
                 LocalWifiSyncSettingsCard(
                     state = wifiSyncState,
+                    isVpnConnected = vpnState.status == VpnStatus.CONNECTED,
                     onToggleEnabled = onToggleWifiSync,
                     onStartPairing = onStartWifiPairing,
                     onCancelPairing = onCancelWifiPairing,
@@ -1469,6 +1481,7 @@ private fun ArchivedVideoRow(
 @Composable
 private fun LocalWifiSyncSettingsCard(
     state: WifiSyncUiState,
+    isVpnConnected: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
     onStartPairing: () -> Unit,
     onCancelPairing: () -> Unit,
@@ -1477,12 +1490,25 @@ private fun LocalWifiSyncSettingsCard(
     onUnpairDevice: (String) -> Unit,
     onOpenRemoteTab: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var pairingTargetPeer by remember { mutableStateOf<DiscoveredSyncPeer?>(null) }
     var showManualPairDialog by remember { mutableStateOf(false) }
     var pairCodeInput by remember { mutableStateOf("") }
     var manualHostInput by remember { mutableStateOf("") }
     var manualPortInput by remember { mutableStateOf("") }
     var remoteTabsExpanded by remember { mutableStateOf(false) }
+
+    val qrScannerLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val raw = result.contents
+        if (!raw.isNullOrBlank()) {
+            val parsed = WifiSyncQrHelper.parsePairingQrUri(raw)
+            if (parsed != null) {
+                onPairPeer(parsed.host, parsed.port, parsed.code)
+            } else {
+                Toast.makeText(context, "Not a valid Brow Sync QR code", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val nearbyIds = remember(state.nearbyPeers) { state.nearbyPeers.map { it.deviceId }.toSet() }
     val pairedIds = remember(state.pairedDevices) { state.pairedDevices.map { it.deviceId }.toSet() }
@@ -1540,6 +1566,57 @@ private fun LocalWifiSyncSettingsCard(
                 )
             }
 
+            // Clear Paired Device Status Indicator
+            Spacer(modifier = Modifier.height(8.dp))
+            val isPaired = state.pairedDevices.isNotEmpty()
+            val onlinePairedNames = state.pairedDevices.filter { it.deviceId in nearbyIds }.map { it.deviceName }
+            val pairedBadgeText = when {
+                !isPaired -> "Not paired with any device yet"
+                state.pairedDevices.size == 1 -> {
+                    val d = state.pairedDevices.first()
+                    val statusTag = if (d.deviceId in nearbyIds) "Online" else "Offline"
+                    "Paired with ${d.deviceName} · $statusTag"
+                }
+                else -> {
+                    val names = state.pairedDevices.joinToString(", ") { it.deviceName }
+                    val onlineTag = if (onlinePairedNames.isNotEmpty()) "${onlinePairedNames.size} online" else "Offline"
+                    "Paired with $names · $onlineTag"
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (isPaired) AccentGreen.copy(alpha = 0.14f)
+                        else SurfaceSlate
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                onlinePairedNames.isNotEmpty() -> AccentGreen
+                                isPaired -> AccentGold
+                                else -> TextTertiary
+                            }
+                        )
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = pairedBadgeText,
+                    color = if (isPaired) TextPrimary else TextTertiary,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (isPaired) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             if (state.isSyncing) {
                 Spacer(modifier = Modifier.height(8.dp))
                 LinearProgressIndicator(
@@ -1549,6 +1626,37 @@ private fun LocalWifiSyncSettingsCard(
                         .fillMaxWidth()
                         .height(3.dp)
                         .clip(RoundedCornerShape(2.dp))
+                )
+            }
+
+            // Visible Pairing Feedback / Error Banner
+            if (!state.lastPairingFeedback.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (state.lastPairingIsError) AccentRed.copy(alpha = 0.16f)
+                            else AccentGreen.copy(alpha = 0.16f)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = state.lastPairingFeedback,
+                        color = if (state.lastPairingIsError) AccentRed else AccentGreen,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            if (isVpnConnected) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "VPN is ON (LAN bypass enabled). If pairing fails, reconnect VPN once or pause it briefly.",
+                    color = AccentGold,
+                    fontSize = 10.5.sp
                 )
             }
 
@@ -1630,58 +1738,121 @@ private fun LocalWifiSyncSettingsCard(
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FilledTonalButton(
                         onClick = {
                             if (state.activePairingCode != null) onCancelPairing() else onStartPairing()
                         },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
+                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (state.activePairingCode != null) "Hide Code" else "Pair Device",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = if (state.activePairingCode != null) "Hide QR" else "Show QR",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            val opts = ScanOptions().apply {
+                                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                setPrompt("Scan the Brow Sync QR code on your other device")
+                                setBeepEnabled(false)
+                                setOrientationLocked(false)
+                            }
+                            qrScannerLauncher.launch(opts)
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Scan QR", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                     Button(
                         onClick = { onSyncNow(null) },
                         enabled = state.pairedDevices.isNotEmpty() && !state.isSyncing,
                         colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.95f)
                     ) {
                         Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Sync Now", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Sync", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
 
-                // Active 6-digit pairing code banner
+                // Active QR Code + 6-digit fallback banner
                 if (!state.activePairingCode.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(10.dp))
                     val spacedCode = state.activePairingCode.chunked(3).joinToString(" ")
+                    val qrBitmap = remember(state.localAddress, state.listeningPort, state.activePairingCode) {
+                        val host = state.localAddress
+                        if (!host.isNullOrBlank() && state.listeningPort > 0) {
+                            val uri = WifiSyncQrHelper.buildPairingQrUri(
+                                host = host,
+                                port = state.listeningPort,
+                                code = state.activePairingCode,
+                                deviceName = state.deviceName,
+                                deviceId = state.deviceId
+                            )
+                            WifiSyncQrHelper.generateQrBitmap(uri, 512)
+                        } else {
+                            null
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(AccentPrimary.copy(alpha = 0.14f))
-                            .padding(12.dp),
+                            .padding(14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Enter this code on your other device",
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = spacedCode,
+                            text = "Scan this QR code from your other device",
                             color = TextPrimary,
-                            fontSize = 26.sp,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (qrBitmap != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(184.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White)
+                                    .padding(8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    bitmap = qrBitmap.asImageBitmap(),
+                                    contentDescription = "Wi-Fi Sync Pairing QR Code",
+                                    modifier = Modifier.size(168.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                        } else {
+                            Text(
+                                text = "Waiting for Wi-Fi IP address...",
+                                color = AccentGold,
+                                fontSize = 11.sp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                        Text(
+                            text = "Code: $spacedCode",
+                            color = TextPrimary,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 3.sp
+                            letterSpacing = 2.sp
                         )
                         if (!state.localAddress.isNullOrBlank() && state.listeningPort > 0) {
                             Text(

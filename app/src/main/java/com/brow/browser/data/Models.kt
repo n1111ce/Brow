@@ -125,6 +125,7 @@ data class DownloadTask(
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val contentFingerprint: String? = null,
+    val hasAudio: Boolean? = null,
     val pageUrl: String? = null,
     val errorReason: String? = null,
     val userCancelled: Boolean = false,
