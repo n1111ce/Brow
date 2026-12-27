@@ -130,7 +130,6 @@ class PlaylistExporter(
         val videoBitrateBps = (quality.baseVideoBitrateMbps * 1_000_000.0 * bitrateTier.multiplier)
             .roundToInt()
             .coerceAtLeast(600_000)
-        val totalDurationMs = validTasks.sumOf { it.durationMs.coerceAtLeast(0L) }
 
         val safeBase = playlistName
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -147,37 +146,56 @@ class PlaylistExporter(
         )
         DownloadForegroundService.ensureRunning(context)
 
-        mainHandler.post {
-            try {
-                stopProgressPolling()
-                activeTransformer?.cancel()
-                activeTempFile?.delete()
-
-                val tempFile = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
-                activeTempFile = tempFile
-
-                val cropEffect = Presentation.createForWidthAndHeight(
-                    outW,
-                    outH,
-                    Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-                )
-                val effects = Effects(emptyList(), listOf(cropEffect))
-
-                val editedItems = validTasks.map { task ->
-                    EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(task.savedUri!!)))
-                        .setEffects(effects)
-                        .build()
+        ioScope.launch {
+            val resolvedDurations: Map<String, Long> = validTasks.associate { task ->
+                val dur = if (task.durationMs > 0L) {
+                    task.durationMs
+                } else if (task.trimStartMs > 0L || task.trimEndMs > 0L) {
+                    probeDurationMs(Uri.parse(task.savedUri!!))
+                } else {
+                    0L
                 }
+                task.id to dur
+            }
+            val totalDurationMs = validTasks.sumOf { task ->
+                task.effectiveExportDurationMs(resolvedDurations[task.id] ?: task.durationMs)
+            }
 
-                val sequence = EditedMediaItemSequence(editedItems)
-                val composition = Composition.Builder(listOf(sequence)).build()
+            mainHandler.post {
+                try {
+                    stopProgressPolling()
+                    activeTransformer?.cancel()
+                    activeTempFile?.delete()
 
-                val videoSettings = VideoEncoderSettings.Builder()
-                    .setBitrate(videoBitrateBps)
-                    .build()
-                val encoderFactory = DefaultEncoderFactory.Builder(context)
-                    .setRequestedVideoEncoderSettings(videoSettings)
-                    .build()
+                    val tempFile = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
+                    activeTempFile = tempFile
+
+                    val cropEffect = Presentation.createForWidthAndHeight(
+                        outW,
+                        outH,
+                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                    )
+                    val effects = Effects(emptyList(), listOf(cropEffect))
+
+                    val editedItems = validTasks.map { task ->
+                        val uri = Uri.parse(task.savedUri!!)
+                        val knownDur = resolvedDurations[task.id] ?: task.durationMs
+                        val mediaItem = buildClippedMediaItem(uri, task, knownDur)
+                        EditedMediaItem.Builder(mediaItem)
+                            .setRemoveAudio(task.muteInExport)
+                            .setEffects(effects)
+                            .build()
+                    }
+
+                    val sequence = EditedMediaItemSequence(editedItems)
+                    val composition = Composition.Builder(listOf(sequence)).build()
+
+                    val videoSettings = VideoEncoderSettings.Builder()
+                        .setBitrate(videoBitrateBps)
+                        .build()
+                    val encoderFactory = DefaultEncoderFactory.Builder(context)
+                        .setRequestedVideoEncoderSettings(videoSettings)
+                        .build()
 
                 val transformer = Transformer.Builder(context)
                     .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -285,6 +303,25 @@ class PlaylistExporter(
                 )
             }
         }
+        }
+    }
+
+    private fun probeDurationMs(uri: Uri): Long {
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtLeast(0L)
+                ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun stopProgressPolling() {
@@ -293,6 +330,35 @@ class PlaylistExporter(
     }
 
     companion object {
+        fun buildClippedMediaItem(
+            uri: Uri,
+            task: DownloadTask,
+            knownDurationMs: Long = task.durationMs
+        ): MediaItem {
+            val builder = MediaItem.Builder().setUri(uri)
+            val rawStart = task.trimStartMs.coerceAtLeast(0L)
+            val rawEndTrim = task.trimEndMs.coerceAtLeast(0L)
+            if (rawStart > 0L || (rawEndTrim > 0L && knownDurationMs > 0L)) {
+                val safeStart = if (knownDurationMs > 0L) {
+                    rawStart.coerceIn(0L, (knownDurationMs - 500L).coerceAtLeast(0L))
+                } else {
+                    rawStart
+                }
+                val clipBuilder = MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(safeStart)
+                if (rawEndTrim > 0L && knownDurationMs > 0L) {
+                    val safeEnd = (knownDurationMs - rawEndTrim)
+                        .coerceAtLeast(safeStart + 500L)
+                        .coerceAtMost(knownDurationMs)
+                    if (safeEnd > safeStart && safeEnd < knownDurationMs) {
+                        clipBuilder.setEndPositionMs(safeEnd)
+                    }
+                }
+                builder.setClippingConfiguration(clipBuilder.build())
+            }
+            return builder.build()
+        }
+
         fun computeDimensions(aspect: ExportAspectRatio, quality: ExportQuality): Pair<Int, Int> {
             val shortSide = quality.shortSidePx
             val (rawW, rawH) = if (aspect.ratioW >= aspect.ratioH) {
@@ -311,11 +377,12 @@ class PlaylistExporter(
         fun estimateSizeBytes(
             totalDurationMs: Long,
             quality: ExportQuality,
-            tier: ExportBitrateTier
+            tier: ExportBitrateTier,
+            hasAnyAudio: Boolean = true
         ): Long {
             if (totalDurationMs <= 0L) return 0L
             val videoBps = quality.baseVideoBitrateMbps * 1_000_000.0 * tier.multiplier
-            val audioBps = quality.audioBitrateKbps * 1_000.0
+            val audioBps = if (hasAnyAudio) quality.audioBitrateKbps * 1_000.0 else 0.0
             val totalSeconds = totalDurationMs / 1000.0
             return (((videoBps + audioBps) / 8.0) * totalSeconds).toLong().coerceAtLeast(0L)
         }

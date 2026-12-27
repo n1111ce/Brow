@@ -305,12 +305,43 @@ class MediaDownloadManager(
         }
     }
 
+    fun updateTaskExportMetadata(
+        taskId: String,
+        muteInExport: Boolean,
+        trimStartMs: Long,
+        trimEndMs: Long
+    ) {
+        val safeStart = trimStartMs.coerceAtLeast(0L)
+        val safeEnd = trimEndMs.coerceAtLeast(0L)
+        var changed = false
+        _downloads.update { list ->
+            list.map { task ->
+                if (task.id == taskId) {
+                    changed = true
+                    task.copy(
+                        muteInExport = muteInExport,
+                        trimStartMs = safeStart,
+                        trimEndMs = safeEnd
+                    )
+                } else {
+                    task
+                }
+            }
+        }
+        if (changed) {
+            persistDownloadsHistory()
+        }
+    }
+
     fun startDirectDownload(
         media: DetectedMedia,
         customName: String = "",
         fallbackPageUrl: String = "",
         playlistName: String? = null,
-        replaceTaskId: String? = null
+        replaceTaskId: String? = null,
+        muteInExport: Boolean = false,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L
     ) {
         val taskId = replaceTaskId ?: UUID.randomUUID().toString()
         userCancelledIds.remove(taskId)
@@ -337,7 +368,10 @@ class MediaDownloadManager(
                 pageUrl = effPageUrl.ifBlank { null },
                 errorReason = null,
                 userCancelled = false,
-                sourceMedia = enrichedMedia
+                sourceMedia = enrichedMedia,
+                muteInExport = muteInExport,
+                trimStartMs = trimStartMs.coerceAtLeast(0L),
+                trimEndMs = trimEndMs.coerceAtLeast(0L)
             )
         )
         persistDownloadsHistory()
@@ -547,7 +581,10 @@ class MediaDownloadManager(
                             customName = customName,
                             qualityLabel = media.resolvedQualityLabel,
                             fallbackPageUrl = effPageUrl,
-                            playlistName = resolvedPlaylist
+                            playlistName = resolvedPlaylist,
+                            muteInExport = muteInExport,
+                            trimStartMs = trimStartMs,
+                            trimEndMs = trimEndMs
                         )
                         return@launch
                     }
@@ -644,7 +681,10 @@ class MediaDownloadManager(
         qualityLabel: String? = null,
         fallbackPageUrl: String = "",
         playlistName: String? = null,
-        replaceTaskId: String? = null
+        replaceTaskId: String? = null,
+        muteInExport: Boolean = false,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L
     ) {
         val taskId = replaceTaskId ?: UUID.randomUUID().toString()
         userCancelledIds.remove(taskId)
@@ -671,7 +711,10 @@ class MediaDownloadManager(
                 errorReason = null,
                 userCancelled = false,
                 sourceMedia = enrichedMedia,
-                variantUrl = variantUrl
+                variantUrl = variantUrl,
+                muteInExport = muteInExport,
+                trimStartMs = trimStartMs.coerceAtLeast(0L),
+                trimEndMs = trimEndMs.coerceAtLeast(0L)
             )
         )
         persistDownloadsHistory()
@@ -876,7 +919,10 @@ class MediaDownloadManager(
                 qualityLabel = task.qualityLabel,
                 fallbackPageUrl = task.pageUrl ?: "",
                 playlistName = task.playlistName,
-                replaceTaskId = task.id
+                replaceTaskId = task.id,
+                muteInExport = task.muteInExport,
+                trimStartMs = task.trimStartMs,
+                trimEndMs = task.trimEndMs
             )
         } else {
             startDirectDownload(
@@ -884,7 +930,10 @@ class MediaDownloadManager(
                 customName = task.title,
                 fallbackPageUrl = task.pageUrl ?: "",
                 playlistName = task.playlistName,
-                replaceTaskId = task.id
+                replaceTaskId = task.id,
+                muteInExport = task.muteInExport,
+                trimStartMs = task.trimStartMs,
+                trimEndMs = task.trimEndMs
             )
         }
     }
@@ -1482,6 +1531,9 @@ class MediaDownloadManager(
                             put("errorReason", task.errorReason ?: "")
                             put("userCancelled", task.userCancelled)
                             put("variantUrl", task.variantUrl ?: "")
+                            put("muteInExport", task.muteInExport)
+                            put("trimStartMs", task.trimStartMs)
+                            put("trimEndMs", task.trimEndMs)
                         }
                     )
                 }
@@ -1559,7 +1611,10 @@ class MediaDownloadManager(
                     pageUrl = obj.optString("pageUrl", "").ifBlank { null },
                     errorReason = errorReason,
                     userCancelled = if (wasActive) false else obj.optBoolean("userCancelled", false),
-                    variantUrl = obj.optString("variantUrl", "").ifBlank { null }
+                    variantUrl = obj.optString("variantUrl", "").ifBlank { null },
+                    muteInExport = obj.optBoolean("muteInExport", false),
+                    trimStartMs = obj.optLong("trimStartMs", 0L).coerceAtLeast(0L),
+                    trimEndMs = obj.optLong("trimEndMs", 0L).coerceAtLeast(0L)
                 )
                 restored.add(task)
                 if (wasActive) {
@@ -1959,6 +2014,9 @@ class MediaDownloadManager(
                         put("videoWidth", t.videoWidth)
                         put("videoHeight", t.videoHeight)
                         put("contentFingerprint", t.contentFingerprint ?: "")
+                        put("muteInExport", t.muteInExport)
+                        put("trimStartMs", t.trimStartMs)
+                        put("trimEndMs", t.trimEndMs)
                     }
                 )
             }
@@ -2090,7 +2148,10 @@ class MediaDownloadManager(
                         videoWidth = o.optInt("videoWidth", 0),
                         videoHeight = o.optInt("videoHeight", 0),
                         contentFingerprint = o.optString("contentFingerprint", "").ifBlank { null },
-                        pageUrl = o.optString("pageUrl", "").ifBlank { null }
+                        pageUrl = o.optString("pageUrl", "").ifBlank { null },
+                        muteInExport = o.optBoolean("muteInExport", false),
+                        trimStartMs = o.optLong("trimStartMs", 0L).coerceAtLeast(0L),
+                        trimEndMs = o.optLong("trimEndMs", 0L).coerceAtLeast(0L)
                     )
                 )
                 addedVideos++

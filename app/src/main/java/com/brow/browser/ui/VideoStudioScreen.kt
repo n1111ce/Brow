@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -49,10 +52,12 @@ import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloseFullscreen
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
@@ -147,6 +152,7 @@ fun VideoStudioScreen(
     onStartPlaylistExport: (String, List<DownloadTask>, ExportAspectRatio, ExportQuality, ExportBitrateTier) -> Unit,
     onCancelPlaylistExport: () -> Unit,
     onDismissPlaylistExport: () -> Unit,
+    onUpdateTaskExportMetadata: (taskId: String, muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long) -> Unit = { _, _, _, _ -> },
     onArchiveVideo: (DownloadTask, deleteOriginalFile: Boolean) -> Unit,
     onArchivePlaylist: (String, deleteOriginalFiles: Boolean) -> Unit,
     onClose: () -> Unit
@@ -182,6 +188,8 @@ fun VideoStudioScreen(
     var moveNewPlaylistName by remember { mutableStateOf("") }
     var archiveVideoPrompt by remember { mutableStateOf<DownloadTask?>(null) }
     var archivePlaylistPrompt by remember { mutableStateOf<String?>(null) }
+    var editExportMetaTask by remember { mutableStateOf<DownloadTask?>(null) }
+    var showPlaylistsGridDialog by remember { mutableStateOf(false) }
 
     // Production / Export settings + live crop preview state
     var chosenAspect by remember { mutableStateOf(ExportAspectRatio.RATIO_16_9) }
@@ -295,14 +303,24 @@ fun VideoStudioScreen(
         currentQueueIndex = clampedIdx
         currentPlayingId = valid[clampedIdx].id
         val items = valid.map { task ->
-            MediaItem.Builder()
-                .setMediaId(task.id)
-                .setUri(Uri.parse(task.savedUri!!))
-                .build()
+            val uri = Uri.parse(task.savedUri!!)
+            val baseItem = if (sequencePreview) {
+                PlaylistExporter.buildClippedMediaItem(uri, task)
+            } else {
+                MediaItem.Builder().setUri(uri).build()
+            }
+            baseItem.buildUpon().setMediaId(task.id).build()
         }
         exoPlayer.setMediaItems(items, clampedIdx, 0L)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = autoPlay
+    }
+
+    // Respect per-clip muteInExport during sequence preview (and global mute toggle)
+    LaunchedEffect(isPreviewSequenceMode, currentPlayingId, activeQueue, isMuted) {
+        val playingTask = activeQueue.firstOrNull { it.id == currentPlayingId }
+        val shouldMute = isMuted || (isPreviewSequenceMode && playingTask?.muteInExport == true)
+        exoPlayer.volume = if (shouldMute) 0f else 1f
     }
 
     // Auto-load the first video of the active scope if nothing is loaded yet
@@ -779,8 +797,36 @@ fun VideoStudioScreen(
                     .background(BgObsidian)
                     .padding(vertical = 8.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (playlists.isNotEmpty()) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(SurfaceElevated)
+                                .border(1.dp, AccentOrange.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                                .clickable { showPlaylistsGridDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GridView,
+                                contentDescription = "Playlists grid",
+                                tint = AccentOrange,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Playlists",
+                                color = AccentOrange,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
                 item {
                     val selected = activeScope == SCOPE_ALL
                     StudioChip(
@@ -1115,6 +1161,7 @@ fun VideoStudioScreen(
                                         selectionMode = true
                                         selectedTaskIds = selectedTaskIds + task.id
                                     },
+                                    onEditExportMetadata = { editExportMetaTask = task },
                                     onArchive = { archiveVideoPrompt = task }
                                 )
                             }
@@ -1124,10 +1171,18 @@ fun VideoStudioScreen(
 
                 StudioToolTab.PRODUCE -> {
                     val combinedDurationMs = remember(produceQueue) {
-                        produceQueue.sumOf { it.durationMs.coerceAtLeast(0L) }
+                        produceQueue.sumOf { it.effectiveExportDurationMs() }
+                    }
+                    val hasAnyAudio = remember(produceQueue) {
+                        produceQueue.any { !it.muteInExport && it.hasAudio != false }
                     }
                     val (outW, outH) = PlaylistExporter.computeDimensions(chosenAspect, chosenQuality)
-                    val predictedBytes = PlaylistExporter.estimateSizeBytes(combinedDurationMs, chosenQuality, chosenTier)
+                    val predictedBytes = PlaylistExporter.estimateSizeBytes(
+                        combinedDurationMs,
+                        chosenQuality,
+                        chosenTier,
+                        hasAnyAudio = hasAnyAudio
+                    )
 
                     LazyColumn(
                         modifier = Modifier
@@ -1671,6 +1726,67 @@ fun VideoStudioScreen(
             }
         )
     }
+
+    val editingTask = editExportMetaTask
+    if (editingTask != null) {
+        ClipExportMetadataDialog(
+            task = editingTask,
+            onSave = { mute, startMs, endMs ->
+                onUpdateTaskExportMetadata(editingTask.id, mute, startMs, endMs)
+                editExportMetaTask = null
+            },
+            onDismiss = { editExportMetaTask = null }
+        )
+    }
+
+    if (showPlaylistsGridDialog) {
+        AlertDialog(
+            onDismissRequest = { showPlaylistsGridDialog = false },
+            containerColor = SurfaceSlate,
+            title = {
+                Text(
+                    text = "Playlists (${playlists.size})",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    gridItems(playlists, key = { it }) { plName ->
+                        val plTasks = allPlayable.filter { it.playlistName.equals(plName, ignoreCase = true) }
+                        val firstVideo = plTasks.firstOrNull()
+                        val totalDur = plTasks.sumOf { it.effectiveExportDurationMs() }
+                        PlaylistGridCard(
+                            playlistName = plName,
+                            firstVideo = firstVideo,
+                            videoCount = plTasks.size,
+                            totalDurationMs = totalDur,
+                            isSelected = activeScope == plName,
+                            onClick = {
+                                activeScope = plName
+                                selectedTaskIds = emptySet()
+                                selectionMode = false
+                                showPlaylistsGridDialog = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPlaylistsGridDialog = false }) {
+                    Text("Close", color = TextSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1707,6 +1823,7 @@ private fun StudioVideoRow(
     similarityBadge: String?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onEditExportMetadata: () -> Unit,
     onArchive: () -> Unit
 ) {
     Card(
@@ -1828,8 +1945,37 @@ private fun StudioVideoRow(
                         }
                     }
                 }
+                val exportBadge = task.exportMetadataBadgeText()
+                if (!exportBadge.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(AccentOrange.copy(alpha = 0.16f))
+                            .border(1.dp, AccentOrange.copy(alpha = 0.42f), RoundedCornerShape(4.dp))
+                            .clickable(onClick = onEditExportMetadata)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "Export: $exportBadge",
+                            color = AccentOrange,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
             if (!selectionMode) {
+                IconButton(onClick = onEditExportMetadata, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCut,
+                        contentDescription = "Export trim & audio",
+                        tint = if (task.hasExportEdits) AccentOrange else TextTertiary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
                 IconButton(onClick = onArchive, modifier = Modifier.size(30.dp)) {
                     Icon(
                         imageVector = Icons.Default.Archive,

@@ -519,7 +519,13 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun confirmDownloadToPlaylist(playlistName: String, chosenVariant: HlsVariant? = null) {
+    fun confirmDownloadToPlaylist(
+        playlistName: String,
+        chosenVariant: HlsVariant? = null,
+        muteInExport: Boolean = false,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L
+    ) {
         val picker = _playlistDownloadPicker.value ?: return
         val created = downloadManager.createPlaylist(playlistName)
         if (created == null) {
@@ -539,17 +545,32 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 customName = name,
                 qualityLabel = qLabel,
                 fallbackPageUrl = picker.pageUrl,
-                playlistName = created
+                playlistName = created,
+                muteInExport = muteInExport,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs
             )
         } else {
             downloadManager.startDirectDownload(
                 media = media,
                 customName = picker.title,
                 fallbackPageUrl = picker.pageUrl,
-                playlistName = created
+                playlistName = created,
+                muteInExport = muteInExport,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs
             )
         }
         Toast.makeText(app, "Downloading to \"$created\" playlist…", Toast.LENGTH_SHORT).show()
+    }
+
+    fun updateTaskExportMetadata(
+        taskId: String,
+        muteInExport: Boolean,
+        trimStartMs: Long,
+        trimEndMs: Long
+    ) {
+        downloadManager.updateTaskExportMetadata(taskId, muteInExport, trimStartMs, trimEndMs)
     }
 
     fun dismissPlaylistDownloadPicker() {

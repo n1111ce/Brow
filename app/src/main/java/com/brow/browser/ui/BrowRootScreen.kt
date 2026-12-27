@@ -764,6 +764,9 @@ fun BrowRootScreen(
             },
             onCancelPlaylistExport = { viewModel.cancelPlaylistExport() },
             onDismissPlaylistExport = { viewModel.dismissPlaylistExport() },
+            onUpdateTaskExportMetadata = { id, mute, startMs, endMs ->
+                viewModel.updateTaskExportMetadata(id, mute, startMs, endMs)
+            },
             onArchiveVideo = { task, del -> viewModel.archiveVideo(task, del) },
             onArchivePlaylist = { pl, del -> viewModel.archivePlaylist(pl, del) },
             onClose = { showVideoStudio = false }
@@ -805,6 +808,9 @@ fun BrowRootScreen(
             },
             onCancelPlaylistExport = { viewModel.cancelPlaylistExport() },
             onDismissPlaylistExport = { viewModel.dismissPlaylistExport() },
+            onUpdateTaskExportMetadata = { id, mute, startMs, endMs ->
+                viewModel.updateTaskExportMetadata(id, mute, startMs, endMs)
+            },
             onArchiveVideo = { task, del -> viewModel.archiveVideo(task, del) },
             onArchivePlaylist = { pl, del -> viewModel.archivePlaylist(pl, del) },
             onRetryTask = { viewModel.retryDownload(it) },
@@ -987,7 +993,13 @@ fun BrowRootScreen(
         val picker = playlistDownloadPicker!!
         var newPlaylistName by remember(picker.media.id) { mutableStateOf("") }
         var selectedVariantIdx by remember(picker.media.id, picker.variants.size) { mutableStateOf(0) }
+        var muteInExport by remember(picker.media.id) { mutableStateOf(false) }
+        var trimStartText by remember(picker.media.id) { mutableStateOf("") }
+        var trimEndText by remember(picker.media.id) { mutableStateOf("") }
+        var showExportOptions by remember(picker.media.id) { mutableStateOf(false) }
         val chosenVariant = picker.variants.getOrNull(selectedVariantIdx)
+        val trimStartMs = parseSecondsToMs(trimStartText)
+        val trimEndMs = parseSecondsToMs(trimEndText)
 
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { viewModel.dismissPlaylistDownloadPicker() },
@@ -1051,6 +1063,74 @@ fun BrowRootScreen(
                         }
                     }
 
+                    // On-the-fly Export Metadata quick chips (1-tap Mute + expandable Trim start/end)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (muteInExport) AccentOrange else SurfaceElevated)
+                                .border(
+                                    1.dp,
+                                    if (muteInExport) AccentOrange else SurfaceBorder,
+                                    CircleShape
+                                )
+                                .clickable { muteInExport = !muteInExport }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (muteInExport) "Audio: Muted" else "Mute in export",
+                                color = if (muteInExport) Color.White else TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        val hasTrim = trimStartMs > 0L || trimEndMs > 0L
+                        val trimLabel = when {
+                            trimStartMs > 0L && trimEndMs > 0L ->
+                                "Trim +${com.brow.browser.data.DownloadTask.formatTrimSeconds(trimStartMs)}/-${com.brow.browser.data.DownloadTask.formatTrimSeconds(trimEndMs)}"
+                            trimStartMs > 0L ->
+                                "Trim +${com.brow.browser.data.DownloadTask.formatTrimSeconds(trimStartMs)}"
+                            trimEndMs > 0L ->
+                                "Trim -${com.brow.browser.data.DownloadTask.formatTrimSeconds(trimEndMs)}"
+                            else -> "Trim start/end"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (hasTrim || showExportOptions) AccentOrange.copy(alpha = 0.2f) else SurfaceElevated)
+                                .border(
+                                    1.dp,
+                                    if (hasTrim || showExportOptions) AccentOrange else SurfaceBorder,
+                                    CircleShape
+                                )
+                                .clickable { showExportOptions = !showExportOptions }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (showExportOptions) "$trimLabel ▲" else "$trimLabel ▼",
+                                color = if (hasTrim || showExportOptions) AccentOrange else TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (showExportOptions) {
+                        ExportMetadataInlineEditor(
+                            muteInExport = muteInExport,
+                            onMuteChange = { muteInExport = it },
+                            trimStartText = trimStartText,
+                            onTrimStartTextChange = { trimStartText = it },
+                            trimEndText = trimEndText,
+                            onTrimEndTextChange = { trimEndText = it }
+                        )
+                    }
+
                     androidx.compose.material3.OutlinedTextField(
                         value = newPlaylistName,
                         onValueChange = { newPlaylistName = it },
@@ -1067,7 +1147,15 @@ fun BrowRootScreen(
                     val exactMatch = playlists.any { it.equals(query, ignoreCase = true) }
                     if (query.isNotEmpty() && !exactMatch) {
                         Button(
-                            onClick = { viewModel.confirmDownloadToPlaylist(query, chosenVariant) },
+                            onClick = {
+                                viewModel.confirmDownloadToPlaylist(
+                                    playlistName = query,
+                                    chosenVariant = chosenVariant,
+                                    muteInExport = muteInExport,
+                                    trimStartMs = trimStartMs,
+                                    trimEndMs = trimEndMs
+                                )
+                            },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = TextPrimary,
                                 contentColor = BgObsidian
@@ -1093,13 +1181,21 @@ fun BrowRootScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 260.dp)
+                                .heightIn(max = 220.dp)
                         ) {
                             items(filteredPlaylists.size) { idx ->
                                 val plName = filteredPlaylists[idx]
                                 val count = downloads.count { it.playlistName.equals(plName, ignoreCase = true) }
                                 Button(
-                                    onClick = { viewModel.confirmDownloadToPlaylist(plName, chosenVariant) },
+                                    onClick = {
+                                        viewModel.confirmDownloadToPlaylist(
+                                            playlistName = plName,
+                                            chosenVariant = chosenVariant,
+                                            muteInExport = muteInExport,
+                                            trimStartMs = trimStartMs,
+                                            trimEndMs = trimEndMs
+                                        )
+                                    },
                                     colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth()

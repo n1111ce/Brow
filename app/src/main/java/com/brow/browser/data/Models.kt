@@ -130,8 +130,41 @@ data class DownloadTask(
     val errorReason: String? = null,
     val userCancelled: Boolean = false,
     val sourceMedia: DetectedMedia? = null,
-    val variantUrl: String? = null
-)
+    val variantUrl: String? = null,
+    val muteInExport: Boolean = false,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L
+) {
+    val hasExportEdits: Boolean
+        get() = muteInExport || trimStartMs > 0L || trimEndMs > 0L
+
+    fun effectiveExportDurationMs(knownDurationMs: Long = durationMs): Long {
+        if (knownDurationMs <= 0L) return 0L
+        val start = trimStartMs.coerceAtLeast(0L)
+        val end = trimEndMs.coerceAtLeast(0L)
+        return (knownDurationMs - start - end).coerceAtLeast(500L).coerceAtMost(knownDurationMs)
+    }
+
+    fun exportMetadataBadgeText(): String? {
+        if (!hasExportEdits) return null
+        val parts = mutableListOf<String>()
+        if (muteInExport) parts.add("Muted")
+        val trimParts = mutableListOf<String>()
+        if (trimStartMs > 0L) trimParts.add("+${formatTrimSeconds(trimStartMs)}")
+        if (trimEndMs > 0L) trimParts.add("-${formatTrimSeconds(trimEndMs)}")
+        if (trimParts.isNotEmpty()) {
+            parts.add("Trim ${trimParts.joinToString("/")}")
+        }
+        return parts.joinToString(" · ")
+    }
+
+    companion object {
+        fun formatTrimSeconds(ms: Long): String {
+            val sec = ms.coerceAtLeast(0L) / 1000.0
+            return if (sec % 1.0 == 0.0) "${sec.toLong()}s" else String.format("%.1fs", sec)
+        }
+    }
+}
 
 data class PlaylistExportState(
     val playlistName: String,

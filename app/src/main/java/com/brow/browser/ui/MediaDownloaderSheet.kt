@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,18 +29,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Folder
@@ -47,6 +55,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +69,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -77,10 +88,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,6 +112,7 @@ import com.brow.browser.download.HlsVariant
 import com.brow.browser.download.PlaylistExporter
 import com.brow.browser.ui.theme.AccentGold
 import com.brow.browser.ui.theme.AccentGreen
+import com.brow.browser.ui.theme.AccentOrange
 import com.brow.browser.ui.theme.AccentPrimary
 import com.brow.browser.ui.theme.AccentRed
 import com.brow.browser.ui.theme.BgObsidian
@@ -145,6 +160,7 @@ fun MediaDownloaderSheet(
     ) -> Unit,
     onCancelPlaylistExport: () -> Unit,
     onDismissPlaylistExport: () -> Unit,
+    onUpdateTaskExportMetadata: (taskId: String, muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long) -> Unit = { _, _, _, _ -> },
     onArchiveVideo: (DownloadTask, deleteOriginalFile: Boolean) -> Unit,
     onArchivePlaylist: (String, deleteOriginalFiles: Boolean) -> Unit,
     onRetryTask: (DownloadTask) -> Unit,
@@ -162,6 +178,7 @@ fun MediaDownloaderSheet(
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var archiveVideoPrompt by remember { mutableStateOf<DownloadTask?>(null) }
     var archivePlaylistPrompt by remember { mutableStateOf<String?>(null) }
+    var editExportMetaTask by remember { mutableStateOf<DownloadTask?>(null) }
 
     // Playlist detail state: Sort, Multi-select Move, and Export dialog
     var playlistSortMode by remember(selectedPlaylist) { mutableStateOf(PlaylistSortMode.NEWEST) }
@@ -620,132 +637,69 @@ fun MediaDownloaderSheet(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (playlists.isEmpty()) {
-                            item {
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                                    border = BorderStroke(1.dp, SurfaceBorder),
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                    if (playlists.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 4.dp)
+                        ) {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                                border = BorderStroke(1.dp, SurfaceBorder),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(26.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(26.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(28.dp))
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Text(
-                                            text = "No playlists yet",
-                                            color = TextPrimary,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 14.sp
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "Tap \"Add to playlist\" on any video to download it into a playlist folder.",
-                                            color = TextSecondary,
-                                            fontSize = 12.sp,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
+                                    Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(28.dp))
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = "No playlists yet",
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 14.sp
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Long-press any video and tap \"Add to playlist\" to download it into a playlist folder.",
+                                        color = TextSecondary,
+                                        fontSize = 12.sp,
+                                        textAlign = TextAlign.Center
+                                    )
                                 }
                             }
-                        } else {
-                            items(playlists, key = { it }) { plName ->
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 152.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            gridItems(playlists, key = { it }) { plName ->
                                 val plTasks = downloads.filter { it.playlistName.equals(plName, ignoreCase = true) }
                                 val savedCount = plTasks.count { it.status == DownloadStatus.COMPLETED }
                                 val plActive = plTasks.count {
                                     it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.MUXING || it.status == DownloadStatus.QUEUED
                                 }
-                                val totalDurationMs = plTasks.sumOf { it.durationMs.coerceAtLeast(0L) }
-                                val coverTask = plTasks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() || it.savedUri != null }
+                                val totalDurationMs = plTasks.sumOf { it.effectiveExportDurationMs() }
+                                // Playlist thumbnail is explicitly the first video in the playlist
+                                val firstVideo = plTasks.firstOrNull()
 
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                                    border = BorderStroke(1.dp, SurfaceBorder),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { selectedPlaylist = plName }
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (coverTask != null) {
-                                            VideoThumbnailBox(
-                                                thumbnailUrl = coverTask.thumbnailUrl,
-                                                localVideoUri = if (coverTask.status == DownloadStatus.COMPLETED) coverTask.savedUri else null
-                                            )
-                                        } else {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(width = 76.dp, height = 48.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(SurfaceSlate)
-                                                    .border(1.dp, SurfaceBorder, RoundedCornerShape(8.dp)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Folder,
-                                                    contentDescription = null,
-                                                    tint = AccentPrimary,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = plName,
-                                                color = TextPrimary,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 14.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = buildString {
-                                                    append("$savedCount video${if (savedCount == 1) "" else "s"}")
-                                                    if (totalDurationMs > 0L) {
-                                                        append(" · ${formatPlaylistDuration(totalDurationMs)}")
-                                                    }
-                                                    if (plActive > 0) append(" · $plActive downloading")
-                                                },
-                                                color = TextSecondary,
-                                                fontSize = 11.5.sp
-                                            )
-                                            Text(
-                                                text = "Movies/Brow/$plName",
-                                                color = TextTertiary,
-                                                fontSize = 10.5.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { onDeletePlaylist(plName) },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Remove playlist",
-                                                tint = TextTertiary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
+                                PlaylistGridCard(
+                                    playlistName = plName,
+                                    firstVideo = firstVideo,
+                                    videoCount = savedCount,
+                                    activeCount = plActive,
+                                    totalDurationMs = totalDurationMs,
+                                    onClick = { selectedPlaylist = plName },
+                                    onDelete = { onDeletePlaylist(plName) }
+                                )
                             }
                         }
                     }
@@ -1186,6 +1140,7 @@ fun MediaDownloaderSheet(
                                         }
                                     },
                                     onArchive = { archiveVideoPrompt = task },
+                                    onEditExportMetadata = { editExportMetaTask = task },
                                     onRetry = { onRetryTask(task) },
                                     onCancel = { onCancelTask(task.id) },
                                     onRemove = { onRemoveTask(task.id) },
@@ -1282,10 +1237,18 @@ fun MediaDownloaderSheet(
                             sortedTasks.filter { it.status == DownloadStatus.COMPLETED && !it.savedUri.isNullOrBlank() }
                         }
                         val combinedDurationMs = remember(exportableTasks) {
-                            exportableTasks.sumOf { it.durationMs.coerceAtLeast(0L) }
+                            exportableTasks.sumOf { it.effectiveExportDurationMs() }
+                        }
+                        val hasAnyAudio = remember(exportableTasks) {
+                            exportableTasks.any { !it.muteInExport && it.hasAudio != false }
                         }
                         val (outW, outH) = PlaylistExporter.computeDimensions(chosenAspect, chosenQuality)
-                        val predictedBytes = PlaylistExporter.estimateSizeBytes(combinedDurationMs, chosenQuality, chosenTier)
+                        val predictedBytes = PlaylistExporter.estimateSizeBytes(
+                            combinedDurationMs,
+                            chosenQuality,
+                            chosenTier,
+                            hasAnyAudio = hasAnyAudio
+                        )
 
                         AlertDialog(
                             onDismissRequest = { showExportDialog = false },
@@ -1594,6 +1557,18 @@ fun MediaDownloaderSheet(
             }
         )
     }
+
+    val editingTask = editExportMetaTask
+    if (editingTask != null) {
+        ClipExportMetadataDialog(
+            task = editingTask,
+            onSave = { mute, startMs, endMs ->
+                onUpdateTaskExportMetadata(editingTask.id, mute, startMs, endMs)
+                editExportMetaTask = null
+            },
+            onDismiss = { editExportMetaTask = null }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1606,6 +1581,7 @@ private fun DownloadTaskCard(
     onToggleSelect: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
     onArchive: (() -> Unit)? = null,
+    onEditExportMetadata: (() -> Unit)? = null,
     onRetry: () -> Unit,
     onCancel: () -> Unit,
     onRemove: () -> Unit,
@@ -1779,9 +1755,40 @@ private fun DownloadTaskCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val exportBadge = task.exportMetadataBadgeText()
+                    if (!exportBadge.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(AccentOrange.copy(alpha = 0.16f))
+                                .border(1.dp, AccentOrange.copy(alpha = 0.42f), RoundedCornerShape(5.dp))
+                                .clickable(enabled = onEditExportMetadata != null) { onEditExportMetadata?.invoke() }
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                        ) {
+                            Text(
+                                text = "Export: $exportBadge",
+                                color = AccentOrange,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
                 if (!selectionMode) {
+                    if (onEditExportMetadata != null) {
+                        IconButton(onClick = onEditExportMetadata, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCut,
+                                contentDescription = "Export trim & audio",
+                                tint = if (task.hasExportEdits) AccentOrange else TextTertiary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                     if (task.status == DownloadStatus.COMPLETED && task.savedUri != null) {
                         IconButton(onClick = onPlay, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = TextPrimary, modifier = Modifier.size(20.dp))
@@ -1894,4 +1901,493 @@ internal fun formatPlaylistDuration(totalMs: Long): String {
         mins > 0L -> "${mins}m"
         else -> "${secs}s"
     }
+}
+
+@Composable
+internal fun PlaylistGridCard(
+    playlistName: String,
+    firstVideo: DownloadTask?,
+    videoCount: Int,
+    activeCount: Int = 0,
+    totalDurationMs: Long = 0L,
+    isSelected: Boolean = false,
+    onClick: () -> Unit,
+    onDelete: (() -> Unit)? = null
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) AccentOrange else SurfaceBorder
+        ),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 10f)
+                    .background(SurfaceSlate)
+            ) {
+                PlaylistCoverThumbnail(
+                    thumbnailUrl = firstVideo?.thumbnailUrl,
+                    localVideoUri = if (firstVideo?.status == DownloadStatus.COMPLETED) firstVideo.savedUri else null,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Subtle bottom scrim for readable duration/status overlay
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                            )
+                        )
+                )
+
+                // Video count pill (top-start)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.66f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "$videoCount video${if (videoCount == 1) "" else "s"}",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // Optional remove playlist button (top-end)
+                if (onDelete != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(5.dp)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f))
+                            .clickable(onClick = onDelete),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Remove playlist",
+                            tint = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+
+                // Duration & active downloading badge (bottom-end)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (activeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(AccentPrimary.copy(alpha = 0.88f))
+                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        ) {
+                            Text(
+                                text = "$activeCount↓",
+                                color = Color.White,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (totalDurationMs > 0L) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color.Black.copy(alpha = 0.72f))
+                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        ) {
+                            Text(
+                                text = formatPlaylistDuration(totalDurationMs),
+                                color = Color.White,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = playlistName,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = if (videoCount == 0 && activeCount == 0) {
+                        "Empty playlist"
+                    } else {
+                        "Movies/Brow/$playlistName"
+                    },
+                    color = TextTertiary,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlaylistCoverThumbnail(
+    thumbnailUrl: String?,
+    localVideoUri: String?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var localBitmap by remember(localVideoUri) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(localVideoUri) {
+        if (!localVideoUri.isNullOrBlank()) {
+            localBitmap = withContext(Dispatchers.IO) {
+                var bmp: Bitmap? = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    bmp = try {
+                        context.contentResolver.loadThumbnail(Uri.parse(localVideoUri), Size(480, 300), null)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                if (bmp == null) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, Uri.parse(localVideoUri))
+                        bmp = retriever.getFrameAtTime(500_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.frameAtTime
+                    } catch (_: Exception) {
+                    } finally {
+                        try {
+                            retriever.release()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                bmp
+            }
+        } else {
+            localBitmap = null
+        }
+    }
+
+    Box(
+        modifier = modifier.background(SurfaceSlate),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            localBitmap != null -> {
+                Image(
+                    bitmap = localBitmap!!.asImageBitmap(),
+                    contentDescription = "Playlist cover",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            !thumbnailUrl.isNullOrBlank() -> {
+                AsyncImage(
+                    model = thumbnailUrl,
+                    contentDescription = "Playlist cover",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                Icon(
+                    imageVector = Icons.Default.Folder,
+                    contentDescription = null,
+                    tint = AccentPrimary.copy(alpha = 0.7f),
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ExportMetadataInlineEditor(
+    muteInExport: Boolean,
+    onMuteChange: (Boolean) -> Unit,
+    trimStartText: String,
+    onTrimStartTextChange: (String) -> Unit,
+    trimEndText: String,
+    onTrimEndTextChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    fun stepSeconds(raw: String, delta: Double): String {
+        val cur = raw.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+        val next = (cur + delta).coerceAtLeast(0.0)
+        return if (next == 0.0) "" else if (next % 1.0 == 0.0) next.toLong().toString() else String.format("%.1f", next)
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+        border = BorderStroke(
+            1.dp,
+            if (muteInExport || parseSecondsToMs(trimStartText) > 0L || parseSecondsToMs(trimEndText) > 0L) {
+                AccentOrange.copy(alpha = 0.5f)
+            } else {
+                SurfaceBorder
+            }
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (muteInExport) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = null,
+                        tint = if (muteInExport) AccentOrange else TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Mute audio in export",
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Exclude this video's sound when exporting",
+                            color = TextTertiary,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                Switch(
+                    checked = muteInExport,
+                    onCheckedChange = onMuteChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = AccentOrange
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TrimSecondsField(
+                    label = "Trim start (s)",
+                    value = trimStartText,
+                    onValueChange = onTrimStartTextChange,
+                    onDecrement = { onTrimStartTextChange(stepSeconds(trimStartText, -1.0)) },
+                    onIncrement = { onTrimStartTextChange(stepSeconds(trimStartText, 1.0)) },
+                    modifier = Modifier.weight(1f)
+                )
+                TrimSecondsField(
+                    label = "Trim end (s)",
+                    value = trimEndText,
+                    onValueChange = onTrimEndTextChange,
+                    onDecrement = { onTrimEndTextChange(stepSeconds(trimEndText, -1.0)) },
+                    onIncrement = { onTrimEndTextChange(stepSeconds(trimEndText, 1.0)) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrimSecondsField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = label,
+            color = TextSecondary,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SurfaceSlate)
+                    .border(1.dp, SurfaceBorder, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onDecrement),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Remove, contentDescription = "Decrease", tint = TextPrimary, modifier = Modifier.size(14.dp))
+            }
+            OutlinedTextField(
+                value = value,
+                onValueChange = { next ->
+                    if (next.length <= 6 && next.all { it.isDigit() || it == '.' || it == ',' }) {
+                        onValueChange(next)
+                    }
+                },
+                placeholder = { Text("0", color = TextTertiary, fontSize = 12.sp) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SurfaceSlate)
+                    .border(1.dp, SurfaceBorder, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onIncrement),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "Increase", tint = TextPrimary, modifier = Modifier.size(14.dp))
+            }
+        }
+    }
+}
+
+internal fun parseSecondsToMs(raw: String): Long {
+    val secs = raw.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+    if (secs <= 0.0) return 0L
+    return (secs * 1000.0).toLong().coerceAtLeast(0L)
+}
+
+internal fun formatMsToInputSeconds(ms: Long): String {
+    if (ms <= 0L) return ""
+    val secs = ms / 1000.0
+    return if (secs % 1.0 == 0.0) secs.toLong().toString() else String.format("%.1f", secs)
+}
+
+@Composable
+internal fun ClipExportMetadataDialog(
+    task: DownloadTask,
+    onSave: (muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var mute by remember(task.id) { mutableStateOf(task.muteInExport) }
+    var trimStartText by remember(task.id) { mutableStateOf(formatMsToInputSeconds(task.trimStartMs)) }
+    var trimEndText by remember(task.id) { mutableStateOf(formatMsToInputSeconds(task.trimEndMs)) }
+
+    val startMs = parseSecondsToMs(trimStartText)
+    val endMs = parseSecondsToMs(trimEndText)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceSlate,
+        title = {
+            Column {
+                Text(
+                    text = "Export Clip Settings",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+                Text(
+                    text = task.title,
+                    color = TextSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ExportMetadataInlineEditor(
+                    muteInExport = mute,
+                    onMuteChange = { mute = it },
+                    trimStartText = trimStartText,
+                    onTrimStartTextChange = { trimStartText = it },
+                    trimEndText = trimEndText,
+                    onTrimEndTextChange = { trimEndText = it }
+                )
+
+                if (task.durationMs > 0L) {
+                    val effectiveMs = (task.durationMs - startMs - endMs)
+                        .coerceAtLeast(500L)
+                        .coerceAtMost(task.durationMs)
+                    Text(
+                        text = "Original: ${formatPlaylistDuration(task.durationMs)}  →  In export: ${formatPlaylistDuration(effectiveMs)}",
+                        color = if (startMs > 0L || endMs > 0L) AccentOrange else TextSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                if (mute || startMs > 0L || endMs > 0L) {
+                    TextButton(
+                        onClick = {
+                            mute = false
+                            trimStartText = ""
+                            trimEndText = ""
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("Reset to original", color = TextSecondary, fontSize = 11.5.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(mute, startMs, endMs) },
+                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange, contentColor = Color.White),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Save", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = TextSecondary)
+            }
+        }
+    )
 }
