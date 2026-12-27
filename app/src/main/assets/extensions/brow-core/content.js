@@ -503,15 +503,36 @@
   const videoButtons = new Map(); // HTMLVideoElement -> HTMLButtonElement
   let rafReposition = 0;
 
-  // Track exact activation timestamp for every <video> (essential for doomscrolling / recycled feeds)
-  ["loadstart", "loadedmetadata", "loadeddata", "play", "playing", "emptied"].forEach((evtName) => {
+  // Track initial load timestamp for every <video> (do NOT overwrite on loop 'playing' events!)
+  ["loadstart", "loadedmetadata"].forEach((evtName) => {
     document.addEventListener(evtName, (ev) => {
       const t = ev.target;
       if (t && t.tagName === "VIDEO") {
-        t._browActivatedAt = Date.now();
+        if (evtName === "loadstart" || !t._browActivatedAt) {
+          t._browActivatedAt = Date.now();
+        }
       }
     }, true);
   });
+
+  function resolveHookedVideoMedia(video) {
+    const empty = { directUrl: "", segmentUrls: [] };
+    if (!video || video.tagName !== "VIDEO") return empty;
+    try {
+      video.removeAttribute("data-brow-resolved-media");
+      video.dispatchEvent(new CustomEvent("__brow_resolve_video__", { bubbles: true }));
+      const raw = video.getAttribute("data-brow-resolved-media");
+      video.removeAttribute("data-brow-resolved-media");
+      if (!raw) return empty;
+      const parsed = JSON.parse(raw);
+      return {
+        directUrl: (parsed && typeof parsed.directUrl === "string") ? parsed.directUrl : "",
+        segmentUrls: (parsed && Array.isArray(parsed.segmentUrls)) ? parsed.segmentUrls : []
+      };
+    } catch (e) {
+      return empty;
+    }
+  }
 
   function resolveDirectVideoSrc(video) {
     const candidates = [];
@@ -671,13 +692,31 @@
         if (closestVid) return closestVid;
       }
       const videos = document.querySelectorAll("video");
+      let best = null;
+      let bestScore = -1e9;
       for (let i = 0; i < videos.length; i++) {
         const v = videos[i];
         const r = v.getBoundingClientRect();
-        if (r.width >= 100 && r.height >= 60 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-          return v;
+        if (r.width < 100 || r.height < 60) continue;
+        if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+        try {
+          const cs = window.getComputedStyle(v);
+          if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity || "1") < 0.05) {
+            continue;
+          }
+        } catch (e) {}
+        let score = 0;
+        if (!v.paused && !v.ended && v.currentTime > 0) score += 1000;
+        else if (!v.paused && !v.ended) score += 500;
+        if (v.readyState >= 2) score += 200;
+        const area = Math.min(r.width * r.height, 2000000);
+        score += Math.floor(area / 10000);
+        if (score > bestScore) {
+          bestScore = score;
+          best = v;
         }
       }
+      return best;
     } catch (e) {}
     return null;
   }
@@ -835,7 +874,8 @@
       if (Date.now() < suppressClickUntil) return;
       lastPopupVideo = video;
       try { video.pause(); } catch (e) {}
-      const url = resolveDirectVideoSrc(video);
+      const hooked = resolveHookedVideoMedia(video);
+      const url = resolveDirectVideoSrc(video) || hooked.directUrl;
       const isBlob = !url && (
         (video.currentSrc || "").startsWith("blob:") ||
         (video.src || "").startsWith("blob:") ||
@@ -848,6 +888,8 @@
         browser.runtime.sendMessage({
           type: "popupVideoRequest",
           url: url,
+          boundVideoUrl: hooked.directUrl,
+          boundSegmentUrls: hooked.segmentUrls,
           isBlob: isBlob,
           title: title,
           pageUrl: location.href,
@@ -874,7 +916,8 @@
       ev.stopPropagation();
       ev.stopImmediatePropagation();
       if (Date.now() < suppressClickUntil) return;
-      const url = resolveDirectVideoSrc(video);
+      const hooked = resolveHookedVideoMedia(video);
+      const url = resolveDirectVideoSrc(video) || hooked.directUrl;
       const isBlob = !url && (
         (video.currentSrc || "").startsWith("blob:") ||
         (video.src || "").startsWith("blob:") ||
@@ -891,6 +934,8 @@
         browser.runtime.sendMessage({
           type: "addToPlaylistRequest",
           url: url,
+          boundVideoUrl: hooked.directUrl,
+          boundSegmentUrls: hooked.segmentUrls,
           isBlob: isBlob,
           poster: poster,
           title: title,
@@ -924,7 +969,8 @@
       ev.stopPropagation();
       ev.stopImmediatePropagation();
       if (Date.now() < suppressClickUntil) return;
-      const url = resolveDirectVideoSrc(video);
+      const hooked = resolveHookedVideoMedia(video);
+      const url = resolveDirectVideoSrc(video) || hooked.directUrl;
       const isBlob = !url && (
         (video.currentSrc || "").startsWith("blob:") ||
         (video.src || "").startsWith("blob:") ||
@@ -941,6 +987,8 @@
         browser.runtime.sendMessage({
           type: "directVideoDownload",
           url: url,
+          boundVideoUrl: hooked.directUrl,
+          boundSegmentUrls: hooked.segmentUrls,
           isBlob: isBlob,
           poster: poster,
           title: title,

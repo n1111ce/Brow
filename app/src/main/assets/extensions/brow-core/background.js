@@ -473,34 +473,77 @@ function recordTabRecentMedia(tabId, frameId, mediaRecord) {
 
   const recWithFrame = Object.assign({}, mediaRecord, { frameId: frameId });
 
-  // Always keep a global rolling list too (catches Service Worker / tabId === -1 video fetches!)
+  // Always keep a generous global rolling list (80 entries) so preloading 10+ videos never evicts the current video
   const gIdx = globalRecentMedia.findIndex((item) => item.url === mediaRecord.url);
   if (gIdx >= 0) globalRecentMedia.splice(gIdx, 1);
   globalRecentMedia.unshift(recWithFrame);
-  if (globalRecentMedia.length > 35) globalRecentMedia.length = 35;
+  if (globalRecentMedia.length > 80) globalRecentMedia.length = 80;
 
   if (tabId < 0) return;
   const list = tabRecentMedia.get(tabId) || [];
   const existingIdx = list.findIndex((item) => item.url === mediaRecord.url);
   if (existingIdx >= 0) {
-    // Move to front with refreshed detectedAt so re-played or re-scrolled videos stay fresh
     list.splice(existingIdx, 1);
   }
   list.unshift(recWithFrame);
-  if (list.length > 35) list.length = 35;
+  if (list.length > 80) list.length = 80;
   tabRecentMedia.set(tabId, list);
 }
 
+function extractUrlDirPrefixes(urlStr) {
+  const prefixes = [];
+  try {
+    const u = new URL(urlStr);
+    const parts = u.pathname.split("/").filter(Boolean);
+    // Drop filename (last segment) and collect parent directory prefixes (deepest first)
+    for (let len = parts.length - 1; len >= 1; len--) {
+      prefixes.push(u.origin + "/" + parts.slice(0, len).join("/") + "/");
+      if (prefixes.length >= 3) break;
+    }
+  } catch (e) {}
+  return prefixes;
+}
+
 function resolveBestStreamForVideo(tabId, frameId, msg) {
+  // 0. Exact object-identity bound URL from page_hook.js (100% immune to feed preloading)
+  if (msg && msg.boundVideoUrl && msg.boundVideoUrl.startsWith("http")) {
+    const cleanBound = stripRangeQueryParams(msg.boundVideoUrl);
+    const ct = recentContentTypes.get(cleanBound) || recentContentTypes.get(msg.boundVideoUrl) || "";
+    const hdrs = recentHeaders.get(cleanBound) || recentHeaders.get(msg.boundVideoUrl) || {};
+    return {
+      url: cleanBound,
+      kind: classifyMediaUrl(cleanBound, ct) || "VIDEO",
+      contentType: ct,
+      sizeBytes: -1,
+      pageUrl: msg.pageUrl || hdrs.Referer || hdrs.referer || "",
+      headers: hdrs,
+      qualityLabel: msg.qualityLabel || "",
+      thumbnailUrl: msg.poster || ""
+    };
+  }
+
   const tabCandidates = (tabId >= 0 ? tabRecentMedia.get(tabId) : null) || [];
-  const candidates = tabCandidates.length > 0 ? tabCandidates : globalRecentMedia;
+  // Combine tab candidates + any Service Worker / cross-tab entries in globalRecentMedia without duplicates
+  const seenCandidateUrls = new Set();
+  const candidates = [];
+  for (const c of tabCandidates) {
+    if (c && c.url && !seenCandidateUrls.has(c.url)) {
+      seenCandidateUrls.add(c.url);
+      candidates.push(c);
+    }
+  }
+  for (const c of globalRecentMedia) {
+    if (c && c.url && !seenCandidateUrls.has(c.url)) {
+      seenCandidateUrls.add(c.url);
+      candidates.push(c);
+    }
+  }
 
   if (candidates.length === 0) {
     const fallback =
       (tabId >= 0 ? frameLatestMedia.get(`${tabId}:${frameId}`) : null) ||
       (tabId >= 0 ? tabLatestMedia.get(tabId) : null);
     if (fallback && fallback.url) return fallback;
-    // Final fallback: PerformanceResourceTiming URL hint from content.js
     if (msg && msg.perfHintUrl && msg.perfHintUrl.startsWith("http")) {
       const ct = recentContentTypes.get(msg.perfHintUrl) || "";
       return {
@@ -517,6 +560,15 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
     return null;
   }
 
+  // Extract exact directory prefixes & ID tokens from the MSE segments actually feeding THIS <video>
+  const boundSegs = (msg && Array.isArray(msg.boundSegmentUrls)) ? msg.boundSegmentUrls : [];
+  const boundPrefixes = new Set();
+  const boundSegTokens = new Set();
+  for (const segUrl of boundSegs) {
+    for (const p of extractUrlDirPrefixes(segUrl)) boundPrefixes.add(p.toLowerCase());
+    for (const t of extractIdTokens(segUrl)) boundSegTokens.add(t);
+  }
+
   const hintTokens = new Set([
     ...extractIdTokens(msg.poster || ""),
     ...extractIdTokens(msg.itemHref || ""),
@@ -531,11 +583,31 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
 
   for (let i = 0; i < candidates.length; i++) {
     const rec = candidates[i];
+    const lowerUrl = (rec.url || "").toLowerCase();
     let score = 0;
 
-    // 1. Exact ID token match between poster/card/page URL and stream URL (strongest signal on feeds!)
+    // 1. Exact MSE SourceBuffer segment -> manifest correlation (strongest possible signal!)
+    if (boundPrefixes.size > 0) {
+      for (const pref of boundPrefixes) {
+        if (lowerUrl.startsWith(pref)) {
+          score += 5000;
+          break;
+        }
+      }
+    }
+    if (boundSegTokens.size > 0) {
+      let segTokenHits = 0;
+      for (const tok of boundSegTokens) {
+        if (lowerUrl.includes(tok)) {
+          segTokenHits++;
+          if (segTokenHits >= 2) break;
+        }
+      }
+      score += segTokenHits * 2200;
+    }
+
+    // 2. Exact ID token match between poster/card/page URL and stream URL
     if (hintTokens.size > 0) {
-      const lowerUrl = (rec.url || "").toLowerCase();
       for (const tok of hintTokens) {
         if (lowerUrl.includes(tok)) {
           score += 1000;
@@ -544,19 +616,19 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
       }
     }
 
-    // 2. Same frame bonus
+    // 3. Same frame bonus
     if (rec.frameId === frameId) {
       score += 40;
     }
 
-    // 3. Master HLS preference over child variant playlists
+    // 4. Master HLS preference over child variant playlists
     if (rec.kind === "HLS" && isLikelyMasterPlaylist(rec.url)) {
-      score += 35;
+      score += 80;
     } else if (rec.kind === "HLS" && isLikelyChildVariantPlaylist(rec.url)) {
       score -= 40;
     }
 
-    // 4. Timestamp proximity to when THIS specific <video> started loading/playing
+    // 5. Timestamp proximity to when THIS specific <video> started loading (loadstart)
     if (activatedAt > 0 && rec.detectedAt > 0) {
       const deltaMs = Math.abs(rec.detectedAt - activatedAt);
       if (deltaMs <= 4000) {
@@ -566,8 +638,8 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
       }
     }
 
-    // 5. Recency tie-breaker (index 0 is newest)
-    score += Math.max(0, 35 - i);
+    // 6. Small recency tie-breaker (only breaks ties when no exact binding matched)
+    score += Math.max(0, 20 - Math.floor(i / 4));
 
     if (score > bestScore) {
       bestScore = score;
