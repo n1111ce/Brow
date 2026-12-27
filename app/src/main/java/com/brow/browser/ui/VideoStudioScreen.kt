@@ -2298,7 +2298,7 @@ private fun StudioExportProgressBanner(
 ) {
     val borderColor = when {
         state.error != null -> AccentRed
-        !state.isRunning && state.savedLocation != null -> AccentGreen
+        state.isCompleted -> AccentGreen
         else -> AccentPrimary
     }
     Card(
@@ -2332,7 +2332,7 @@ private fun StudioExportProgressBanner(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = state.error ?: state.savedLocation ?: state.statusText,
+                        text = state.error ?: state.statusText,
                         color = if (state.error != null) AccentRed else TextSecondary,
                         fontSize = 11.sp,
                         maxLines = 1,
