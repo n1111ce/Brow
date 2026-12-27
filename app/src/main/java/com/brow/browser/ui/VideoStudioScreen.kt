@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1522,19 +1523,28 @@ fun VideoStudioScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    targetPlaylists.forEach { target ->
-                        Button(
-                            onClick = {
-                                onMoveTasksToPlaylist(selectedTaskIds, target)
-                                selectedTaskIds = emptySet()
-                                selectionMode = false
-                                showMoveDialog = false
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                    if (targetPlaylists.isNotEmpty()) {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
                         ) {
-                            Text(target, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                            items(targetPlaylists) { target ->
+                                Button(
+                                    onClick = {
+                                        onMoveTasksToPlaylist(selectedTaskIds, target)
+                                        selectedTaskIds = emptySet()
+                                        selectionMode = false
+                                        showMoveDialog = false
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(target, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         }
                     }
                     OutlinedTextField(

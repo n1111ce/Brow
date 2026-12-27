@@ -220,11 +220,13 @@ class MediaDownloadManager(
         val clean = sanitizePlaylistFolder(rawName) ?: return null
         val current = _playlists.value
         val existing = current.firstOrNull { it.equals(clean, ignoreCase = true) }
-        if (existing != null) return existing
-        val updated = current + clean
-        _playlists.value = updated
-        savePlaylists(updated)
-        return clean
+        val target = existing ?: clean
+        val updated = listOf(target) + current.filterNot { it.equals(target, ignoreCase = true) }
+        if (updated != current) {
+            _playlists.value = updated
+            savePlaylists(updated)
+        }
+        return target
     }
 
     fun deletePlaylist(name: String) {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -1212,19 +1213,26 @@ fun MediaDownloaderSheet(
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (otherPlaylists.isNotEmpty()) {
                                         Text("Choose destination playlist:", color = TextSecondary, fontSize = 12.sp)
-                                        otherPlaylists.forEach { target ->
-                                            Button(
-                                                onClick = {
-                                                    onMoveTasksToPlaylist(selectedTaskIds, target)
-                                                    selectedTaskIds = emptySet()
-                                                    selectionMode = false
-                                                    showMoveDialog = false
-                                                },
-                                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text(target, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                        LazyColumn(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 240.dp)
+                                        ) {
+                                            items(otherPlaylists) { target ->
+                                                Button(
+                                                    onClick = {
+                                                        onMoveTasksToPlaylist(selectedTaskIds, target)
+                                                        selectedTaskIds = emptySet()
+                                                        selectionMode = false
+                                                        showMoveDialog = false
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(target, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                                }
                                             }
                                         }
                                     }

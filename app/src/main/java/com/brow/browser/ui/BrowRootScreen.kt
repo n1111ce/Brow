@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -1050,54 +1051,23 @@ fun BrowRootScreen(
                         }
                     }
 
-                    if (playlists.isNotEmpty()) {
-                        Text(
-                            text = "Choose a playlist folder:",
-                            color = TextSecondary,
-                            fontSize = 11.5.sp
-                        )
-                        playlists.forEach { plName ->
-                            val count = downloads.count { it.playlistName.equals(plName, ignoreCase = true) }
-                            Button(
-                                onClick = { viewModel.confirmDownloadToPlaylist(plName, chosenVariant) },
-                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = plName,
-                                        color = TextPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = "$count video${if (count == 1) "" else "s"}",
-                                        color = TextSecondary,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     androidx.compose.material3.OutlinedTextField(
                         value = newPlaylistName,
                         onValueChange = { newPlaylistName = it },
-                        label = { Text(if (playlists.isEmpty()) "New playlist name" else "Or create new playlist...") },
+                        label = {
+                            Text(
+                                if (playlists.isEmpty()) "New playlist name"
+                                else "Search or create playlist..."
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (newPlaylistName.isNotBlank()) {
+                    val query = newPlaylistName.trim()
+                    val exactMatch = playlists.any { it.equals(query, ignoreCase = true) }
+                    if (query.isNotEmpty() && !exactMatch) {
                         Button(
-                            onClick = { viewModel.confirmDownloadToPlaylist(newPlaylistName, chosenVariant) },
+                            onClick = { viewModel.confirmDownloadToPlaylist(query, chosenVariant) },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = TextPrimary,
                                 contentColor = BgObsidian
@@ -1105,7 +1075,57 @@ fun BrowRootScreen(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Create & Download to \"$newPlaylistName\"", fontWeight = FontWeight.Bold)
+                            Text("Create & Download to \"$query\"", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    val filteredPlaylists = remember(playlists, query) {
+                        if (query.isEmpty()) playlists
+                        else playlists.filter { it.contains(query, ignoreCase = true) }
+                    }
+                    if (filteredPlaylists.isNotEmpty()) {
+                        Text(
+                            text = if (query.isEmpty()) "Latest playlists (${filteredPlaylists.size}):" else "Matching playlists:",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                        androidx.compose.foundation.lazy.LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                        ) {
+                            items(filteredPlaylists.size) { idx ->
+                                val plName = filteredPlaylists[idx]
+                                val count = downloads.count { it.playlistName.equals(plName, ignoreCase = true) }
+                                Button(
+                                    onClick = { viewModel.confirmDownloadToPlaylist(plName, chosenVariant) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = plName,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "$count video${if (count == 1) "" else "s"}",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1141,19 +1161,27 @@ fun BrowRootScreen(
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
-                    prompt.lists.forEach { listItem ->
-                        Button(
-                            onClick = { viewModel.confirmSaveToList(listItem.id) },
-                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = listItem.name,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
-                            )
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                    ) {
+                        items(prompt.lists.size) { idx ->
+                            val listItem = prompt.lists[idx]
+                            Button(
+                                onClick = { viewModel.confirmSaveToList(listItem.id) },
+                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = listItem.name,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                )
+                            }
                         }
                     }
                     androidx.compose.material3.OutlinedTextField(
