@@ -685,6 +685,8 @@
   const dismissedHoverVideos = new WeakSet();
   let activeRevealedVideo = null;
   let lastPopupVideo = null;
+  let lastPlaylistVideo = null;
+  let trimPreviewState = null;
 
   function findVideoAtPoint(x, y, targetEl) {
     try {
@@ -936,6 +938,7 @@
       const durationMs = (typeof video.duration === "number" && isFinite(video.duration) && video.duration > 0)
         ? Math.round(video.duration * 1000)
         : 0;
+      lastPlaylistVideo = video;
       hidePillsForVideo(video, wrap);
       try {
         browser.runtime.sendMessage({
@@ -1284,7 +1287,150 @@
     } catch (e) {}
   }
 
-  // Connect every frame to background.js so pauseAllMedia & seekVideoPosition reach nested iframes too;
+  function stopTrimPreview(clearVideoRef) {
+    if (trimPreviewState) {
+      const st = trimPreviewState;
+      trimPreviewState = null;
+      try {
+        if (st.intervalId) clearInterval(st.intervalId);
+      } catch (e) {}
+      try {
+        if (st.video) {
+          st.video.removeEventListener("timeupdate", st.onEnforce);
+          st.video.removeEventListener("ended", st.onEnded);
+          if (typeof st.originalMuted === "boolean") st.video.muted = st.originalMuted;
+          if (typeof st.originalLoop === "boolean") st.video.loop = st.originalLoop;
+        }
+      } catch (e) {}
+    }
+    if (clearVideoRef) {
+      lastPlaylistVideo = null;
+    }
+  }
+
+  function applyTrimPreview(msg) {
+    if (!msg || !msg.active) {
+      stopTrimPreview(true);
+      return;
+    }
+
+    let targetVideo = (lastPlaylistVideo && lastPlaylistVideo.isConnected) ? lastPlaylistVideo : null;
+    if (!targetVideo && msg.pageUrl && location.href === msg.pageUrl) {
+      const videos = Array.from(document.querySelectorAll("video"));
+      targetVideo =
+        videos.find((v) => !v.paused && v.readyState >= 1) ||
+        videos.find((v) => v.readyState >= 1 || v.currentSrc || v.src) ||
+        null;
+    }
+    if (!targetVideo) return;
+
+    const trimStartMs = Math.max(0, typeof msg.trimStartMs === "number" ? msg.trimStartMs : 0);
+    const trimEndMs = Math.max(0, typeof msg.trimEndMs === "number" ? msg.trimEndMs : 0);
+    const muteInExport = !!msg.muteInExport;
+
+    // If switching to a different video element, cleanly teardown the old one first
+    if (trimPreviewState && trimPreviewState.video !== targetVideo) {
+      stopTrimPreview(false);
+    }
+
+    const startSec = trimStartMs / 1000;
+    const hasFiniteDuration = typeof targetVideo.duration === "number" && isFinite(targetVideo.duration) && targetVideo.duration > 0;
+    const endSec = hasFiniteDuration
+      ? Math.max(startSec + 0.25, targetVideo.duration - (trimEndMs / 1000))
+      : Infinity;
+
+    if (!trimPreviewState) {
+      const originalMuted = !!targetVideo.muted;
+      const originalLoop = !!targetVideo.loop;
+
+      const enforceBounds = () => {
+        const st = trimPreviewState;
+        if (!st || !st.video || !st.video.isConnected) {
+          stopTrimPreview(false);
+          return;
+        }
+        const v = st.video;
+        if (v.seeking) return;
+        const dur = (typeof v.duration === "number" && isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+        const lo = st.startSec;
+        const hi = dur > 0 ? Math.max(lo + 0.25, dur - st.endCutSec) : Infinity;
+        const cur = v.currentTime || 0;
+        if (cur < lo - 0.05 || (isFinite(hi) && cur >= hi - 0.04)) {
+          try {
+            v.currentTime = lo;
+            if (v.paused || v.ended) {
+              v.play().catch(() => {});
+            }
+          } catch (e) {}
+        }
+      };
+
+      const onEnded = () => {
+        const st = trimPreviewState;
+        if (!st || !st.video) return;
+        try {
+          st.video.currentTime = st.startSec;
+          st.video.play().catch(() => {});
+        } catch (e) {}
+      };
+
+      targetVideo.addEventListener("timeupdate", enforceBounds);
+      targetVideo.addEventListener("ended", onEnded);
+      const intervalId = setInterval(enforceBounds, 50);
+
+      trimPreviewState = {
+        video: targetVideo,
+        startSec: startSec,
+        endCutSec: trimEndMs / 1000,
+        lastStartMs: -1,
+        lastEndMs: -1,
+        originalMuted: originalMuted,
+        originalLoop: originalLoop,
+        intervalId: intervalId,
+        onEnforce: enforceBounds,
+        onEnded: onEnded
+      };
+    }
+
+    const st = trimPreviewState;
+    const prevStartMs = st.lastStartMs;
+    const prevEndMs = st.lastEndMs;
+    st.startSec = startSec;
+    st.endCutSec = trimEndMs / 1000;
+    st.lastStartMs = trimStartMs;
+    st.lastEndMs = trimEndMs;
+
+    try {
+      // Live mute preview mirrors the Sound On / Muted toggle
+      targetVideo.muted = muteInExport ? true : st.originalMuted;
+      // Ensure continuous repeat while testing trim cuts
+      targetVideo.loop = true;
+    } catch (e) {}
+
+    // Smart seek feedback when the user adjusts start or end handles:
+    // - Changing start jumps right to startSec so you see the exact start frame
+    // - Changing end jumps to ~1.5s before endSec so you watch the end cut loop back to startSec
+    try {
+      if (prevStartMs !== -1 && trimStartMs !== prevStartMs) {
+        targetVideo.currentTime = startSec;
+        if (targetVideo.paused) targetVideo.play().catch(() => {});
+      } else if (prevEndMs !== -1 && trimEndMs !== prevEndMs && isFinite(endSec)) {
+        const previewLead = Math.max(startSec, endSec - 1.5);
+        targetVideo.currentTime = previewLead;
+        if (targetVideo.paused) targetVideo.play().catch(() => {});
+      } else {
+        const cur = targetVideo.currentTime || 0;
+        if (cur < startSec - 0.05 || (isFinite(endSec) && cur >= endSec - 0.04)) {
+          targetVideo.currentTime = startSec;
+        }
+        if (targetVideo.paused) targetVideo.play().catch(() => {});
+      }
+    } catch (e) {}
+  }
+
+  window.addEventListener("pagehide", () => stopTrimPreview(true));
+
+  // Connect every frame to background.js so pauseAllMedia, seekVideoPosition & trimPreviewUpdate reach nested iframes too;
   // only top frame responds to debugSite requests.
   try {
     const cPort = browser.runtime.connect({ name: "browContent" });
@@ -1338,6 +1484,8 @@
         if (targetVideo) {
           applySeekToVideo(targetVideo, targetSec);
         }
+      } else if (msg.type === "trimPreviewUpdate") {
+        applyTrimPreview(msg);
       } else if (msg.type === "debugSite" && window === window.top) {
         const report = buildAnonymizedDebugReport();
         cPort.postMessage({ type: "debugSiteResult", report: report });

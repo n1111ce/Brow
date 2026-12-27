@@ -80,6 +80,19 @@ function connectNative() {
             });
           } catch (e) {}
         });
+      } else if (msg.type === "trimPreviewUpdate") {
+        contentPorts.forEach((p) => {
+          try {
+            p.postMessage({
+              type: "trimPreviewUpdate",
+              active: !!msg.active,
+              trimStartMs: typeof msg.trimStartMs === "number" ? msg.trimStartMs : 0,
+              trimEndMs: typeof msg.trimEndMs === "number" ? msg.trimEndMs : 0,
+              muteInExport: !!msg.muteInExport,
+              pageUrl: msg.pageUrl || ""
+            });
+          } catch (e) {}
+        });
       } else if (msg.type === "browserFetch" && msg.reqId && msg.url) {
         handleBrowserFetch(msg.reqId, msg.url, msg.referer || "", !!msg.asBase64, msg.range || "");
       }

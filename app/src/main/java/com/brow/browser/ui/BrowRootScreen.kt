@@ -65,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -1004,11 +1005,29 @@ fun BrowRootScreen(
         val chosenVariant = picker.variants.getOrNull(selectedVariantIdx)
         val playlistSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+        // Drive live looping trimmed playback on the background <video> as soon as the user trims or mutes
+        LaunchedEffect(picker.media.id, trimExpanded, trimStartMs, trimEndMs, muteInExport) {
+            if (trimExpanded || trimStartMs > 0L || trimEndMs > 0L || muteInExport) {
+                viewModel.updateTrimPreview(
+                    active = true,
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs,
+                    muteInExport = muteInExport,
+                    pageUrl = picker.pageUrl
+                )
+            }
+        }
+        DisposableEffect(picker.media.id) {
+            onDispose {
+                viewModel.updateTrimPreview(active = false)
+            }
+        }
+
         ModalBottomSheet(
             onDismissRequest = { viewModel.dismissPlaylistDownloadPicker() },
             sheetState = playlistSheetState,
             containerColor = SurfaceSlate,
-            scrimColor = Color.Black.copy(alpha = 0.65f)
+            scrimColor = if (trimExpanded) Color.Black.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.65f)
         ) {
             Column(
                 modifier = Modifier
@@ -1027,14 +1046,18 @@ fun BrowRootScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Add to Playlist",
+                            text = if (trimExpanded) "Live Trim Preview" else "Add to Playlist",
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp
                         )
                         Text(
-                            text = picker.title,
-                            color = TextSecondary,
+                            text = if (trimExpanded) {
+                                "Background video loops your trimmed range"
+                            } else {
+                                picker.title
+                            },
+                            color = if (trimExpanded) AccentGreen else TextSecondary,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1077,8 +1100,8 @@ fun BrowRootScreen(
                     }
                 }
 
-                // Quality selector chips (when HLS has multiple resolutions)
-                if (picker.variants.size > 1) {
+                // Quality selector chips (when HLS has multiple resolutions and not in compact trim preview)
+                if (picker.variants.size > 1 && !trimExpanded) {
                     androidx.compose.foundation.lazy.LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -1120,100 +1143,115 @@ fun BrowRootScreen(
                     onToggleTrimExpanded = { trimExpanded = !trimExpanded }
                 )
 
-                // Search or create playlist input
-                androidx.compose.material3.OutlinedTextField(
-                    value = newPlaylistName,
-                    onValueChange = { newPlaylistName = it },
-                    label = {
-                        Text(
-                            if (playlists.isEmpty()) "New playlist name"
-                            else "Search or create playlist..."
-                        )
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                val query = newPlaylistName.trim()
-                val exactMatch = playlists.any { it.equals(query, ignoreCase = true) }
-                if (query.isNotEmpty() && !exactMatch) {
+                if (trimExpanded) {
+                    // Compact mode while trimming so the top ~65% of the screen clearly shows the live looping video
                     Button(
-                        onClick = {
-                            viewModel.confirmDownloadToPlaylist(
-                                playlistName = query,
-                                chosenVariant = chosenVariant,
-                                muteInExport = muteInExport,
-                                trimStartMs = trimStartMs,
-                                trimEndMs = trimEndMs
-                            )
-                        },
+                        onClick = { trimExpanded = false },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = TextPrimary,
-                            contentColor = BgObsidian
+                            containerColor = AccentGreen,
+                            contentColor = Color.White
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Create & Download to \"$query\"", fontWeight = FontWeight.Bold)
+                        Text("Done Trimming — Choose Playlist", fontWeight = FontWeight.Bold)
                     }
-                }
-
-                // 2-column thumbnail grid of playlists (matching Playlists tab & Video Studio)
-                val filteredPlaylists = remember(playlists, query) {
-                    if (query.isEmpty()) playlists
-                    else playlists.filter { it.contains(query, ignoreCase = true) }
-                }
-                if (filteredPlaylists.isNotEmpty()) {
-                    Text(
-                        text = if (query.isEmpty()) {
-                            "Choose playlist (${filteredPlaylists.size})"
-                        } else {
-                            "Matching playlists (${filteredPlaylists.size})"
-                        },
-                        color = TextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 148.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 360.dp)
-                    ) {
-                        gridItems(filteredPlaylists, key = { "add_pl_$it" }) { plName ->
-                            val plTasks = downloads.filter { it.playlistName.equals(plName, ignoreCase = true) }
-                            val completedCount = plTasks.count { it.status == com.brow.browser.data.DownloadStatus.COMPLETED }
-                            val activeCount = plTasks.count {
-                                it.status == com.brow.browser.data.DownloadStatus.QUEUED ||
-                                    it.status == com.brow.browser.data.DownloadStatus.DOWNLOADING ||
-                                    it.status == com.brow.browser.data.DownloadStatus.MUXING
-                            }
-                            val totalDurationMs = plTasks
-                                .filter { it.status == com.brow.browser.data.DownloadStatus.COMPLETED && it.durationMs > 0L }
-                                .sumOf { it.durationMs }
-                            val coverTask = plTasks.firstOrNull {
-                                it.status == com.brow.browser.data.DownloadStatus.COMPLETED &&
-                                    (!it.savedUri.isNullOrBlank() || !it.thumbnailUrl.isNullOrBlank())
-                            } ?: plTasks.firstOrNull()
-
-                            PlaylistGridCard(
-                                playlistName = plName,
-                                firstVideo = coverTask,
-                                videoCount = completedCount,
-                                activeCount = activeCount,
-                                totalDurationMs = totalDurationMs,
-                                onClick = {
-                                    viewModel.confirmDownloadToPlaylist(
-                                        playlistName = plName,
-                                        chosenVariant = chosenVariant,
-                                        muteInExport = muteInExport,
-                                        trimStartMs = trimStartMs,
-                                        trimEndMs = trimEndMs
-                                    )
-                                }
+                } else {
+                    // Search or create playlist input
+                    androidx.compose.material3.OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = {
+                            Text(
+                                if (playlists.isEmpty()) "New playlist name"
+                                else "Search or create playlist..."
                             )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    val query = newPlaylistName.trim()
+                    val exactMatch = playlists.any { it.equals(query, ignoreCase = true) }
+                    if (query.isNotEmpty() && !exactMatch) {
+                        Button(
+                            onClick = {
+                                viewModel.confirmDownloadToPlaylist(
+                                    playlistName = query,
+                                    chosenVariant = chosenVariant,
+                                    muteInExport = muteInExport,
+                                    trimStartMs = trimStartMs,
+                                    trimEndMs = trimEndMs
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TextPrimary,
+                                contentColor = BgObsidian
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Create & Download to \"$query\"", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    // 2-column thumbnail grid of playlists (matching Playlists tab & Video Studio)
+                    val filteredPlaylists = remember(playlists, query) {
+                        if (query.isEmpty()) playlists
+                        else playlists.filter { it.contains(query, ignoreCase = true) }
+                    }
+                    if (filteredPlaylists.isNotEmpty()) {
+                        Text(
+                            text = if (query.isEmpty()) {
+                                "Choose playlist (${filteredPlaylists.size})"
+                            } else {
+                                "Matching playlists (${filteredPlaylists.size})"
+                            },
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 148.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp)
+                        ) {
+                            gridItems(filteredPlaylists, key = { "add_pl_$it" }) { plName ->
+                                val plTasks = downloads.filter { it.playlistName.equals(plName, ignoreCase = true) }
+                                val completedCount = plTasks.count { it.status == com.brow.browser.data.DownloadStatus.COMPLETED }
+                                val activeCount = plTasks.count {
+                                    it.status == com.brow.browser.data.DownloadStatus.QUEUED ||
+                                        it.status == com.brow.browser.data.DownloadStatus.DOWNLOADING ||
+                                        it.status == com.brow.browser.data.DownloadStatus.MUXING
+                                }
+                                val totalDurationMs = plTasks
+                                    .filter { it.status == com.brow.browser.data.DownloadStatus.COMPLETED && it.durationMs > 0L }
+                                    .sumOf { it.durationMs }
+                                val coverTask = plTasks.firstOrNull {
+                                    it.status == com.brow.browser.data.DownloadStatus.COMPLETED &&
+                                        (!it.savedUri.isNullOrBlank() || !it.thumbnailUrl.isNullOrBlank())
+                                } ?: plTasks.firstOrNull()
+
+                                PlaylistGridCard(
+                                    playlistName = plName,
+                                    firstVideo = coverTask,
+                                    videoCount = completedCount,
+                                    activeCount = activeCount,
+                                    totalDurationMs = totalDurationMs,
+                                    onClick = {
+                                        viewModel.confirmDownloadToPlaylist(
+                                            playlistName = plName,
+                                            chosenVariant = chosenVariant,
+                                            muteInExport = muteInExport,
+                                            trimStartMs = trimStartMs,
+                                            trimEndMs = trimEndMs
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
                 }

@@ -536,6 +536,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _playlistDownloadPicker.value = null
+        geckoEngine.updateTrimPreview(active = false)
         val media = picker.media
         if (media.kind == MediaKind.HLS) {
             val v = chosenVariant ?: picker.variants.firstOrNull()
@@ -577,8 +578,25 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         downloadManager.updateTaskExportMetadata(taskId, muteInExport, trimStartMs, trimEndMs)
     }
 
+    fun updateTrimPreview(
+        active: Boolean,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L,
+        muteInExport: Boolean = false,
+        pageUrl: String = ""
+    ) {
+        geckoEngine.updateTrimPreview(
+            active = active,
+            trimStartMs = trimStartMs,
+            trimEndMs = trimEndMs,
+            muteInExport = muteInExport,
+            pageUrl = pageUrl
+        )
+    }
+
     fun dismissPlaylistDownloadPicker() {
         _playlistDownloadPicker.value = null
+        geckoEngine.updateTrimPreview(active = false)
     }
 
     fun createPlaylist(name: String) {

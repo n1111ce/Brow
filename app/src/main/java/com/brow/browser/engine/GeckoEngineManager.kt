@@ -703,6 +703,32 @@ class GeckoEngineManager(
     }
 
     /**
+     * Drives live repeating trim-window preview on the background <video> element while
+     * the user adjusts Start/End trim handles or Mute in the Add-to-Playlist sheet.
+     */
+    fun updateTrimPreview(
+        active: Boolean,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L,
+        muteInExport: Boolean = false,
+        pageUrl: String = ""
+    ) {
+        try {
+            nativePort?.postMessage(
+                JSONObject().apply {
+                    put("type", "trimPreviewUpdate")
+                    put("active", active)
+                    put("trimStartMs", trimStartMs.coerceAtLeast(0L))
+                    put("trimEndMs", trimEndMs.coerceAtLeast(0L))
+                    put("muteInExport", muteInExport)
+                    put("pageUrl", pageUrl)
+                }
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
      * Immediately pauses and mutes all streaming video/audio across all open tabs & iframes
      * when Safe Browsing locks (e.g., Bluetooth device disconnected), while keeping sessions
      * and background downloads alive.
