@@ -1025,6 +1025,9 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         ? stripRangeQueryParams(msg.boundAudioUrl)
         : "";
     const resolvedThumb = msg.poster || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "";
+    const durationMs = (typeof msg.durationMs === "number" && isFinite(msg.durationMs) && msg.durationMs > 0)
+      ? Math.round(msg.durationMs)
+      : 0;
     if (validDirect) {
       const kind = classifyMediaUrl(validDirect, directCt) || "VIDEO";
       const hdrs = recentHeaders.get(validDirect) || recentHeaders.get(rawDirect) || {};
@@ -1035,6 +1038,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         kind: kind,
         contentType: directCt,
         sizeBytes: -1,
+        durationMs: durationMs,
         pageUrl: msg.pageUrl || senderUrl || hdrs.Referer || "",
         headers: hdrs,
         qualityLabel: msg.qualityLabel || "",
@@ -1054,6 +1058,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
           kind: matched.kind || "HLS",
           contentType: matched.contentType || "",
           sizeBytes: matched.sizeBytes || -1,
+          durationMs: durationMs,
           pageUrl: msg.pageUrl || matched.pageUrl || senderUrl || "",
           headers: matched.headers || {},
           qualityLabel: msg.qualityLabel || matched.qualityLabel || "",

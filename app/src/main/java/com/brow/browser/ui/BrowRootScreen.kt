@@ -24,6 +24,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -989,251 +992,233 @@ fun BrowRootScreen(
         )
     }
 
-    // Add to Playlist Picker (downloads video directly into Movies/Brow/<PlaylistName>/)
+    // Add to Playlist Picker (phone-first ModalBottomSheet with large Sound/Trim touch controls + playlist thumbnail grid)
     if (playlistDownloadPicker != null && !safeBrowsingState.isLocked) {
         val picker = playlistDownloadPicker!!
         var newPlaylistName by remember(picker.media.id) { mutableStateOf("") }
         var selectedVariantIdx by remember(picker.media.id, picker.variants.size) { mutableStateOf(0) }
         var muteInExport by remember(picker.media.id) { mutableStateOf(false) }
-        var trimStartText by remember(picker.media.id) { mutableStateOf("") }
-        var trimEndText by remember(picker.media.id) { mutableStateOf("") }
-        var showExportOptions by remember(picker.media.id) { mutableStateOf(false) }
+        var trimStartMs by remember(picker.media.id) { mutableStateOf(0L) }
+        var trimEndMs by remember(picker.media.id) { mutableStateOf(0L) }
+        var trimExpanded by remember(picker.media.id) { mutableStateOf(false) }
         val chosenVariant = picker.variants.getOrNull(selectedVariantIdx)
-        val trimStartMs = parseSecondsToMs(trimStartText)
-        val trimEndMs = parseSecondsToMs(trimEndText)
+        val playlistSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-        androidx.compose.material3.AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { viewModel.dismissPlaylistDownloadPicker() },
+            sheetState = playlistSheetState,
             containerColor = SurfaceSlate,
-            title = {
-                Text(
-                    text = "Add to Playlist",
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = picker.title,
-                        color = TextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (picker.variants.size > 1) {
+            scrimColor = Color.Black.copy(alpha = 0.65f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Header row: title + quality badge + close button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Quality:",
-                            color = TextSecondary,
-                            fontSize = 11.5.sp
+                            text = "Add to Playlist",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
                         )
-                        androidx.compose.foundation.lazy.LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            items(picker.variants.size) { idx ->
-                                val v = picker.variants[idx]
-                                val isSel = idx == selectedVariantIdx
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (isSel) TextPrimary else SurfaceElevated)
-                                        .border(1.dp, if (isSel) TextPrimary else SurfaceBorder, CircleShape)
-                                        .clickable { selectedVariantIdx = idx }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = v.shortQuality ?: v.label,
-                                        color = if (isSel) BgObsidian else TextPrimary,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    } else {
+                        Text(
+                            text = picker.title,
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (picker.variants.size <= 1) {
                         val q = picker.variants.firstOrNull()?.shortQuality ?: picker.media.resolvedQualityLabel
                         if (!q.isNullOrBlank()) {
-                            Text(
-                                text = "Quality: $q",
-                                color = AccentPrimary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .clip(CircleShape)
+                                    .background(AccentPrimary.copy(alpha = 0.16f))
+                                    .border(1.dp, AccentPrimary.copy(alpha = 0.5f), CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = q,
+                                    color = AccentPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
-
-                    // On-the-fly Export Metadata quick chips (1-tap Mute + expandable Trim start/end)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(SurfaceElevated)
+                            .clickable { viewModel.dismissPlaylistDownloadPicker() },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (muteInExport) AccentOrange else SurfaceElevated)
-                                .border(
-                                    1.dp,
-                                    if (muteInExport) AccentOrange else SurfaceBorder,
-                                    CircleShape
-                                )
-                                .clickable { muteInExport = !muteInExport }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = if (muteInExport) "Audio: Muted" else "Mute in export",
-                                color = if (muteInExport) Color.White else TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        val hasTrim = trimStartMs > 0L || trimEndMs > 0L
-                        val trimLabel = when {
-                            trimStartMs > 0L && trimEndMs > 0L ->
-                                "Trim +${com.brow.browser.data.DownloadTask.formatTrimSeconds(trimStartMs)}/-${com.brow.browser.data.DownloadTask.formatTrimSeconds(trimEndMs)}"
-                            trimStartMs > 0L ->
-                                "Trim +${com.brow.browser.data.DownloadTask.formatTrimSeconds(trimStartMs)}"
-                            trimEndMs > 0L ->
-                                "Trim -${com.brow.browser.data.DownloadTask.formatTrimSeconds(trimEndMs)}"
-                            else -> "Trim start/end"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (hasTrim || showExportOptions) AccentOrange.copy(alpha = 0.2f) else SurfaceElevated)
-                                .border(
-                                    1.dp,
-                                    if (hasTrim || showExportOptions) AccentOrange else SurfaceBorder,
-                                    CircleShape
-                                )
-                                .clickable { showExportOptions = !showExportOptions }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = if (showExportOptions) "$trimLabel ▲" else "$trimLabel ▼",
-                                color = if (hasTrim || showExportOptions) AccentOrange else TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    if (showExportOptions) {
-                        ExportMetadataInlineEditor(
-                            muteInExport = muteInExport,
-                            onMuteChange = { muteInExport = it },
-                            trimStartText = trimStartText,
-                            onTrimStartTextChange = { trimStartText = it },
-                            trimEndText = trimEndText,
-                            onTrimEndTextChange = { trimEndText = it }
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
+                }
 
-                    androidx.compose.material3.OutlinedTextField(
-                        value = newPlaylistName,
-                        onValueChange = { newPlaylistName = it },
-                        label = {
-                            Text(
-                                if (playlists.isEmpty()) "New playlist name"
-                                else "Search or create playlist..."
-                            )
-                        },
-                        singleLine = true,
+                // Quality selector chips (when HLS has multiple resolutions)
+                if (picker.variants.size > 1) {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
-                    )
-                    val query = newPlaylistName.trim()
-                    val exactMatch = playlists.any { it.equals(query, ignoreCase = true) }
-                    if (query.isNotEmpty() && !exactMatch) {
-                        Button(
-                            onClick = {
-                                viewModel.confirmDownloadToPlaylist(
-                                    playlistName = query,
-                                    chosenVariant = chosenVariant,
-                                    muteInExport = muteInExport,
-                                    trimStartMs = trimStartMs,
-                                    trimEndMs = trimEndMs
+                    ) {
+                        items(picker.variants.size) { idx ->
+                            val v = picker.variants[idx]
+                            val isSel = idx == selectedVariantIdx
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (isSel) TextPrimary else SurfaceElevated)
+                                    .border(1.dp, if (isSel) TextPrimary else SurfaceBorder, CircleShape)
+                                    .clickable { selectedVariantIdx = idx }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = v.shortQuality ?: v.label,
+                                    color = if (isSel) BgObsidian else TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
                                 )
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = TextPrimary,
-                                contentColor = BgObsidian
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Create & Download to \"$query\"", fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    val filteredPlaylists = remember(playlists, query) {
-                        if (query.isEmpty()) playlists
-                        else playlists.filter { it.contains(query, ignoreCase = true) }
-                    }
-                    if (filteredPlaylists.isNotEmpty()) {
-                        Text(
-                            text = if (query.isEmpty()) "Latest playlists (${filteredPlaylists.size}):" else "Matching playlists:",
-                            color = TextSecondary,
-                            fontSize = 11.5.sp
-                        )
-                        androidx.compose.foundation.lazy.LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 220.dp)
-                        ) {
-                            items(filteredPlaylists.size) { idx ->
-                                val plName = filteredPlaylists[idx]
-                                val count = downloads.count { it.playlistName.equals(plName, ignoreCase = true) }
-                                Button(
-                                    onClick = {
-                                        viewModel.confirmDownloadToPlaylist(
-                                            playlistName = plName,
-                                            chosenVariant = chosenVariant,
-                                            muteInExport = muteInExport,
-                                            trimStartMs = trimStartMs,
-                                            trimEndMs = trimEndMs
-                                        )
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = plName,
-                                            color = TextPrimary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(
-                                            text = "$count video${if (count == 1) "" else "s"}",
-                                            color = TextSecondary,
-                                            fontSize = 11.sp
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { viewModel.dismissPlaylistDownloadPicker() }) {
-                    Text("Cancel", color = TextSecondary)
+
+                // Large Green/Red Sound Toggle + Large Red/Green Scissors Trim + Touch-Swipe Editor
+                ExportSoundAndTrimControls(
+                    muteInExport = muteInExport,
+                    onMuteChange = { muteInExport = it },
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs,
+                    onTrimChange = { s, e ->
+                        trimStartMs = s
+                        trimEndMs = e
+                    },
+                    durationMs = picker.durationMs,
+                    trimExpanded = trimExpanded,
+                    onToggleTrimExpanded = { trimExpanded = !trimExpanded }
+                )
+
+                // Search or create playlist input
+                androidx.compose.material3.OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    label = {
+                        Text(
+                            if (playlists.isEmpty()) "New playlist name"
+                            else "Search or create playlist..."
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val query = newPlaylistName.trim()
+                val exactMatch = playlists.any { it.equals(query, ignoreCase = true) }
+                if (query.isNotEmpty() && !exactMatch) {
+                    Button(
+                        onClick = {
+                            viewModel.confirmDownloadToPlaylist(
+                                playlistName = query,
+                                chosenVariant = chosenVariant,
+                                muteInExport = muteInExport,
+                                trimStartMs = trimStartMs,
+                                trimEndMs = trimEndMs
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TextPrimary,
+                            contentColor = BgObsidian
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Create & Download to \"$query\"", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // 2-column thumbnail grid of playlists (matching Playlists tab & Video Studio)
+                val filteredPlaylists = remember(playlists, query) {
+                    if (query.isEmpty()) playlists
+                    else playlists.filter { it.contains(query, ignoreCase = true) }
+                }
+                if (filteredPlaylists.isNotEmpty()) {
+                    Text(
+                        text = if (query.isEmpty()) {
+                            "Choose playlist (${filteredPlaylists.size})"
+                        } else {
+                            "Matching playlists (${filteredPlaylists.size})"
+                        },
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 148.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                    ) {
+                        gridItems(filteredPlaylists, key = { "add_pl_$it" }) { plName ->
+                            val plTasks = downloads.filter { it.playlistName.equals(plName, ignoreCase = true) }
+                            val completedCount = plTasks.count { it.status == com.brow.browser.data.DownloadStatus.COMPLETED }
+                            val activeCount = plTasks.count {
+                                it.status == com.brow.browser.data.DownloadStatus.QUEUED ||
+                                    it.status == com.brow.browser.data.DownloadStatus.DOWNLOADING ||
+                                    it.status == com.brow.browser.data.DownloadStatus.MUXING
+                            }
+                            val totalDurationMs = plTasks
+                                .filter { it.status == com.brow.browser.data.DownloadStatus.COMPLETED && it.durationMs > 0L }
+                                .sumOf { it.durationMs }
+                            val coverTask = plTasks.firstOrNull {
+                                it.status == com.brow.browser.data.DownloadStatus.COMPLETED &&
+                                    (!it.savedUri.isNullOrBlank() || !it.thumbnailUrl.isNullOrBlank())
+                            } ?: plTasks.firstOrNull()
+
+                            PlaylistGridCard(
+                                playlistName = plName,
+                                firstVideo = coverTask,
+                                videoCount = completedCount,
+                                activeCount = activeCount,
+                                totalDurationMs = totalDurationMs,
+                                onClick = {
+                                    viewModel.confirmDownloadToPlaylist(
+                                        playlistName = plName,
+                                        chosenVariant = chosenVariant,
+                                        muteInExport = muteInExport,
+                                        trimStartMs = trimStartMs,
+                                        trimEndMs = trimEndMs
+                                    )
+                                }
+                            )
+                        }
+                    }
                 }
             }
-        )
+        }
     }
 
     // Save to List Picker (always shown when adding a link to favourites/shortcuts)

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.util.Size
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -69,6 +70,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
@@ -78,6 +82,7 @@ import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import kotlin.math.roundToLong
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -2134,175 +2139,436 @@ internal fun PlaylistCoverThumbnail(
     }
 }
 
+/**
+ * Phone-first touch controls for per-clip export metadata:
+ * - Large green Sound icon that flips to red crossed-out when muted
+ * - Large red Scissors icon (when no trim is active) that expands a touch-swipe
+ *   timeline scrubber and turns green when a start/end cut is active
+ */
 @Composable
-internal fun ExportMetadataInlineEditor(
+internal fun ExportSoundAndTrimControls(
     muteInExport: Boolean,
     onMuteChange: (Boolean) -> Unit,
-    trimStartText: String,
-    onTrimStartTextChange: (String) -> Unit,
-    trimEndText: String,
-    onTrimEndTextChange: (String) -> Unit,
+    trimStartMs: Long,
+    trimEndMs: Long,
+    onTrimChange: (startMs: Long, endMs: Long) -> Unit,
+    durationMs: Long = 0L,
+    trimExpanded: Boolean,
+    onToggleTrimExpanded: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    fun stepSeconds(raw: String, delta: Double): String {
-        val cur = raw.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
-        val next = (cur + delta).coerceAtLeast(0.0)
-        return if (next == 0.0) "" else if (next % 1.0 == 0.0) next.toLong().toString() else String.format("%.1f", next)
+    val hasTrim = trimStartMs > 0L || trimEndMs > 0L
+    val trimSummary = when {
+        trimStartMs > 0L && trimEndMs > 0L ->
+            "+${DownloadTask.formatTrimSeconds(trimStartMs)} / -${DownloadTask.formatTrimSeconds(trimEndMs)}"
+        trimStartMs > 0L ->
+            "Cut start +${DownloadTask.formatTrimSeconds(trimStartMs)}"
+        trimEndMs > 0L ->
+            "Cut end -${DownloadTask.formatTrimSeconds(trimEndMs)}"
+        else -> "No Trim"
     }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Two large, thumb-friendly toggle tiles side-by-side
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 1. Large Sound Toggle Tile (Green when sound ON -> Red crossed when muted)
+            val soundColor = if (muteInExport) AccentRed else AccentGreen
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = soundColor.copy(alpha = 0.14f)
+                ),
+                border = BorderStroke(1.5.dp, soundColor.copy(alpha = 0.68f)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(82.dp)
+                    .clickable { onMuteChange(!muteInExport) }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = if (muteInExport) {
+                            Icons.AutoMirrored.Filled.VolumeOff
+                        } else {
+                            Icons.AutoMirrored.Filled.VolumeUp
+                        },
+                        contentDescription = if (muteInExport) "Muted in export" else "Sound on in export",
+                        tint = soundColor,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (muteInExport) "Muted" else "Sound On",
+                        color = soundColor,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // 2. Large Scissors Trim Tile (Red when no trim -> Green when trimmed)
+            val trimColor = if (hasTrim) AccentGreen else AccentRed
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (hasTrim) {
+                        AccentGreen.copy(alpha = 0.14f)
+                    } else if (trimExpanded) {
+                        AccentRed.copy(alpha = 0.16f)
+                    } else {
+                        AccentRed.copy(alpha = 0.10f)
+                    }
+                ),
+                border = BorderStroke(
+                    width = if (trimExpanded || hasTrim) 1.5.dp else 1.dp,
+                    color = trimColor.copy(alpha = if (trimExpanded || hasTrim) 0.72f else 0.55f)
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(82.dp)
+                    .clickable(onClick = onToggleTrimExpanded)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCut,
+                        contentDescription = if (hasTrim) "Trim active" else "No trim",
+                        tint = trimColor,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = trimSummary,
+                        color = trimColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Expandable touch-and-swipe Trim panel
+        AnimatedVisibility(visible = trimExpanded) {
+            TouchTrimTimelineEditor(
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs,
+                durationMs = durationMs,
+                onTrimChange = onTrimChange
+            )
+        }
+    }
+}
+
+@Composable
+internal fun TouchTrimTimelineEditor(
+    trimStartMs: Long,
+    trimEndMs: Long,
+    durationMs: Long,
+    onTrimChange: (startMs: Long, endMs: Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hasTrim = trimStartMs > 0L || trimEndMs > 0L
+
+    fun snapHalfSecond(sec: Float): Long =
+        ((sec * 2f).roundToLong().coerceAtLeast(0L)) * 500L
 
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
         border = BorderStroke(
             1.dp,
-            if (muteInExport || parseSecondsToMs(trimStartText) > 0L || parseSecondsToMs(trimEndText) > 0L) {
-                AccentOrange.copy(alpha = 0.5f)
-            } else {
-                SurfaceBorder
-            }
+            if (hasTrim) AccentGreen.copy(alpha = 0.5f) else SurfaceBorder
         ),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            if (durationMs >= 1000L) {
+                // Visual dual-handle timeline scrubber when video duration is known
+                val totalSec = (durationMs / 1000f).coerceAtLeast(1f)
+                val minKeepMs = 500L.coerceAtMost(durationMs / 2L)
+                val safeStartMs = trimStartMs.coerceIn(0L, (durationMs - minKeepMs).coerceAtLeast(0L))
+                val safeEndMs = trimEndMs.coerceIn(0L, (durationMs - safeStartMs - minKeepMs).coerceAtLeast(0L))
+                val keptMs = (durationMs - safeStartMs - safeEndMs).coerceAtLeast(minKeepMs)
+
+                val startSec = safeStartMs / 1000f
+                val endKeepSec = ((durationMs - safeEndMs) / 1000f).coerceIn(startSec, totalSec)
+
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (muteInExport) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = null,
-                        tint = if (muteInExport) AccentOrange else TextSecondary,
-                        modifier = Modifier.size(16.dp)
+                    Text(
+                        text = if (safeStartMs > 0L) "Start +${DownloadTask.formatTrimSeconds(safeStartMs)}" else "Start 0s",
+                        color = if (safeStartMs > 0L) AccentRed else TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    Column {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (hasTrim) AccentGreen.copy(alpha = 0.16f) else SurfaceSlate)
+                            .border(
+                                1.dp,
+                                if (hasTrim) AccentGreen.copy(alpha = 0.6f) else SurfaceBorder,
+                                CircleShape
+                            )
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
                         Text(
-                            text = "Mute audio in export",
-                            color = TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = "Keep ${formatPlaylistDuration(keptMs)}",
+                            color = if (hasTrim) AccentGreen else TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
                         )
+                    }
+                    Text(
+                        text = if (safeEndMs > 0L) "End -${DownloadTask.formatTrimSeconds(safeEndMs)}" else "End 0s",
+                        color = if (safeEndMs > 0L) AccentRed else TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // Swipe left handle inward to trim start; swipe right handle inward to trim end
+                RangeSlider(
+                    value = startSec..endKeepSec,
+                    onValueChange = { range ->
+                        val nextStart = snapHalfSecond(range.start)
+                            .coerceIn(0L, (durationMs - minKeepMs).coerceAtLeast(0L))
+                        val nextKeepEnd = snapHalfSecond(range.endInclusive)
+                            .coerceIn((nextStart + minKeepMs).coerceAtMost(durationMs), durationMs)
+                        val nextEnd = (durationMs - nextKeepEnd).coerceAtLeast(0L)
+                        onTrimChange(nextStart, nextEnd)
+                    },
+                    valueRange = 0f..totalSec,
+                    colors = SliderDefaults.colors(
+                        thumbColor = if (hasTrim) AccentGreen else TextPrimary,
+                        activeTrackColor = AccentGreen,
+                        inactiveTrackColor = AccentRed.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Tactile fine-tune +/-0.5s buttons + Reset
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TrimNudgePill(
+                            label = "-0.5s",
+                            enabled = safeStartMs > 0L,
+                            onClick = { onTrimChange((safeStartMs - 500L).coerceAtLeast(0L), safeEndMs) }
+                        )
+                        TrimNudgePill(
+                            label = "+0.5s",
+                            enabled = (safeStartMs + 500L + safeEndMs + minKeepMs) <= durationMs,
+                            onClick = {
+                                val next = (safeStartMs + 500L).coerceAtMost((durationMs - safeEndMs - minKeepMs).coerceAtLeast(0L))
+                                onTrimChange(next, safeEndMs)
+                            }
+                        )
+                    }
+
+                    if (hasTrim) {
+                        TrimNudgePill(
+                            label = "Reset",
+                            enabled = true,
+                            accent = true,
+                            onClick = { onTrimChange(0L, 0L) }
+                        )
+                    } else {
                         Text(
-                            text = "Exclude this video's sound when exporting",
+                            text = "Swipe handles to trim",
                             color = TextTertiary,
                             fontSize = 10.sp
                         )
                     }
-                }
-                Switch(
-                    checked = muteInExport,
-                    onCheckedChange = onMuteChange,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = AccentOrange
-                    )
-                )
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TrimSecondsField(
-                    label = "Trim start (s)",
-                    value = trimStartText,
-                    onValueChange = onTrimStartTextChange,
-                    onDecrement = { onTrimStartTextChange(stepSeconds(trimStartText, -1.0)) },
-                    onIncrement = { onTrimStartTextChange(stepSeconds(trimStartText, 1.0)) },
-                    modifier = Modifier.weight(1f)
-                )
-                TrimSecondsField(
-                    label = "Trim end (s)",
-                    value = trimEndText,
-                    onValueChange = onTrimEndTextChange,
-                    onDecrement = { onTrimEndTextChange(stepSeconds(trimEndText, -1.0)) },
-                    onIncrement = { onTrimEndTextChange(stepSeconds(trimEndText, 1.0)) },
-                    modifier = Modifier.weight(1f)
-                )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TrimNudgePill(
+                            label = "+0.5s",
+                            enabled = (safeStartMs + safeEndMs + 500L + minKeepMs) <= durationMs,
+                            onClick = {
+                                val next = (safeEndMs + 500L).coerceAtMost((durationMs - safeStartMs - minKeepMs).coerceAtLeast(0L))
+                                onTrimChange(safeStartMs, next)
+                            }
+                        )
+                        TrimNudgePill(
+                            label = "-0.5s",
+                            enabled = safeEndMs > 0L,
+                            onClick = { onTrimChange(safeStartMs, (safeEndMs - 500L).coerceAtLeast(0L)) }
+                        )
+                    }
+                }
+            } else {
+                // Unknown duration fallback: smooth swipe sliders for Start & End + instant preset chips
+                val maxFallbackSec = 20f
+                val startSec = (trimStartMs / 1000f).coerceIn(0f, maxFallbackSec)
+                val endSec = (trimEndMs / 1000f).coerceIn(0f, maxFallbackSec)
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Cut from start",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (trimStartMs > 0L) "+${DownloadTask.formatTrimSeconds(trimStartMs)}" else "0s",
+                            color = if (trimStartMs > 0L) AccentGreen else TextTertiary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Slider(
+                        value = startSec,
+                        onValueChange = { v -> onTrimChange(snapHalfSecond(v), trimEndMs) },
+                        valueRange = 0f..maxFallbackSec,
+                        colors = SliderDefaults.colors(
+                            thumbColor = if (trimStartMs > 0L) AccentGreen else TextPrimary,
+                            activeTrackColor = AccentGreen,
+                            inactiveTrackColor = SurfaceBorder
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(0L, 1000L, 2000L, 3000L, 5000L).forEach { presetMs ->
+                            val isSel = trimStartMs == presetMs
+                            TrimNudgePill(
+                                label = if (presetMs == 0L) "0s" else "+${presetMs / 1000}s",
+                                enabled = true,
+                                accent = isSel && presetMs > 0L,
+                                onClick = { onTrimChange(presetMs, trimEndMs) }
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.6f))
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Cut from end",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (trimEndMs > 0L) "-${DownloadTask.formatTrimSeconds(trimEndMs)}" else "0s",
+                            color = if (trimEndMs > 0L) AccentGreen else TextTertiary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Slider(
+                        value = endSec,
+                        onValueChange = { v -> onTrimChange(trimStartMs, snapHalfSecond(v)) },
+                        valueRange = 0f..maxFallbackSec,
+                        colors = SliderDefaults.colors(
+                            thumbColor = if (trimEndMs > 0L) AccentGreen else TextPrimary,
+                            activeTrackColor = AccentGreen,
+                            inactiveTrackColor = SurfaceBorder
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(0L, 1000L, 2000L, 3000L, 5000L).forEach { presetMs ->
+                            val isSel = trimEndMs == presetMs
+                            TrimNudgePill(
+                                label = if (presetMs == 0L) "0s" else "-${presetMs / 1000}s",
+                                enabled = true,
+                                accent = isSel && presetMs > 0L,
+                                onClick = { onTrimChange(trimStartMs, presetMs) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun TrimSecondsField(
+private fun TrimNudgePill(
     label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    onDecrement: () -> Unit,
-    onIncrement: () -> Unit,
-    modifier: Modifier = Modifier
+    enabled: Boolean,
+    accent: Boolean = false,
+    onClick: () -> Unit
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    accent -> AccentGreen.copy(alpha = 0.18f)
+                    enabled -> SurfaceSlate
+                    else -> SurfaceSlate.copy(alpha = 0.45f)
+                }
+            )
+            .border(
+                1.dp,
+                if (accent) AccentGreen.copy(alpha = 0.65f) else SurfaceBorder,
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
         Text(
             text = label,
-            color = TextSecondary,
+            color = when {
+                accent -> AccentGreen
+                enabled -> TextPrimary
+                else -> TextTertiary
+            },
             fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.SemiBold
         )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(SurfaceSlate)
-                    .border(1.dp, SurfaceBorder, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onDecrement),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Remove, contentDescription = "Decrease", tint = TextPrimary, modifier = Modifier.size(14.dp))
-            }
-            OutlinedTextField(
-                value = value,
-                onValueChange = { next ->
-                    if (next.length <= 6 && next.all { it.isDigit() || it == '.' || it == ',' }) {
-                        onValueChange(next)
-                    }
-                },
-                placeholder = { Text("0", color = TextTertiary, fontSize = 12.sp) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.weight(1f)
-            )
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(SurfaceSlate)
-                    .border(1.dp, SurfaceBorder, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onIncrement),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Increase", tint = TextPrimary, modifier = Modifier.size(14.dp))
-            }
-        }
     }
-}
-
-internal fun parseSecondsToMs(raw: String): Long {
-    val secs = raw.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
-    if (secs <= 0.0) return 0L
-    return (secs * 1000.0).toLong().coerceAtLeast(0L)
-}
-
-internal fun formatMsToInputSeconds(ms: Long): String {
-    if (ms <= 0L) return ""
-    val secs = ms / 1000.0
-    return if (secs % 1.0 == 0.0) secs.toLong().toString() else String.format("%.1f", secs)
 }
 
 @Composable
@@ -2312,11 +2578,11 @@ internal fun ClipExportMetadataDialog(
     onDismiss: () -> Unit
 ) {
     var mute by remember(task.id) { mutableStateOf(task.muteInExport) }
-    var trimStartText by remember(task.id) { mutableStateOf(formatMsToInputSeconds(task.trimStartMs)) }
-    var trimEndText by remember(task.id) { mutableStateOf(formatMsToInputSeconds(task.trimEndMs)) }
-
-    val startMs = parseSecondsToMs(trimStartText)
-    val endMs = parseSecondsToMs(trimEndText)
+    var trimStartMs by remember(task.id) { mutableStateOf(task.trimStartMs) }
+    var trimEndMs by remember(task.id) { mutableStateOf(task.trimEndMs) }
+    var trimExpanded by remember(task.id) {
+        mutableStateOf(task.trimStartMs > 0L || task.trimEndMs > 0L)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2340,45 +2606,38 @@ internal fun ClipExportMetadataDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ExportMetadataInlineEditor(
+                ExportSoundAndTrimControls(
                     muteInExport = mute,
                     onMuteChange = { mute = it },
-                    trimStartText = trimStartText,
-                    onTrimStartTextChange = { trimStartText = it },
-                    trimEndText = trimEndText,
-                    onTrimEndTextChange = { trimEndText = it }
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs,
+                    onTrimChange = { s, e ->
+                        trimStartMs = s
+                        trimEndMs = e
+                    },
+                    durationMs = task.durationMs,
+                    trimExpanded = trimExpanded,
+                    onToggleTrimExpanded = { trimExpanded = !trimExpanded }
                 )
 
-                if (task.durationMs > 0L) {
-                    val effectiveMs = (task.durationMs - startMs - endMs)
-                        .coerceAtLeast(500L)
-                        .coerceAtMost(task.durationMs)
-                    Text(
-                        text = "Original: ${formatPlaylistDuration(task.durationMs)}  →  In export: ${formatPlaylistDuration(effectiveMs)}",
-                        color = if (startMs > 0L || endMs > 0L) AccentOrange else TextSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                if (mute || startMs > 0L || endMs > 0L) {
+                if (mute || trimStartMs > 0L || trimEndMs > 0L) {
                     TextButton(
                         onClick = {
                             mute = false
-                            trimStartText = ""
-                            trimEndText = ""
+                            trimStartMs = 0L
+                            trimEndMs = 0L
                         },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                     ) {
-                        Text("Reset to original", color = TextSecondary, fontSize = 11.5.sp)
+                        Text("Reset all to original", color = TextSecondary, fontSize = 11.5.sp)
                     }
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(mute, startMs, endMs) },
-                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange, contentColor = Color.White),
+                onClick = { onSave(mute, trimStartMs, trimEndMs) },
+                colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = Color.White),
                 shape = RoundedCornerShape(10.dp)
             ) {
                 Text("Save", fontWeight = FontWeight.Bold)

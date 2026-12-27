@@ -478,7 +478,12 @@ class GeckoEngineManager(
                     videoSegmentUrls = videoSegs,
                     audioSegmentUrls = audioSegs
                 )
-                val ev = com.brow.browser.data.DirectDownloadEvent(media = item, title = title)
+                val durationMs = json.optLong("durationMs", 0L).coerceAtLeast(0L)
+                val ev = com.brow.browser.data.DirectDownloadEvent(
+                    media = item,
+                    title = title,
+                    durationMs = durationMs
+                )
                 if (isPlaylist) {
                     _addToPlaylistFlow.tryEmit(ev)
                 } else {

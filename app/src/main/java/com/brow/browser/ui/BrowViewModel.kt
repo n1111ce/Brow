@@ -180,7 +180,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val media: DetectedMedia,
         val title: String,
         val pageUrl: String,
-        val variants: List<HlsVariant> = emptyList()
+        val variants: List<HlsVariant> = emptyList(),
+        val durationMs: Long = 0L
     )
 
     data class SaveToListPromptState(
@@ -487,7 +488,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                     media = media,
                     title = title,
                     pageUrl = pageUrl,
-                    variants = variants
+                    variants = variants,
+                    durationMs = event.durationMs
                 )
             }
         }

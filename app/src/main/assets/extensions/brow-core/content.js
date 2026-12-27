@@ -933,6 +933,9 @@
       const itemHref = resolveVideoCardHref(video);
       const videoActivatedAt = video._browActivatedAt || Date.now();
       const perfHintUrl = url ? "" : resolvePerfHintUrl(video);
+      const durationMs = (typeof video.duration === "number" && isFinite(video.duration) && video.duration > 0)
+        ? Math.round(video.duration * 1000)
+        : 0;
       hidePillsForVideo(video, wrap);
       try {
         browser.runtime.sendMessage({
@@ -946,6 +949,7 @@
           poster: poster,
           title: title,
           qualityLabel: qualityLabel || "",
+          durationMs: durationMs,
           itemHref: itemHref,
           videoActivatedAt: videoActivatedAt,
           perfHintUrl: perfHintUrl,
