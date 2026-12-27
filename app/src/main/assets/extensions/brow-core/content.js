@@ -521,13 +521,15 @@
       const u = s.src || s.getAttribute("src");
       if (u) candidates.push(u);
     });
-    // Also inspect data-* attributes on video and immediate container (used by many feed players)
-    const dataAttrs = ["data-src", "data-video-url", "data-mp4", "data-hls", "data-url", "data-stream"];
+    // Only inspect data-* attributes if they explicitly point to a media/stream URL (never generic page links)
+    const dataAttrs = ["data-video-url", "data-mp4", "data-hls", "data-stream", "data-src"];
     let node = video;
     for (let depth = 0; depth < 3 && node; depth++) {
       for (const attr of dataAttrs) {
         const val = node.getAttribute && node.getAttribute(attr);
-        if (val) candidates.push(val);
+        if (val && /\.(m3u8|mpd|mp4|webm|mov|m4v)(\?|$|#)|[?&](mime|mime_type)=video/i.test(val)) {
+          candidates.push(val);
+        }
       }
       node = node.parentElement;
     }
@@ -605,6 +607,20 @@
     try {
       const p = video.getAttribute("poster");
       if (p) return new URL(p, location.href).href;
+      let node = video.parentElement;
+      for (let depth = 0; depth < 4 && node; depth++) {
+        const imgs = node.querySelectorAll ? node.querySelectorAll("img") : [];
+        for (let i = 0; i < imgs.length; i++) {
+          const img = imgs[i];
+          const src = img.currentSrc || img.src || img.getAttribute("data-src") || "";
+          if (!src || src.startsWith("data:")) continue;
+          const r = img.getBoundingClientRect();
+          if ((r.width >= 90 && r.height >= 90) || (img.naturalWidth >= 150 && img.naturalHeight >= 150)) {
+            return new URL(src, location.href).href;
+          }
+        }
+        node = node.parentElement;
+      }
     } catch (e) {}
     return "";
   }

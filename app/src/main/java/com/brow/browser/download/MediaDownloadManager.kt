@@ -447,19 +447,26 @@ class MediaDownloadManager(
                     }
                 } else {
                     // Single high-throughput buffered stream into tempFile first so corrupt/partial files never pollute Movies/Brow
+                    var totalExpectedFromRange = -1L
+                    var copied = 0L
                     http.newCall(buildRequest(media.url, effHeaders)).execute().use { resp ->
-                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                        if (!resp.isSuccessful && resp.code != 206) throw IllegalStateException("HTTP ${resp.code}")
                         val ct = resp.header("Content-Type")?.lowercase() ?: ""
                         if (isErrorContentType(ct)) {
                             throw CorruptDownloadException("Server returned an error page instead of video")
                         }
+                        val cr = resp.header("Content-Range")
+                        if (!cr.isNullOrBlank()) {
+                            Regex("/(\\d+)\\s*$").find(cr)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let {
+                                if (it > 0L) totalExpectedFromRange = it
+                            }
+                        }
                         val body = resp.body ?: throw IllegalStateException("Empty body")
-                        val total = body.contentLength()
+                        val total = if (totalExpectedFromRange > 0L) totalExpectedFromRange else body.contentLength()
                         if (total > 0L) expectedBytes = total
                         FileOutputStream(tempFile).use { out ->
                             body.byteStream().use { input ->
                                 val buf = ByteArray(64 * 1024)
-                                var copied = 0L
                                 var read: Int
                                 while (input.read(buf).also { read = it } != -1) {
                                     out.write(buf, 0, read)
@@ -482,6 +489,67 @@ class MediaDownloadManager(
                                 }
                             }
                         }
+                    }
+
+                    // If CDN forced a 206 Partial Content chunk on a plain GET, fetch remaining byte ranges until complete!
+                    var rangeLoops = 0
+                    while (totalExpectedFromRange > 0L && copied < totalExpectedFromRange && rangeLoops < 500) {
+                        rangeLoops++
+                        val nextReq = buildRequest(media.url, effHeaders).newBuilder()
+                            .header("Range", "bytes=$copied-${totalExpectedFromRange - 1}")
+                            .build()
+                        var chunkBytes = 0L
+                        http.newCall(nextReq).execute().use { resp ->
+                            if (!resp.isSuccessful && resp.code != 206) throw IllegalStateException("Range HTTP ${resp.code}")
+                            val body = resp.body ?: throw IllegalStateException("Empty continuation body")
+                            FileOutputStream(tempFile, true).use { out ->
+                                body.byteStream().use { input ->
+                                    val buf = ByteArray(64 * 1024)
+                                    var read: Int
+                                    while (input.read(buf).also { read = it } != -1) {
+                                        out.write(buf, 0, read)
+                                        copied += read
+                                        chunkBytes += read
+                                        val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                                        val speedMbps = (copied / (1024.0 * 1024.0)) / elapsedSec
+                                        val p = (copied.toFloat() / totalExpectedFromRange.toFloat()).coerceIn(0f, 0.94f)
+                                        updateTask(taskId) {
+                                            it.copy(
+                                                progress = p,
+                                                statusText = "${formatMb(copied)} / ${formatMb(totalExpectedFromRange)} • ${String.format("%.1f", speedMbps)} MB/s"
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (chunkBytes <= 0L) break
+                    }
+                }
+
+                // Auto-detect HLS playlist (#EXTM3U) served without .m3u8 extension and seamlessly hand off to HLS downloader!
+                if (tempFile.exists() && tempFile.length() in 16..512 * 1024) {
+                    val headText = try {
+                        tempFile.inputStream().use { inp ->
+                            val b = ByteArray(64)
+                            val n = inp.read(b)
+                            if (n > 0) String(b, 0, n, Charsets.UTF_8).trimStart() else ""
+                        }
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    if (headText.startsWith("#EXTM3U")) {
+                        tempFile.delete()
+                        removeTask(taskId)
+                        startHlsDownload(
+                            media = enrichedMedia.copy(kind = MediaKind.HLS),
+                            variantUrl = media.url,
+                            customName = customName,
+                            qualityLabel = media.resolvedQualityLabel,
+                            fallbackPageUrl = effPageUrl,
+                            playlistName = resolvedPlaylist
+                        )
+                        return@launch
                     }
                 }
 

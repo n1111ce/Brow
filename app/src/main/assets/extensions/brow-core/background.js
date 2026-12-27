@@ -301,13 +301,32 @@ function isAdRequest(urlStr, resourceType) {
   return false;
 }
 
+function stripRangeQueryParams(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    let changed = false;
+    for (const p of ["range", "bytestart", "byteend"]) {
+      if (u.searchParams.has(p)) {
+        u.searchParams.delete(p);
+        changed = true;
+      }
+    }
+    return changed ? u.toString() : urlStr;
+  } catch (e) {
+    return urlStr;
+  }
+}
+
 function isMediaSegmentUrl(urlStr) {
   const lower = (urlStr || "").toLowerCase();
+  // Allow full video URLs that carry mime=video (e.g. videoplayback?mime=video/mp4&range=...) — we strip range params instead of dropping!
+  const hasExplicitVideoMime = /[?&](mime|mime_type)=video/i.test(lower);
+  if (hasExplicitVideoMime) return false;
   return (
     /(\.ts|\.m4s|\.m4a|\.f4f|\.cmfv|\.cmfa)(\?|$|#)/i.test(lower) ||
     /(\/|_|-)(init|seg|segment|chunk|frag|fragment|part|slice|media_)\d*\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
     /\/(seg|chunk|frag)[-_]?\d+/i.test(lower) && /\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
-    /[?&](range|bytestart|byteend|sq|seg)=/i.test(lower) && !/\.m3u8(\?|$|#)/i.test(lower)
+    /[?&](sq|seg)=/i.test(lower) && !/\.m3u8(\?|$|#)/i.test(lower)
   );
 }
 
@@ -316,7 +335,7 @@ function isLikelyPreviewClipUrl(urlStr) {
   return /(\/|_|-)(preview|previews|teaser|thumb|thumbs|thumbnail|sprite|trailer|hover|mini|short_clip)(\/|_|-|\.)/i.test(lower);
 }
 
-function classifyMediaUrl(urlStr, contentType) {
+function classifyMediaUrl(urlStr, contentType, resourceType = "", effectiveSize = -1, hasContentRange = false) {
   const lowerUrl = (urlStr || "").toLowerCase();
   const lowerCt = (contentType || "").toLowerCase();
 
@@ -343,7 +362,16 @@ function classifyMediaUrl(urlStr, contentType) {
 
   if (
     lowerCt.startsWith("video/") ||
-    /\.(mp4|webm|mkv|mov|m4v)(\?|$|#)/i.test(lowerUrl)
+    /\.(mp4|webm|mkv|mov|m4v)(\?|$|#)/i.test(lowerUrl) ||
+    /[?&](mime|mime_type)=video/i.test(lowerUrl)
+  ) {
+    return "VIDEO";
+  }
+
+  // Extensionless / octet-stream media requested directly by a <video> element or byte-ranged video CDN
+  if (
+    (resourceType === "media" && !lowerCt.startsWith("audio/") && !lowerCt.startsWith("image/") && !lowerCt.startsWith("text/")) ||
+    ((lowerCt.includes("octet-stream") || lowerCt === "") && hasContentRange && effectiveSize >= 250 * 1024)
   ) {
     return "VIDEO";
   }
@@ -705,21 +733,27 @@ browser.webRequest.onHeadersReceived.addListener(
       }
     }
     const effectiveSize = totalRangeSize > 0 ? totalRangeSize : contentLength;
+    const hasContentRange = totalRangeSize > 0;
+    const cleanUrl = stripRangeQueryParams(url);
     if (contentType) {
       recentContentTypes.set(url, contentType);
+      if (cleanUrl !== url) recentContentTypes.set(cleanUrl, contentType);
       if (recentContentTypes.size > 300) {
         const firstKey = recentContentTypes.keys().next().value;
         recentContentTypes.delete(firstKey);
       }
     }
-    const kind = classifyMediaUrl(url, contentType);
+    if (cleanUrl !== url && recentHeaders.has(url) && !recentHeaders.has(cleanUrl)) {
+      recentHeaders.set(cleanUrl, recentHeaders.get(url));
+    }
+    const kind = classifyMediaUrl(cleanUrl, contentType, details.type || "", effectiveSize, hasContentRange);
     if (kind) {
       // Ignore tiny beacons (< 100 KB total) unless HLS/DASH
       if (kind === "VIDEO" && effectiveSize > 0 && effectiveSize < 100 * 1024) {
         return {};
       }
       reportMedia(
-        url,
+        cleanUrl,
         kind,
         contentType,
         effectiveSize,
