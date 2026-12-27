@@ -687,6 +687,7 @@ fun BrowRootScreen(
                     }
                 }
             } else if (activeSession != null) {
+                val surfaceResetToken by viewModel.geckoSurfaceResetToken.collectAsState()
                 AndroidView(
                     factory = { ctx ->
                         GeckoView(ctx).apply {
@@ -698,13 +699,16 @@ fun BrowRootScreen(
                             setDynamicToolbarMaxHeight(0)
                             activeSession.setActive(true)
                             setSession(activeSession)
+                            tag = surfaceResetToken
                         }
                     },
                     update = { view ->
-                        if (view.session !== activeSession) {
+                        val lastToken = view.tag as? Int
+                        if (view.session !== activeSession || lastToken != surfaceResetToken) {
                             view.releaseSession()
                             activeSession.setActive(true)
                             view.setSession(activeSession)
+                            view.tag = surfaceResetToken
                         }
                     },
                     modifier = Modifier.fillMaxSize()

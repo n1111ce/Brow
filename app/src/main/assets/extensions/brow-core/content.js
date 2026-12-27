@@ -503,6 +503,16 @@
   const videoButtons = new Map(); // HTMLVideoElement -> HTMLButtonElement
   let rafReposition = 0;
 
+  // Track exact activation timestamp for every <video> (essential for doomscrolling / recycled feeds)
+  ["loadstart", "loadedmetadata", "loadeddata", "play", "playing", "emptied"].forEach((evtName) => {
+    document.addEventListener(evtName, (ev) => {
+      const t = ev.target;
+      if (t && t.tagName === "VIDEO") {
+        t._browActivatedAt = Date.now();
+      }
+    }, true);
+  });
+
   function resolveDirectVideoSrc(video) {
     const candidates = [];
     if (video.currentSrc) candidates.push(video.currentSrc);
@@ -511,6 +521,16 @@
       const u = s.src || s.getAttribute("src");
       if (u) candidates.push(u);
     });
+    // Also inspect data-* attributes on video and immediate container (used by many feed players)
+    const dataAttrs = ["data-src", "data-video-url", "data-mp4", "data-hls", "data-url", "data-stream"];
+    let node = video;
+    for (let depth = 0; depth < 3 && node; depth++) {
+      for (const attr of dataAttrs) {
+        const val = node.getAttribute && node.getAttribute(attr);
+        if (val) candidates.push(val);
+      }
+      node = node.parentElement;
+    }
     for (const raw of candidates) {
       if (!raw) continue;
       let abs = raw.trim();
@@ -519,6 +539,31 @@
         return abs;
       }
     }
+    return "";
+  }
+
+  function resolveVideoCardHref(video) {
+    try {
+      let node = video;
+      for (let depth = 0; depth < 6 && node; depth++) {
+        if (node.tagName === "A" && node.href && node.href.startsWith("http")) {
+          return node.href;
+        }
+        const vidId = node.getAttribute && (
+          node.getAttribute("data-video-id") ||
+          node.getAttribute("data-id") ||
+          node.getAttribute("data-item-id")
+        );
+        if (vidId && vidId.trim().length >= 5) {
+          return vidId.trim();
+        }
+        const link = node.querySelector && node.querySelector("a[href*='/video'], a[href*='/watch'], a[href*='/reel'], a[href*='/shorts'], a[href*='/status'], a[href]");
+        if (link && link.href && link.href.startsWith("http")) {
+          return link.href;
+        }
+        node = node.parentElement;
+      }
+    } catch (e) {}
     return "";
   }
 
@@ -790,6 +835,8 @@
       const poster = resolveVideoPoster(video);
       const title = resolveVideoTitle(video);
       const qualityLabel = resolveVideoResolution(video);
+      const itemHref = resolveVideoCardHref(video);
+      const videoActivatedAt = video._browActivatedAt || Date.now();
       const labelSpan = playlistBtn.querySelector("span");
       if (labelSpan) labelSpan.textContent = "Adding…";
       setTimeout(() => {
@@ -803,6 +850,8 @@
           poster: poster,
           title: title,
           qualityLabel: qualityLabel || "",
+          itemHref: itemHref,
+          videoActivatedAt: videoActivatedAt,
           pageUrl: location.href
         });
       } catch (e) {}
@@ -838,6 +887,8 @@
       const poster = resolveVideoPoster(video);
       const title = resolveVideoTitle(video);
       const qualityLabel = resolveVideoResolution(video);
+      const itemHref = resolveVideoCardHref(video);
+      const videoActivatedAt = video._browActivatedAt || Date.now();
       const labelSpan = dlBtn.querySelector("span");
       dlBtn.dataset.browSaving = "1";
       if (labelSpan) labelSpan.textContent = qualityLabel ? ("Saving " + qualityLabel + "…") : "Saving…";
@@ -853,6 +904,8 @@
           poster: poster,
           title: title,
           qualityLabel: qualityLabel || "",
+          itemHref: itemHref,
+          videoActivatedAt: videoActivatedAt,
           pageUrl: location.href
         });
       } catch (e) {}

@@ -46,6 +46,7 @@ class GeckoEngineManager(
 
     private val sessions = ConcurrentHashMap<String, GeckoSession>()
     private val sessionCurrentUrls = ConcurrentHashMap<String, String>()
+    private val deadSessions = ConcurrentHashMap.newKeySet<String>()
     private val installedAddons = ConcurrentHashMap<String, WebExtension>()
     private val pendingFetches = ConcurrentHashMap<String, CompletableDeferred<Result<String>>>()
     private var nativePort: WebExtension.Port? = null
@@ -63,6 +64,13 @@ class GeckoEngineManager(
 
     private val _detectedMedia = MutableStateFlow<List<DetectedMedia>>(emptyList())
     val detectedMedia: StateFlow<List<DetectedMedia>> = _detectedMedia.asStateFlow()
+
+    private val _surfaceResetToken = MutableStateFlow(0)
+    val surfaceResetToken: StateFlow<Int> = _surfaceResetToken.asStateFlow()
+
+    fun bumpSurfaceReset() {
+        _surfaceResetToken.update { it + 1 }
+    }
 
     private val _debugSnapshotFlow = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val debugSnapshotFlow: SharedFlow<String> = _debugSnapshotFlow.asSharedFlow()
@@ -718,15 +726,38 @@ class GeckoEngineManager(
         }
     }
 
+    fun recoverSessionIfNeeded(tabId: String, targetUrl: String? = null): Boolean {
+        val session = sessions[tabId] ?: return false
+        val wasDead = deadSessions.remove(tabId) || !session.isOpen
+        if (!wasDead) return false
+        try {
+            if (!session.isOpen) {
+                session.open(runtime)
+            }
+            session.setActive(true)
+            setActiveTab(tabId)
+            bumpSurfaceReset()
+            val urlToLoad = targetUrl?.takeIf { it.isNotBlank() } ?: sessionCurrentUrls[tabId]
+            if (!urlToLoad.isNullOrBlank() && !isKillSwitchBlocking()) {
+                session.loadUri(urlToLoad)
+            }
+            return true
+        } catch (_: Exception) {
+            return false
+        }
+    }
+
     fun resumeActiveSession(tabId: String?) {
         try {
             nativePort?.postMessage(JSONObject().put("type", "unmuteAutoMutedMedia"))
         } catch (_: Exception) {
         }
         if (tabId == null) return
+        if (recoverSessionIfNeeded(tabId)) return
         sessions[tabId]?.let { session ->
             try {
                 session.setActive(true)
+                setActiveTab(tabId)
             } catch (_: Exception) {
             }
         }
@@ -992,6 +1023,20 @@ class GeckoEngineManager(
 
             override fun onCloseRequest(session: GeckoSession) {
                 onCloseRequest()
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                deadSessions.add(tabId)
+                if (activeTabIdForExtensions == tabId) {
+                    recoverSessionIfNeeded(tabId)
+                }
+            }
+
+            override fun onKill(session: GeckoSession) {
+                deadSessions.add(tabId)
+                if (activeTabIdForExtensions == tabId) {
+                    recoverSessionIfNeeded(tabId)
+                }
             }
         }
 

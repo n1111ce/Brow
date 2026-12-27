@@ -54,6 +54,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val safeBrowsingState = safeBrowsingManager.state
     val adBlockedCount: StateFlow<Int> = geckoEngine.adBlockedCount
     val detectedMedia: StateFlow<List<DetectedMedia>> = geckoEngine.detectedMedia
+    val geckoSurfaceResetToken: StateFlow<Int> = geckoEngine.surfaceResetToken
     val downloads: StateFlow<List<DownloadTask>> = downloadManager.downloads
     val playlists: StateFlow<List<String>> = downloadManager.playlists
     val playlistExportState = downloadManager.exportState
@@ -232,6 +233,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
         // Sync VPN & AdBlock state to the GeckoView built-in WebExtension
         viewModelScope.launch {
+            var wasVpnUp = false
             vpnState.collect { vpn ->
                 val isUp = vpn.status == VpnStatus.CONNECTED
                 geckoEngine.updateExtensionConfig(
@@ -239,13 +241,25 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                     killSwitch = vpn.killSwitchEnabled,
                     vpnUp = isUp
                 )
-                if (isUp) {
+                if (isUp && !wasVpnUp) {
                     val waiting = _pendingBlockedUrl.value
                     if (waiting != null) {
                         _pendingBlockedUrl.value = null
                         openUrlInActiveOrNewTab(waiting)
+                    } else if (!_showDashboard.value) {
+                        val active = getActiveTab()
+                        if (active != null && active.url.isNotBlank()) {
+                            val session = ensureSession(active.id, initialUrl = active.url)
+                            val revived = geckoEngine.recoverSessionIfNeeded(active.id, active.url)
+                            if (!revived) {
+                                geckoEngine.bumpSurfaceReset()
+                                session.stop()
+                                session.loadUri(active.url)
+                            }
+                        }
                     }
                 }
+                wasVpnUp = isUp
             }
         }
 
@@ -1021,9 +1035,13 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             val domain = BrowRepository.extractDomain(url)
             _tabs.update { list ->
-                list.map { if (it.id == currentId) it.copy(url = url, siteDomain = domain) else it }
+                list.map { if (it.id == currentId) it.copy(url = url, siteDomain = domain, loadError = null) else it }
             }
-            ensureSession(currentId, initialUrl = url).loadUri(url)
+            val session = ensureSession(currentId, initialUrl = url)
+            if (!geckoEngine.recoverSessionIfNeeded(currentId, url)) {
+                session.stop()
+                session.loadUri(url)
+            }
         }
     }
 
@@ -1038,13 +1056,15 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val tab = _tabs.value.find { it.id == tabId } ?: return
         _activeTabId.value = tabId
         _showDashboard.value = false
-        // Lazily hydrate restored tabs on first selection
+        // Lazily hydrate restored tabs or revive background-killed sessions on selection
         if (geckoEngine.getSession(tabId) == null && tab.url.isNotBlank()) {
             if (vpnManager.isBlockingTraffic()) {
                 _pendingBlockedUrl.value = tab.url
             } else {
                 ensureSession(tabId, initialUrl = tab.url).loadUri(tab.url)
             }
+        } else if (!vpnManager.isBlockingTraffic()) {
+            geckoEngine.recoverSessionIfNeeded(tabId, tab.url)
         }
     }
 
@@ -1122,7 +1142,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         _tabs.update { list ->
             list.map { if (it.id == active.id) it.copy(loadError = null, isLoading = true) else it }
         }
-        getActiveSession()?.loadUri(active.url)
+        val session = ensureSession(active.id, initialUrl = active.url)
+        if (!geckoEngine.recoverSessionIfNeeded(active.id, active.url)) {
+            session.stop()
+            session.loadUri(active.url)
+        }
     }
 
     private fun currentBestVideoThumbnail(): String? {

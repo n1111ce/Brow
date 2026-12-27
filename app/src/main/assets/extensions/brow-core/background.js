@@ -14,6 +14,7 @@ const recentContentTypes = new Map();
 const seenMedia = new Set();
 const frameLatestMedia = new Map(); // "${tabId}:${frameId}" -> mediaObj
 const tabLatestMedia = new Map();   // tabId -> mediaObj
+const tabRecentMedia = new Map();   // tabId -> Array<mediaObj> (newest first)
 
 function broadcastContentConfig() {
   contentPorts.forEach((p) => {
@@ -43,6 +44,7 @@ function connectNative() {
         seenMedia.clear();
         frameLatestMedia.clear();
         tabLatestMedia.clear();
+        tabRecentMedia.clear();
       } else if (msg.type === "debugSite") {
         if (activeContentPort) {
           try {
@@ -403,28 +405,122 @@ function shouldReplaceStoredMedia(prev, next) {
     if (nextMaster && !prevMaster) return true;
     if (prevMaster && !nextMaster) return false;
     if (isLikelyChildVariantPlaylist(next.url)) return false;
-    if (next.detectedAt - prev.detectedAt < 15000) return false;
   }
 
-  const prevScore = mediaPriorityScore(prev);
   const nextScore = mediaPriorityScore(next);
-
-  // Never let a low-priority clip (hover preview, small <600KB clip) overwrite a real stream or full video
-  if (nextScore < prevScore && (next.detectedAt - prev.detectedAt) < 120000) {
-    return false;
-  }
-  // Between two direct videos with known sizes, prefer the substantially larger full video
-  if (
-    prev.kind === "VIDEO" &&
-    next.kind === "VIDEO" &&
-    prev.sizeBytes > 0 &&
-    next.sizeBytes > 0 &&
-    next.sizeBytes < prev.sizeBytes * 0.5 &&
-    (next.detectedAt - prev.detectedAt) < 120000
-  ) {
+  // Only block tiny hover-previews/teasers from overwriting a real video/stream.
+  // Always allow any valid new video (>= 512 KB) or HLS/DASH stream to replace the previous slide's video!
+  if (nextScore <= 20) {
     return false;
   }
   return true;
+}
+
+const GENERIC_ID_TOKENS = new Set([
+  "https", "http", "video", "videos", "watch", "shorts", "reels", "poster",
+  "thumb", "thumbs", "thumbnail", "thumbnails", "image", "images", "media",
+  "stream", "master", "playlist", "index", "public", "static", "assets",
+  "content", "upload", "uploads", "storage", "default", "preview", "mobile"
+]);
+
+function extractIdTokens(str) {
+  if (!str || typeof str !== "string") return [];
+  const raw = str.toLowerCase().match(/[a-z0-9_-]{6,}/g) || [];
+  const out = [];
+  for (const tok of raw) {
+    if (GENERIC_ID_TOKENS.has(tok)) continue;
+    // Prefer tokens with digits or high entropy (>= 7 chars)
+    if (/\d/.test(tok) || tok.length >= 8) {
+      out.push(tok);
+    }
+  }
+  return out;
+}
+
+function recordTabRecentMedia(tabId, frameId, mediaRecord) {
+  if (tabId < 0 || !mediaRecord || !mediaRecord.url) return;
+  if (isAudioOnlyPlaylist(mediaRecord.url) || isMediaSegmentUrl(mediaRecord.url)) return;
+  if (mediaPriorityScore(mediaRecord) <= 20) return;
+
+  const list = tabRecentMedia.get(tabId) || [];
+  const recWithFrame = Object.assign({}, mediaRecord, { frameId: frameId });
+  const existingIdx = list.findIndex((item) => item.url === mediaRecord.url);
+  if (existingIdx >= 0) {
+    // Move to front with refreshed detectedAt so re-played or re-scrolled videos stay fresh
+    list.splice(existingIdx, 1);
+  }
+  list.unshift(recWithFrame);
+  if (list.length > 35) list.length = 35;
+  tabRecentMedia.set(tabId, list);
+}
+
+function resolveBestStreamForVideo(tabId, frameId, msg) {
+  const candidates = (tabId >= 0 ? tabRecentMedia.get(tabId) : null) || [];
+  if (candidates.length === 0) {
+    return (
+      (tabId >= 0 ? frameLatestMedia.get(`${tabId}:${frameId}`) : null) ||
+      (tabId >= 0 ? tabLatestMedia.get(tabId) : null)
+    );
+  }
+
+  const hintTokens = new Set([
+    ...extractIdTokens(msg.poster || ""),
+    ...extractIdTokens(msg.itemHref || ""),
+    ...extractIdTokens(msg.pageUrl || "")
+  ]);
+  const activatedAt = typeof msg.videoActivatedAt === "number" && msg.videoActivatedAt > 0
+    ? msg.videoActivatedAt
+    : 0;
+
+  let best = candidates[0];
+  let bestScore = -1e9;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const rec = candidates[i];
+    let score = 0;
+
+    // 1. Exact ID token match between poster/card/page URL and stream URL (strongest signal on feeds!)
+    if (hintTokens.size > 0) {
+      const lowerUrl = (rec.url || "").toLowerCase();
+      for (const tok of hintTokens) {
+        if (lowerUrl.includes(tok)) {
+          score += 1000;
+          break;
+        }
+      }
+    }
+
+    // 2. Same frame bonus
+    if (rec.frameId === frameId) {
+      score += 40;
+    }
+
+    // 3. Master HLS preference over child variant playlists
+    if (rec.kind === "HLS" && isLikelyMasterPlaylist(rec.url)) {
+      score += 35;
+    } else if (rec.kind === "HLS" && isLikelyChildVariantPlaylist(rec.url)) {
+      score -= 40;
+    }
+
+    // 4. Timestamp proximity to when THIS specific <video> started loading/playing
+    if (activatedAt > 0 && rec.detectedAt > 0) {
+      const deltaMs = Math.abs(rec.detectedAt - activatedAt);
+      if (deltaMs <= 4000) {
+        score += 250 - Math.floor(deltaMs / 40);
+      } else if (deltaMs <= 15000) {
+        score += 120 - Math.floor((deltaMs - 4000) / 150);
+      }
+    }
+
+    // 5. Recency tie-breaker (index 0 is newest)
+    score += Math.max(0, 35 - i);
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = rec;
+    }
+  }
+  return best;
 }
 
 function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "", thumbnailUrl = "", tabId = -1, frameId = 0) {
@@ -450,6 +546,7 @@ function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateH
     detectedAt: Date.now()
   };
   if (tabId >= 0 && !isAudioOnlyPlaylist(urlStr)) {
+    recordTabRecentMedia(tabId, frameId, mediaRecord);
     const frameKey = `${tabId}:${frameId}`;
     if (shouldReplaceStoredMedia(frameLatestMedia.get(frameKey), mediaRecord)) {
       frameLatestMedia.set(frameKey, mediaRecord);
@@ -500,6 +597,7 @@ browser.webRequest.onBeforeRequest.addListener(
       if (typeof details.tabId === "number" && details.tabId >= 0) {
         tabThumbnails.delete(details.tabId);
         tabLatestMedia.delete(details.tabId);
+        tabRecentMedia.delete(details.tabId);
         for (const k of Array.from(frameLatestMedia.keys())) {
           if (k.startsWith(details.tabId + ":")) frameLatestMedia.delete(k);
         }
@@ -689,10 +787,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         title: msg.title || ""
       });
     } else {
-      // Blob/MSE player: resolve the exact stream captured in this frame (or tab fallback)
-      const matched =
-        (tabId >= 0 ? frameLatestMedia.get(`${tabId}:${frameId}`) : null) ||
-        (tabId >= 0 ? tabLatestMedia.get(tabId) : null);
+      // Blob/MSE player: correlate the specific video element against recent captured streams
+      const matched = resolveBestStreamForVideo(tabId, frameId, msg);
       if (matched && matched.url) {
         postToNative({
           type: nativeType,
@@ -700,7 +796,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
           kind: matched.kind || "HLS",
           contentType: matched.contentType || "",
           sizeBytes: matched.sizeBytes || -1,
-          pageUrl: matched.pageUrl || msg.pageUrl || senderUrl || "",
+          pageUrl: msg.pageUrl || matched.pageUrl || senderUrl || "",
           headers: matched.headers || {},
           qualityLabel: msg.qualityLabel || matched.qualityLabel || "",
           thumbnailUrl: resolvedThumb || matched.thumbnailUrl || "",
@@ -730,9 +826,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         startPositionMs: startMs
       });
     } else {
-      const matched =
-        (tabId >= 0 ? frameLatestMedia.get(`${tabId}:${frameId}`) : null) ||
-        (tabId >= 0 ? tabLatestMedia.get(tabId) : null);
+      const matched = resolveBestStreamForVideo(tabId, frameId, msg);
       if (matched && matched.url) {
         postToNative({
           type: "popupVideoPlayer",
