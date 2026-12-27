@@ -660,7 +660,7 @@
   }
 
   const dismissedHoverVideos = new WeakSet();
-  const revealedHoverVideos = new WeakSet();
+  let activeRevealedVideo = null;
   let lastPopupVideo = null;
 
   function findVideoAtPoint(x, y, targetEl) {
@@ -682,10 +682,30 @@
     return null;
   }
 
+  function hidePillsForVideo(video, wrap) {
+    if (video && activeRevealedVideo === video) {
+      activeRevealedVideo = null;
+    }
+    const el = wrap || (video ? videoButtons.get(video) : null);
+    if (el) {
+      el.style.display = "none";
+      el.style.transform = "translateX(0px)";
+      el.style.opacity = "1";
+    }
+  }
+
   function revealPillsForVideo(video) {
     if (!video) return;
     dismissedHoverVideos.delete(video);
-    revealedHoverVideos.add(video);
+    if (activeRevealedVideo && activeRevealedVideo !== video) {
+      hidePillsForVideo(activeRevealedVideo);
+    }
+    activeRevealedVideo = video;
+    for (const [vid, btn] of videoButtons.entries()) {
+      if (vid !== video && btn) {
+        btn.style.display = "none";
+      }
+    }
     scheduleButtonUpdate();
   }
 
@@ -760,7 +780,7 @@
       if (Math.abs(swipeDx) >= 42) {
         const dir = swipeDx >= 0 ? 1 : -1;
         dismissedHoverVideos.add(video);
-        revealedHoverVideos.delete(video);
+        if (activeRevealedVideo === video) activeRevealedVideo = null;
         wrap.style.transform = `translateX(${dir * 130}px)`;
         wrap.style.opacity = "0";
         setTimeout(() => {
@@ -823,11 +843,7 @@
       );
       const title = resolveVideoTitle(video);
       const currentTimeMs = Math.max(0, Math.floor((video.currentTime || 0) * 1000));
-      const labelSpan = popupBtn.querySelector("span");
-      if (labelSpan) labelSpan.textContent = "Opening…";
-      setTimeout(() => {
-        if (labelSpan) labelSpan.textContent = "Popup";
-      }, 1200);
+      hidePillsForVideo(video, wrap);
       try {
         browser.runtime.sendMessage({
           type: "popupVideoRequest",
@@ -870,11 +886,7 @@
       const itemHref = resolveVideoCardHref(video);
       const videoActivatedAt = video._browActivatedAt || Date.now();
       const perfHintUrl = url ? "" : resolvePerfHintUrl(video);
-      const labelSpan = playlistBtn.querySelector("span");
-      if (labelSpan) labelSpan.textContent = "Adding…";
-      setTimeout(() => {
-        if (labelSpan) labelSpan.textContent = "Add to playlist";
-      }, 1200);
+      hidePillsForVideo(video, wrap);
       try {
         browser.runtime.sendMessage({
           type: "addToPlaylistRequest",
@@ -924,13 +936,7 @@
       const itemHref = resolveVideoCardHref(video);
       const videoActivatedAt = video._browActivatedAt || Date.now();
       const perfHintUrl = url ? "" : resolvePerfHintUrl(video);
-      const labelSpan = dlBtn.querySelector("span");
-      dlBtn.dataset.browSaving = "1";
-      if (labelSpan) labelSpan.textContent = qualityLabel ? ("Saving " + qualityLabel + "…") : "Saving…";
-      setTimeout(() => {
-        delete dlBtn.dataset.browSaving;
-        updateSavePillLabel(dlBtn, video);
-      }, 1400);
+      hidePillsForVideo(video, wrap);
       try {
         browser.runtime.sendMessage({
           type: "directVideoDownload",
@@ -968,6 +974,7 @@
       if (!vid.isConnected) {
         try { btn.remove(); } catch (e) {}
         videoButtons.delete(vid);
+        if (activeRevealedVideo === vid) activeRevealedVideo = null;
       }
     }
 
@@ -975,7 +982,7 @@
     videos.forEach((vid) => {
       let btn = videoButtons.get(vid);
       const hasMedia = !!(vid.currentSrc || vid.src || vid.querySelector("source") || vid.readyState >= 1 || vid.currentTime > 0);
-      if (inFullscreen || !hasMedia || !revealedHoverVideos.has(vid) || dismissedHoverVideos.has(vid)) {
+      if (inFullscreen || !hasMedia || vid !== activeRevealedVideo || dismissedHoverVideos.has(vid)) {
         if (btn) btn.style.display = "none";
         return;
       }
@@ -991,6 +998,7 @@
 
       if (!visible) {
         if (btn) btn.style.display = "none";
+        if (activeRevealedVideo === vid) activeRevealedVideo = null;
         return;
       }
 
