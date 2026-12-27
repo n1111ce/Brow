@@ -567,6 +567,22 @@
     return "";
   }
 
+  function resolvePerfHintUrl(video) {
+    try {
+      const entries = performance.getEntriesByType("resource") || [];
+      for (let i = entries.length - 1; i >= Math.max(0, entries.length - 80); i--) {
+        const u = entries[i] && entries[i].name;
+        if (!u || !u.startsWith("http")) continue;
+        const lower = u.toLowerCase();
+        if (/(\.ts|\.m4s|\.m4a|\.cmfv|\.cmfa)(\?|$|#)/i.test(lower)) continue;
+        if (/\.(m3u8|mpd|mp4|webm|mov|m4v)(\?|$|#)/i.test(lower)) {
+          return u;
+        }
+      }
+    } catch (e) {}
+    return "";
+  }
+
   function resolveVideoTitle(video) {
     try {
       const direct = video.getAttribute("title") || video.getAttribute("aria-label") || "";
@@ -837,6 +853,7 @@
       const qualityLabel = resolveVideoResolution(video);
       const itemHref = resolveVideoCardHref(video);
       const videoActivatedAt = video._browActivatedAt || Date.now();
+      const perfHintUrl = url ? "" : resolvePerfHintUrl(video);
       const labelSpan = playlistBtn.querySelector("span");
       if (labelSpan) labelSpan.textContent = "Adding…";
       setTimeout(() => {
@@ -852,6 +869,7 @@
           qualityLabel: qualityLabel || "",
           itemHref: itemHref,
           videoActivatedAt: videoActivatedAt,
+          perfHintUrl: perfHintUrl,
           pageUrl: location.href
         });
       } catch (e) {}
@@ -889,6 +907,7 @@
       const qualityLabel = resolveVideoResolution(video);
       const itemHref = resolveVideoCardHref(video);
       const videoActivatedAt = video._browActivatedAt || Date.now();
+      const perfHintUrl = url ? "" : resolvePerfHintUrl(video);
       const labelSpan = dlBtn.querySelector("span");
       dlBtn.dataset.browSaving = "1";
       if (labelSpan) labelSpan.textContent = qualityLabel ? ("Saving " + qualityLabel + "…") : "Saving…";
@@ -906,6 +925,7 @@
           qualityLabel: qualityLabel || "",
           itemHref: itemHref,
           videoActivatedAt: videoActivatedAt,
+          perfHintUrl: perfHintUrl,
           pageUrl: location.href
         });
       } catch (e) {}

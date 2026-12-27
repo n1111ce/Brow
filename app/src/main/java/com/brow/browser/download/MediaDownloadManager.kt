@@ -852,6 +852,10 @@ class MediaDownloadManager(
     fun openDownloadedVideo(task: DownloadTask) {
         val uriStr = task.savedUri
         if (uriStr.isNullOrBlank()) {
+            if (task.savedLocation?.startsWith("Synced from") == true && task.url.startsWith("http")) {
+                retryTask(task)
+                return
+            }
             markTaskCorruptedAndNotify(task, "Saved video file reference is missing")
             return
         }
@@ -1206,7 +1210,18 @@ class MediaDownloadManager(
             val size = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
             if (size == 0L) return "Saved video file is empty (0 bytes)"
         } catch (_: Exception) {
-            return "Saved video file is missing or deleted"
+            // Some MediaStore providers reject openAssetFileDescriptor on relocated files; verify via openInputStream
+            val readable = try {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val first = stream.read()
+                    first != -1
+                } ?: false
+            } catch (_: Exception) {
+                false
+            }
+            if (!readable) {
+                return "Saved video file is missing or deleted"
+            }
         }
         val retriever = MediaMetadataRetriever()
         return try {

@@ -15,6 +15,7 @@ const seenMedia = new Set();
 const frameLatestMedia = new Map(); // "${tabId}:${frameId}" -> mediaObj
 const tabLatestMedia = new Map();   // tabId -> mediaObj
 const tabRecentMedia = new Map();   // tabId -> Array<mediaObj> (newest first)
+const globalRecentMedia = [];       // Fallback for Service Worker requests (tabId === -1)
 
 function broadcastContentConfig() {
   contentPorts.forEach((p) => {
@@ -391,7 +392,8 @@ function mediaPriorityScore(rec) {
   const sz = typeof rec.sizeBytes === "number" ? rec.sizeBytes : -1;
   if (sz >= 5 * 1024 * 1024) return 85;       // >= 5 MB full video
   if (sz >= 1500 * 1024) return 70;           // >= 1.5 MB video
-  if (sz > 0 && sz < 600 * 1024) return 10;   // < 600 KB hover preview / teaser
+  if (sz >= 100 * 1024) return 50;            // >= 100 KB short reel/clip
+  if (sz > 0 && sz < 100 * 1024) return 10;   // < 100 KB tiny teaser/beacon
   return 55;                                   // Unknown size direct video
 }
 
@@ -408,8 +410,7 @@ function shouldReplaceStoredMedia(prev, next) {
   }
 
   const nextScore = mediaPriorityScore(next);
-  // Only block tiny hover-previews/teasers from overwriting a real video/stream.
-  // Always allow any valid new video (>= 512 KB) or HLS/DASH stream to replace the previous slide's video!
+  // Only block tiny teasers/beacons (< 100 KB) from overwriting a real video/stream.
   if (nextScore <= 20) {
     return false;
   }
@@ -438,12 +439,20 @@ function extractIdTokens(str) {
 }
 
 function recordTabRecentMedia(tabId, frameId, mediaRecord) {
-  if (tabId < 0 || !mediaRecord || !mediaRecord.url) return;
+  if (!mediaRecord || !mediaRecord.url) return;
   if (isAudioOnlyPlaylist(mediaRecord.url) || isMediaSegmentUrl(mediaRecord.url)) return;
   if (mediaPriorityScore(mediaRecord) <= 20) return;
 
-  const list = tabRecentMedia.get(tabId) || [];
   const recWithFrame = Object.assign({}, mediaRecord, { frameId: frameId });
+
+  // Always keep a global rolling list too (catches Service Worker / tabId === -1 video fetches!)
+  const gIdx = globalRecentMedia.findIndex((item) => item.url === mediaRecord.url);
+  if (gIdx >= 0) globalRecentMedia.splice(gIdx, 1);
+  globalRecentMedia.unshift(recWithFrame);
+  if (globalRecentMedia.length > 35) globalRecentMedia.length = 35;
+
+  if (tabId < 0) return;
+  const list = tabRecentMedia.get(tabId) || [];
   const existingIdx = list.findIndex((item) => item.url === mediaRecord.url);
   if (existingIdx >= 0) {
     // Move to front with refreshed detectedAt so re-played or re-scrolled videos stay fresh
@@ -455,12 +464,29 @@ function recordTabRecentMedia(tabId, frameId, mediaRecord) {
 }
 
 function resolveBestStreamForVideo(tabId, frameId, msg) {
-  const candidates = (tabId >= 0 ? tabRecentMedia.get(tabId) : null) || [];
+  const tabCandidates = (tabId >= 0 ? tabRecentMedia.get(tabId) : null) || [];
+  const candidates = tabCandidates.length > 0 ? tabCandidates : globalRecentMedia;
+
   if (candidates.length === 0) {
-    return (
+    const fallback =
       (tabId >= 0 ? frameLatestMedia.get(`${tabId}:${frameId}`) : null) ||
-      (tabId >= 0 ? tabLatestMedia.get(tabId) : null)
-    );
+      (tabId >= 0 ? tabLatestMedia.get(tabId) : null);
+    if (fallback && fallback.url) return fallback;
+    // Final fallback: PerformanceResourceTiming URL hint from content.js
+    if (msg && msg.perfHintUrl && msg.perfHintUrl.startsWith("http")) {
+      const ct = recentContentTypes.get(msg.perfHintUrl) || "";
+      return {
+        url: msg.perfHintUrl,
+        kind: classifyMediaUrl(msg.perfHintUrl, ct) || "VIDEO",
+        contentType: ct,
+        sizeBytes: -1,
+        pageUrl: msg.pageUrl || "",
+        headers: recentHeaders.get(msg.perfHintUrl) || {},
+        qualityLabel: msg.qualityLabel || "",
+        thumbnailUrl: msg.poster || ""
+      };
+    }
+    return null;
   }
 
   const hintTokens = new Set([
@@ -526,10 +552,10 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
 function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateHeaders = false, qualityLabel = "", thumbnailUrl = "", tabId = -1, frameId = 0) {
   if (!urlStr || !urlStr.startsWith("http")) return;
   if (isMediaSegmentUrl(urlStr)) return;
-  // Filter out tiny preview clips (< 512 KB) and preview URLs under 2 MB
+  // Filter out tiny beacons (< 100 KB) and obvious hover previews under 1 MB
   if (kind === "VIDEO") {
-    if (sizeBytes > 0 && sizeBytes < 512 * 1024) return;
-    if (isLikelyPreviewClipUrl(urlStr) && (sizeBytes < 0 || sizeBytes < 2 * 1024 * 1024)) return;
+    if (sizeBytes > 0 && sizeBytes < 100 * 1024) return;
+    if (isLikelyPreviewClipUrl(urlStr) && (sizeBytes < 0 || sizeBytes < 1024 * 1024)) return;
   }
   const hdrs = recentHeaders.get(urlStr) || {};
   const resolvedPageUrl = pageUrl || hdrs.Referer || hdrs.referer || "";
@@ -545,14 +571,16 @@ function reportMedia(urlStr, kind, contentType, sizeBytes, pageUrl, forceUpdateH
     thumbnailUrl: matchedThumb,
     detectedAt: Date.now()
   };
-  if (tabId >= 0 && !isAudioOnlyPlaylist(urlStr)) {
+  if (!isAudioOnlyPlaylist(urlStr)) {
     recordTabRecentMedia(tabId, frameId, mediaRecord);
-    const frameKey = `${tabId}:${frameId}`;
-    if (shouldReplaceStoredMedia(frameLatestMedia.get(frameKey), mediaRecord)) {
-      frameLatestMedia.set(frameKey, mediaRecord);
-    }
-    if (shouldReplaceStoredMedia(tabLatestMedia.get(tabId), mediaRecord)) {
-      tabLatestMedia.set(tabId, mediaRecord);
+    if (tabId >= 0) {
+      const frameKey = `${tabId}:${frameId}`;
+      if (shouldReplaceStoredMedia(frameLatestMedia.get(frameKey), mediaRecord)) {
+        frameLatestMedia.set(frameKey, mediaRecord);
+      }
+      if (shouldReplaceStoredMedia(tabLatestMedia.get(tabId), mediaRecord)) {
+        tabLatestMedia.set(tabId, mediaRecord);
+      }
     }
   }
 
@@ -686,8 +714,8 @@ browser.webRequest.onHeadersReceived.addListener(
     }
     const kind = classifyMediaUrl(url, contentType);
     if (kind) {
-      // Ignore tiny hover-preview clips & beacons (< 512 KB total) unless HLS/DASH
-      if (kind === "VIDEO" && effectiveSize > 0 && effectiveSize < 512 * 1024) {
+      // Ignore tiny beacons (< 100 KB total) unless HLS/DASH
+      if (kind === "VIDEO" && effectiveSize > 0 && effectiveSize < 100 * 1024) {
         return {};
       }
       reportMedia(
