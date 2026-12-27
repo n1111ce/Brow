@@ -149,6 +149,7 @@ fun BrowRootScreen(
     val desktopSiteDomains by viewModel.desktopSiteDomains.collectAsState()
     val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
     val playlistDownloadPicker by viewModel.playlistDownloadPicker.collectAsState()
+    val recentPlaylistAdd by viewModel.recentPlaylistAdd.collectAsState()
     val saveToListPrompt by viewModel.saveToListPrompt.collectAsState()
     val playlistExportState by viewModel.playlistExportState.collectAsState()
     val archivedVideos by viewModel.archivedVideos.collectAsState()
@@ -755,6 +756,96 @@ fun BrowRootScreen(
         )
     }
 
+    // Floating quick Undo / Edit banner right after tapping a playlist in Add-to-Playlist
+    if (recentPlaylistAdd != null && !showVideoStudio && !safeBrowsingState.isLocked) {
+        val recent = recentPlaylistAdd!!
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SurfaceSlate)
+                    .border(1.dp, AccentGreen.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Added to \"${recent.playlistName}\"",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val metaSummary = buildList {
+                        if (recent.muteInExport) add("Muted")
+                        if (recent.trimStartMs > 0L) add("+${com.brow.browser.data.DownloadTask.formatTrimSeconds(recent.trimStartMs)}")
+                        if (recent.trimEndMs > 0L) add("-${com.brow.browser.data.DownloadTask.formatTrimSeconds(recent.trimEndMs)}")
+                    }.joinToString(" · ")
+                    Text(
+                        text = if (metaSummary.isNotEmpty()) metaSummary else recent.title,
+                        color = if (metaSummary.isNotEmpty()) AccentGreen else TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceElevated)
+                        .border(1.dp, SurfaceBorder, RoundedCornerShape(10.dp))
+                        .clickable { viewModel.editRecentPlaylistAdd() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Edit",
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AccentRed.copy(alpha = 0.16f))
+                        .border(1.dp, AccentRed.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                        .clickable { viewModel.undoRecentPlaylistAdd() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Undo",
+                        color = AccentRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable { viewModel.dismissRecentPlaylistAdd() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss",
+                        tint = TextTertiary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+    }
+
     // Full-screen Video Studio (built-in player, playlists overview, crop preview & export producer)
     if (showVideoStudio && !safeBrowsingState.isLocked) {
         VideoStudioScreen(
@@ -997,10 +1088,12 @@ fun BrowRootScreen(
     if (playlistDownloadPicker != null && !safeBrowsingState.isLocked) {
         val picker = playlistDownloadPicker!!
         var newPlaylistName by remember(picker.media.id) { mutableStateOf("") }
-        var selectedVariantIdx by remember(picker.media.id, picker.variants.size) { mutableStateOf(0) }
-        var muteInExport by remember(picker.media.id) { mutableStateOf(false) }
-        var trimStartMs by remember(picker.media.id) { mutableStateOf(0L) }
-        var trimEndMs by remember(picker.media.id) { mutableStateOf(0L) }
+        var selectedVariantIdx by remember(picker.media.id, picker.variants.size, picker.initialVariantIdx) {
+            mutableStateOf(picker.initialVariantIdx.coerceIn(0, (picker.variants.size - 1).coerceAtLeast(0)))
+        }
+        var muteInExport by remember(picker.media.id, picker.initialMuteInExport) { mutableStateOf(picker.initialMuteInExport) }
+        var trimStartMs by remember(picker.media.id, picker.initialTrimStartMs) { mutableStateOf(picker.initialTrimStartMs) }
+        var trimEndMs by remember(picker.media.id, picker.initialTrimEndMs) { mutableStateOf(picker.initialTrimEndMs) }
         var trimExpanded by remember(picker.media.id) { mutableStateOf(false) }
         val chosenVariant = picker.variants.getOrNull(selectedVariantIdx)
         val playlistSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

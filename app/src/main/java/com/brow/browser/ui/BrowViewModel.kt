@@ -181,7 +181,23 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val title: String,
         val pageUrl: String,
         val variants: List<HlsVariant> = emptyList(),
-        val durationMs: Long = 0L
+        val durationMs: Long = 0L,
+        val initialMuteInExport: Boolean = false,
+        val initialTrimStartMs: Long = 0L,
+        val initialTrimEndMs: Long = 0L,
+        val initialVariantIdx: Int = 0
+    )
+
+    data class RecentPlaylistAddState(
+        val taskId: String,
+        val playlistName: String,
+        val title: String,
+        val pickerSnapshot: PlaylistDownloadPickerState,
+        val muteInExport: Boolean,
+        val trimStartMs: Long,
+        val trimEndMs: Long,
+        val chosenVariantIdx: Int,
+        val addedAt: Long = System.currentTimeMillis()
     )
 
     data class SaveToListPromptState(
@@ -197,6 +213,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _playlistDownloadPicker = MutableStateFlow<PlaylistDownloadPickerState?>(null)
     val playlistDownloadPicker: StateFlow<PlaylistDownloadPickerState?> = _playlistDownloadPicker.asStateFlow()
+
+    private val _recentPlaylistAdd = MutableStateFlow<RecentPlaylistAddState?>(null)
+    val recentPlaylistAdd: StateFlow<RecentPlaylistAddState?> = _recentPlaylistAdd.asStateFlow()
+    private var recentPlaylistAddDismissJob: kotlinx.coroutines.Job? = null
 
     private val _saveToListPrompt = MutableStateFlow<SaveToListPromptState?>(null)
     val saveToListPrompt: StateFlow<SaveToListPromptState?> = _saveToListPrompt.asStateFlow()
@@ -537,6 +557,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
         _playlistDownloadPicker.value = null
         geckoEngine.updateTrimPreview(active = false)
+        val taskId = java.util.UUID.randomUUID().toString()
+        val chosenIdx = if (chosenVariant != null) {
+            picker.variants.indexOfFirst { it.url == chosenVariant.url }.coerceAtLeast(0)
+        } else 0
         val media = picker.media
         if (media.kind == MediaKind.HLS) {
             val v = chosenVariant ?: picker.variants.firstOrNull()
@@ -550,6 +574,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 qualityLabel = qLabel,
                 fallbackPageUrl = picker.pageUrl,
                 playlistName = created,
+                replaceTaskId = taskId,
                 audioPlaylistUrl = v?.audioUrl,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs,
@@ -561,12 +586,57 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 customName = picker.title,
                 fallbackPageUrl = picker.pageUrl,
                 playlistName = created,
+                replaceTaskId = taskId,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs,
                 trimEndMs = trimEndMs
             )
         }
-        Toast.makeText(app, "Downloading to \"$created\" playlist…", Toast.LENGTH_SHORT).show()
+        recentPlaylistAddDismissJob?.cancel()
+        _recentPlaylistAdd.value = RecentPlaylistAddState(
+            taskId = taskId,
+            playlistName = created,
+            title = picker.title,
+            pickerSnapshot = picker,
+            muteInExport = muteInExport,
+            trimStartMs = trimStartMs,
+            trimEndMs = trimEndMs,
+            chosenVariantIdx = chosenIdx
+        )
+        recentPlaylistAddDismissJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(7000L)
+            if (_recentPlaylistAdd.value?.taskId == taskId) {
+                _recentPlaylistAdd.value = null
+            }
+        }
+    }
+
+    fun dismissRecentPlaylistAdd() {
+        recentPlaylistAddDismissJob?.cancel()
+        _recentPlaylistAdd.value = null
+    }
+
+    fun undoRecentPlaylistAdd() {
+        val recent = _recentPlaylistAdd.value ?: return
+        recentPlaylistAddDismissJob?.cancel()
+        _recentPlaylistAdd.value = null
+        downloadManager.cancelDownload(recent.taskId)
+        downloadManager.removeTask(recent.taskId)
+        Toast.makeText(app, "Undone: removed from \"${recent.playlistName}\"", Toast.LENGTH_SHORT).show()
+    }
+
+    fun editRecentPlaylistAdd() {
+        val recent = _recentPlaylistAdd.value ?: return
+        recentPlaylistAddDismissJob?.cancel()
+        _recentPlaylistAdd.value = null
+        downloadManager.cancelDownload(recent.taskId)
+        downloadManager.removeTask(recent.taskId)
+        _playlistDownloadPicker.value = recent.pickerSnapshot.copy(
+            initialMuteInExport = recent.muteInExport,
+            initialTrimStartMs = recent.trimStartMs,
+            initialTrimEndMs = recent.trimEndMs,
+            initialVariantIdx = recent.chosenVariantIdx
+        )
     }
 
     fun updateTaskExportMetadata(
