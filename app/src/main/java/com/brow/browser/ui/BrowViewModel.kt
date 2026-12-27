@@ -395,7 +395,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                             variantUrl = chosenUrl,
                             customName = name,
                             qualityLabel = qLabel,
-                            fallbackPageUrl = pageUrl
+                            fallbackPageUrl = pageUrl,
+                            audioPlaylistUrl = chosenVariant?.audioUrl
                         )
                         val qSuffix = if (!qLabel.isNullOrBlank()) " ($qLabel)" else ""
                         Toast.makeText(app, "Downloading$qSuffix · $title", Toast.LENGTH_SHORT).show()
@@ -546,6 +547,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 qualityLabel = qLabel,
                 fallbackPageUrl = picker.pageUrl,
                 playlistName = created,
+                audioPlaylistUrl = v?.audioUrl,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs,
                 trimEndMs = trimEndMs
@@ -1420,7 +1422,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         Toast.makeText(app, if (!q.isNullOrBlank()) "Saving $q video…" else "Saving video…", Toast.LENGTH_SHORT).show()
     }
 
-    fun downloadHls(media: DetectedMedia, variantUrl: String, label: String = "") {
+    fun downloadHls(media: DetectedMedia, variantUrl: String, label: String = "", audioUrl: String? = null) {
         val active = getActiveTab()
         val baseTitle = active?.title?.ifBlank { "hls_video" } ?: "hls_video"
         val cleanLabel = label.trim().takeIf { it.isNotBlank() && !it.equals("hls", ignoreCase = true) }
@@ -1430,7 +1432,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             variantUrl = variantUrl,
             customName = name,
             qualityLabel = cleanLabel,
-            fallbackPageUrl = active?.url ?: ""
+            fallbackPageUrl = active?.url ?: "",
+            audioPlaylistUrl = audioUrl
         )
         Toast.makeText(app, if (cleanLabel != null) "Saving $cleanLabel stream…" else "Saving stream…", Toast.LENGTH_SHORT).show()
     }

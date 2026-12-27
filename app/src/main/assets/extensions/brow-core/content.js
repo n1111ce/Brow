@@ -516,7 +516,7 @@
   });
 
   function resolveHookedVideoMedia(video) {
-    const empty = { directUrl: "", segmentUrls: [] };
+    const empty = { directUrl: "", audioUrl: "", segmentUrls: [], audioSegmentUrls: [] };
     if (!video || video.tagName !== "VIDEO") return empty;
     try {
       video.removeAttribute("data-brow-resolved-media");
@@ -527,7 +527,9 @@
       const parsed = JSON.parse(raw);
       return {
         directUrl: (parsed && typeof parsed.directUrl === "string") ? parsed.directUrl : "",
-        segmentUrls: (parsed && Array.isArray(parsed.segmentUrls)) ? parsed.segmentUrls : []
+        audioUrl: (parsed && typeof parsed.audioUrl === "string") ? parsed.audioUrl : "",
+        segmentUrls: (parsed && Array.isArray(parsed.segmentUrls)) ? parsed.segmentUrls : [],
+        audioSegmentUrls: (parsed && Array.isArray(parsed.audioSegmentUrls)) ? parsed.audioSegmentUrls : []
       };
     } catch (e) {
       return empty;
@@ -889,7 +891,9 @@
           type: "popupVideoRequest",
           url: url,
           boundVideoUrl: hooked.directUrl,
+          boundAudioUrl: hooked.audioUrl,
           boundSegmentUrls: hooked.segmentUrls,
+          boundAudioSegmentUrls: hooked.audioSegmentUrls,
           isBlob: isBlob,
           title: title,
           pageUrl: location.href,
@@ -935,7 +939,9 @@
           type: "addToPlaylistRequest",
           url: url,
           boundVideoUrl: hooked.directUrl,
+          boundAudioUrl: hooked.audioUrl,
           boundSegmentUrls: hooked.segmentUrls,
+          boundAudioSegmentUrls: hooked.audioSegmentUrls,
           isBlob: isBlob,
           poster: poster,
           title: title,
@@ -988,7 +994,9 @@
           type: "directVideoDownload",
           url: url,
           boundVideoUrl: hooked.directUrl,
+          boundAudioUrl: hooked.audioUrl,
           boundSegmentUrls: hooked.segmentUrls,
+          boundAudioSegmentUrls: hooked.audioSegmentUrls,
           isBlob: isBlob,
           poster: poster,
           title: title,

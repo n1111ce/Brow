@@ -1,22 +1,23 @@
-// Brow Page-World Media Binding Hook
-// Tracks exact object-identity bindings between fetched HTTP(S) media URLs,
-// Blobs/ArrayBuffers/ReadableStreams, MediaSource/SourceBuffer instances, and <video> elements.
-// Runs in the page JS realm (loaded via moz-extension:// at document_start) so there are zero
-// Xray compartment errors and zero CSP issues.
+// Brow Page-World Media Binding Hook (v2)
+// Tracks exact object-identity bindings between fetched HTTP(S) media URLs, HTTP range/status/MIME
+// facts, container box headers (MP4/fMP4/WebM/MPEG-TS), track-typed SourceBuffers (video vs audio),
+// and <video> elements.
 (function () {
   if (window.__browMediaHookInstalled) return;
   window.__browMediaHookInstalled = true;
 
-  const responseToUrl = new WeakMap();      // Response -> string
-  const streamToUrl = new WeakMap();        // ReadableStream -> string
-  const readerToUrl = new WeakMap();        // ReadableStreamDefaultReader -> string
-  const blobToUrl = new WeakMap();          // Blob -> string
-  const bufferToUrl = new WeakMap();        // ArrayBuffer -> string
-  const sourceBufferToMs = new WeakMap();   // SourceBuffer -> MediaSource
-  const mediaSourceToUrls = new WeakMap();  // MediaSource -> string[]
-  const blobUrlToSourceUrl = new Map();     // "blob:..." -> string
+  const responseToMeta = new WeakMap();     // Response -> SourceMeta
+  const streamToMeta = new WeakMap();       // ReadableStream -> SourceMeta
+  const readerToMeta = new WeakMap();       // ReadableStreamDefaultReader -> SourceMeta
+  const blobToMeta = new WeakMap();         // Blob -> SourceMeta
+  const bufferToMeta = new WeakMap();       // ArrayBuffer -> SourceMeta
+  const xhrToInfo = new WeakMap();          // XMLHttpRequest -> { reqUrl, hadRangeHeader }
+  const sbToState = new WeakMap();          // SourceBuffer -> SbState
+  const msToSourceBuffers = new WeakMap();  // MediaSource -> Set<SourceBuffer>
+  const blobUrlToMeta = new Map();          // "blob:..." -> SourceMeta
   const blobUrlToMediaSource = new Map();   // "blob:..." -> MediaSource
-  const xhrToUrl = new WeakMap();           // XMLHttpRequest -> string
+
+  const RANGE_QUERY_KEYS = ["range", "bytestart", "byteend", "bytes"];
 
   function normalizeHttpUrl(raw) {
     if (!raw || typeof raw !== "string") return "";
@@ -29,17 +30,94 @@
     return "";
   }
 
-  function recordMediaSourceUrl(ms, url) {
-    if (!ms || !url) return;
-    let list = mediaSourceToUrls.get(ms);
-    if (!list) {
-      list = [];
-      mediaSourceToUrls.set(ms, list);
+  function hasRangeQueryParam(urlStr) {
+    try {
+      const u = new URL(urlStr);
+      for (let i = 0; i < RANGE_QUERY_KEYS.length; i++) {
+        if (u.searchParams.has(RANGE_QUERY_KEYS[i])) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function stripRangeParams(urlStr) {
+    try {
+      const u = new URL(urlStr);
+      let changed = false;
+      for (let i = 0; i < RANGE_QUERY_KEYS.length; i++) {
+        const k = RANGE_QUERY_KEYS[i];
+        if (u.searchParams.has(k)) {
+          u.searchParams.delete(k);
+          changed = true;
+        }
+      }
+      return changed ? u.href : urlStr;
+    } catch (e) {
+      return urlStr;
     }
-    if (list.indexOf(url) === -1) {
-      list.push(url);
-      if (list.length > 40) list.shift();
+  }
+
+  function hasRangeHeaderInInit(input, init) {
+    try {
+      if (input && typeof Headers !== "undefined" && input.headers instanceof Headers) {
+        if (input.headers.has("range")) return true;
+      }
+      const hdrs = init && init.headers;
+      if (!hdrs) return false;
+      if (typeof Headers !== "undefined" && hdrs instanceof Headers) {
+        return hdrs.has("range");
+      }
+      if (Array.isArray(hdrs)) {
+        for (let i = 0; i < hdrs.length; i++) {
+          if (hdrs[i] && String(hdrs[i][0] || "").toLowerCase() === "range") return true;
+        }
+        return false;
+      }
+      if (typeof hdrs === "object") {
+        const keys = Object.keys(hdrs);
+        for (let i = 0; i < keys.length; i++) {
+          if (keys[i].toLowerCase() === "range") return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function decodeEfgHasAudio(urlStr) {
+    try {
+      const u = new URL(urlStr);
+      const efg = u.searchParams.get("efg");
+      if (!efg) return false;
+      const norm = efg.replace(/-/g, "+").replace(/_/g, "/");
+      const pad = norm.length % 4 === 0 ? norm : norm + "=".repeat(4 - (norm.length % 4));
+      const decoded = atob(pad).toLowerCase();
+      return decoded.indexOf("audio") !== -1 && decoded.indexOf("video") === -1;
+    } catch (e) {
+      return false;
     }
+  }
+
+  function isAudioOnlyMeta(meta) {
+    if (!meta) return false;
+    const ct = (meta.contentType || "").toLowerCase();
+    if (ct.startsWith("audio/")) return true;
+    const u = (meta.rawUrl || "").toLowerCase();
+    if (/(\.m4a|\.aac|\.mp3|\.ogg|\.opus|\.wav)(\?|$|#)/i.test(u)) return true;
+    if (/[?&](mime|mime_type)=audio/i.test(u)) return true;
+    if (/(?:\/|_|-)(audio|sound)(?:\/|_|-|\d|\.)/i.test(u)) return true;
+    if (decodeEfgHasAudio(meta.rawUrl || "")) return true;
+    return false;
+  }
+
+  function isExplicitMultiFileSegmentUrl(urlStr) {
+    const lower = (urlStr || "").toLowerCase();
+    if (/[?&](mime|mime_type)=video/i.test(lower)) return false;
+    return (
+      /(\.ts|\.m4s|\.m4a|\.aac|\.f4f|\.cmfv|\.cmfa|\.vtt)(\?|$|#)/i.test(lower) ||
+      /(?:\/|_|-)(init|header|seg|segment|chunk|frag|fragment|part|slice|media_)\d*\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
+      /\/(seg|chunk|frag)[-_]?\d+/i.test(lower) ||
+      /[?&](sq|seg|segment|part)=\d+/i.test(lower)
+    );
   }
 
   function trimMap(map, maxSize) {
@@ -48,27 +126,148 @@
     if (firstKey !== undefined) map.delete(firstKey);
   }
 
-  // 1. Hook window.fetch -> tag Response with exact final/request URL
+  function toUint8View(data) {
+    if (!data) return null;
+    if (data instanceof Uint8Array) return data;
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    if (ArrayBuffer.isView(data) && data.buffer) {
+      return new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
+    }
+    return null;
+  }
+
+  // Inspect actual container magic bytes / ISO-BMFF boxes to distinguish init segments,
+  // media fragments (.m4s / .ts / WebM clusters), and standalone containers with media payload.
+  function inspectBufferKind(data) {
+    const u8 = toUint8View(data);
+    if (!u8 || u8.byteLength < 8) return "unknown";
+    const len = u8.byteLength;
+
+    // 1. MPEG-TS (0x47 sync byte at 0 and 188)
+    if (u8[0] === 0x47 && (len < 189 || u8[188] === 0x47)) {
+      return "mpegts_segment";
+    }
+
+    // 2. WebM / Matroska
+    if (u8[0] === 0x1F && u8[1] === 0x43 && u8[2] === 0xB6 && u8[3] === 0x75) {
+      return "webm_media_segment";
+    }
+    if (u8[0] === 0x1A && u8[1] === 0x45 && u8[2] === 0xDF && u8[3] === 0xA3) {
+      let hasCluster = false;
+      const scanLim = Math.min(len - 4, 16384);
+      for (let i = 4; i <= scanLim; i++) {
+        if (u8[i] === 0x1F && u8[i + 1] === 0x43 && u8[i + 2] === 0xB6 && u8[i + 3] === 0x75) {
+          hasCluster = true;
+          break;
+        }
+      }
+      if (!hasCluster && len < 16384) return "webm_init_segment";
+      return "container_with_media";
+    }
+
+    // 3. ISO-BMFF (MP4 / fMP4) top-level box walk
+    let offset = 0;
+    let hasFtyp = false;
+    let hasMoov = false;
+    let hasStyp = false;
+    let hasMoof = false;
+    let hasMdat = false;
+    let mdatPayload = 0;
+    let boxesParsed = 0;
+
+    while (offset + 8 <= len && boxesParsed < 16) {
+      const size32 =
+        ((u8[offset] << 24) >>> 0) +
+        ((u8[offset + 1] << 16) | (u8[offset + 2] << 8) | u8[offset + 3]);
+      const c0 = u8[offset + 4];
+      const c1 = u8[offset + 5];
+      const c2 = u8[offset + 6];
+      const c3 = u8[offset + 7];
+      if (
+        c0 < 0x20 || c0 > 0x7E ||
+        c1 < 0x20 || c1 > 0x7E ||
+        c2 < 0x20 || c2 > 0x7E ||
+        c3 < 0x20 || c3 > 0x7E
+      ) {
+        break;
+      }
+      const type = String.fromCharCode(c0, c1, c2, c3);
+      boxesParsed++;
+      let boxSize = size32;
+      let headerSize = 8;
+      if (size32 === 1) {
+        if (offset + 16 > len) break;
+        const hi =
+          ((u8[offset + 8] << 24) >>> 0) +
+          ((u8[offset + 9] << 16) | (u8[offset + 10] << 8) | u8[offset + 11]);
+        const lo =
+          ((u8[offset + 12] << 24) >>> 0) +
+          ((u8[offset + 13] << 16) | (u8[offset + 14] << 8) | u8[offset + 15]);
+        boxSize = hi * 4294967296 + lo;
+        headerSize = 16;
+      } else if (size32 === 0) {
+        boxSize = len - offset;
+      }
+
+      if (type === "ftyp") hasFtyp = true;
+      else if (type === "moov") hasMoov = true;
+      else if (type === "styp") hasStyp = true;
+      else if (type === "moof") hasMoof = true;
+      else if (type === "mdat") {
+        hasMdat = true;
+        mdatPayload += Math.max(0, boxSize - headerSize);
+      }
+
+      if (boxSize < headerSize) break;
+      offset += boxSize;
+    }
+
+    if ((hasStyp || hasMoof) && !hasFtyp) return "fmp4_media_segment";
+    if (hasFtyp && hasMoov && (!hasMdat || mdatPayload <= 256)) return "fmp4_init_segment";
+    if (hasFtyp && hasMdat && mdatPayload > 256) return "container_with_media";
+    return "unknown";
+  }
+
+  function makeMeta(rawUrl, hadRangeHeader, isPartial206, contentType) {
+    if (!rawUrl) return null;
+    return {
+      rawUrl: rawUrl,
+      cleanUrl: stripRangeParams(rawUrl),
+      hadRangeRequest: !!(hadRangeHeader || hasRangeQueryParam(rawUrl)),
+      isPartial206: !!isPartial206,
+      contentType: contentType || ""
+    };
+  }
+
+  // 1. Hook window.fetch -> capture exact URL, Range header usage, 206 status, and Content-Type
   try {
     const origFetch = window.fetch;
     if (typeof origFetch === "function") {
       window.fetch = function (input, init) {
         let reqUrl = "";
+        let hadRangeHdr = false;
         try {
           if (typeof input === "string") {
             reqUrl = normalizeHttpUrl(input);
           } else if (input && typeof input.url === "string") {
             reqUrl = normalizeHttpUrl(input.url);
           }
+          hadRangeHdr = hasRangeHeaderInInit(input, init);
         } catch (e) {}
         const p = origFetch.apply(this, arguments);
         if (p && typeof p.then === "function") {
           p.then((resp) => {
             try {
-              if (resp) {
-                const finalUrl = normalizeHttpUrl(resp.url) || reqUrl;
-                if (finalUrl) responseToUrl.set(resp, finalUrl);
-              }
+              if (!resp) return;
+              const finalUrl = normalizeHttpUrl(resp.url) || reqUrl;
+              if (!finalUrl) return;
+              const is206 =
+                resp.status === 206 ||
+                !!(resp.headers && typeof resp.headers.get === "function" && resp.headers.get("content-range"));
+              const ct =
+                (resp.headers && typeof resp.headers.get === "function" && resp.headers.get("content-type")) || "";
+              const meta = makeMeta(finalUrl, hadRangeHdr, is206, ct);
+              if (meta) responseToMeta.set(resp, meta);
             } catch (e) {}
           }).catch(() => {});
         }
@@ -77,17 +276,26 @@
     }
   } catch (e) {}
 
-  // 2. Hook Response.prototype.blob / arrayBuffer / clone / body (ReadableStream)
+  // 2. Hook Response.prototype.blob / arrayBuffer / clone / body
   try {
     if (typeof Response !== "undefined" && Response.prototype) {
+      function getRespMeta(resp) {
+        const existing = responseToMeta.get(resp);
+        if (existing) return existing;
+        const u = normalizeHttpUrl(resp && resp.url);
+        if (!u) return null;
+        const ct = (resp.headers && typeof resp.headers.get === "function" && resp.headers.get("content-type")) || "";
+        return makeMeta(u, false, resp.status === 206, ct);
+      }
+
       const origBlob = Response.prototype.blob;
       if (typeof origBlob === "function") {
         Response.prototype.blob = function () {
-          const url = responseToUrl.get(this) || normalizeHttpUrl(this.url);
+          const meta = getRespMeta(this);
           const p = origBlob.apply(this, arguments);
-          if (url && p && typeof p.then === "function") {
+          if (meta && p && typeof p.then === "function") {
             p.then((b) => {
-              try { if (b) blobToUrl.set(b, url); } catch (e) {}
+              try { if (b) blobToMeta.set(b, meta); } catch (e) {}
             }).catch(() => {});
           }
           return p;
@@ -97,11 +305,11 @@
       const origAb = Response.prototype.arrayBuffer;
       if (typeof origAb === "function") {
         Response.prototype.arrayBuffer = function () {
-          const url = responseToUrl.get(this) || normalizeHttpUrl(this.url);
+          const meta = getRespMeta(this);
           const p = origAb.apply(this, arguments);
-          if (url && p && typeof p.then === "function") {
+          if (meta && p && typeof p.then === "function") {
             p.then((ab) => {
-              try { if (ab) bufferToUrl.set(ab, url); } catch (e) {}
+              try { if (ab) bufferToMeta.set(ab, meta); } catch (e) {}
             }).catch(() => {});
           }
           return p;
@@ -113,8 +321,8 @@
         Response.prototype.clone = function () {
           const cloned = origClone.apply(this, arguments);
           try {
-            const url = responseToUrl.get(this) || normalizeHttpUrl(this.url);
-            if (url && cloned) responseToUrl.set(cloned, url);
+            const meta = getRespMeta(this);
+            if (meta && cloned) responseToMeta.set(cloned, meta);
           } catch (e) {}
           return cloned;
         };
@@ -128,8 +336,8 @@
           get: function () {
             const stream = bodyDesc.get.call(this);
             try {
-              const url = responseToUrl.get(this) || normalizeHttpUrl(this.url);
-              if (url && stream) streamToUrl.set(stream, url);
+              const meta = getRespMeta(this);
+              if (meta && stream) streamToMeta.set(stream, meta);
             } catch (e) {}
             return stream;
           }
@@ -138,7 +346,7 @@
     }
   } catch (e) {}
 
-  // 3. Hook ReadableStream.prototype.getReader & ReadableStreamDefaultReader.prototype.read
+  // 3. Hook ReadableStream & Reader
   try {
     if (typeof ReadableStream !== "undefined" && ReadableStream.prototype) {
       const origGetReader = ReadableStream.prototype.getReader;
@@ -146,8 +354,8 @@
         ReadableStream.prototype.getReader = function () {
           const reader = origGetReader.apply(this, arguments);
           try {
-            const url = streamToUrl.get(this);
-            if (url && reader) readerToUrl.set(reader, url);
+            const meta = streamToMeta.get(this);
+            if (meta && reader) readerToMeta.set(reader, meta);
           } catch (e) {}
           return reader;
         };
@@ -157,13 +365,13 @@
       const origRead = ReadableStreamDefaultReader.prototype.read;
       if (typeof origRead === "function") {
         ReadableStreamDefaultReader.prototype.read = function () {
-          const url = readerToUrl.get(this);
+          const meta = readerToMeta.get(this);
           const p = origRead.apply(this, arguments);
-          if (url && p && typeof p.then === "function") {
+          if (meta && p && typeof p.then === "function") {
             p.then((res) => {
               try {
                 if (res && res.value && res.value.buffer) {
-                  bufferToUrl.set(res.value.buffer, url);
+                  bufferToMeta.set(res.value.buffer, meta);
                 }
               } catch (e) {}
             }).catch(() => {});
@@ -174,17 +382,28 @@
     }
   } catch (e) {}
 
-  // 4. Hook XMLHttpRequest.prototype.open & response getter
+  // 4. Hook XMLHttpRequest (open, setRequestHeader, response)
   try {
     if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype) {
       const origOpen = XMLHttpRequest.prototype.open;
       if (typeof origOpen === "function") {
         XMLHttpRequest.prototype.open = function (method, url) {
           try {
-            const abs = normalizeHttpUrl(url);
-            if (abs) xhrToUrl.set(this, abs);
+            xhrToInfo.set(this, { reqUrl: normalizeHttpUrl(url), hadRangeHeader: false });
           } catch (e) {}
           return origOpen.apply(this, arguments);
+        };
+      }
+      const origSetHdr = XMLHttpRequest.prototype.setRequestHeader;
+      if (typeof origSetHdr === "function") {
+        XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+          try {
+            if (name && String(name).toLowerCase() === "range") {
+              const info = xhrToInfo.get(this);
+              if (info) info.hadRangeHeader = true;
+            }
+          } catch (e) {}
+          return origSetHdr.apply(this, arguments);
         };
       }
       const respDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, "response");
@@ -196,12 +415,18 @@
             const val = respDesc.get.call(this);
             try {
               if (val && typeof val === "object") {
-                const url = normalizeHttpUrl(this.responseURL) || xhrToUrl.get(this);
-                if (url) {
-                  if (val instanceof Blob) {
-                    blobToUrl.set(val, url);
-                  } else if (val instanceof ArrayBuffer) {
-                    bufferToUrl.set(val, url);
+                const info = xhrToInfo.get(this);
+                const finalUrl = normalizeHttpUrl(this.responseURL) || (info && info.reqUrl) || "";
+                if (finalUrl) {
+                  const is206 =
+                    this.status === 206 ||
+                    !!(typeof this.getResponseHeader === "function" && this.getResponseHeader("Content-Range"));
+                  const ct =
+                    (typeof this.getResponseHeader === "function" && this.getResponseHeader("Content-Type")) || "";
+                  const meta = makeMeta(finalUrl, info && info.hadRangeHeader, is206, ct);
+                  if (meta) {
+                    if (val instanceof Blob) blobToMeta.set(val, meta);
+                    else if (val instanceof ArrayBuffer) bufferToMeta.set(val, meta);
                   }
                 }
               }
@@ -213,15 +438,15 @@
     }
   } catch (e) {}
 
-  // 5. Propagate URL through ArrayBuffer.prototype.slice, Blob.prototype.arrayBuffer, and new Blob(parts)
+  // 5. Propagate SourceMeta across ArrayBuffer.slice, Blob.arrayBuffer, and new Blob(parts)
   try {
     const origSlice = ArrayBuffer.prototype.slice;
     if (typeof origSlice === "function") {
       ArrayBuffer.prototype.slice = function () {
         const sliced = origSlice.apply(this, arguments);
         try {
-          const url = bufferToUrl.get(this);
-          if (url && sliced) bufferToUrl.set(sliced, url);
+          const meta = bufferToMeta.get(this);
+          if (meta && sliced) bufferToMeta.set(sliced, meta);
         } catch (e) {}
         return sliced;
       };
@@ -233,11 +458,11 @@
       const origBlobAb = Blob.prototype.arrayBuffer;
       if (typeof origBlobAb === "function") {
         Blob.prototype.arrayBuffer = function () {
-          const url = blobToUrl.get(this);
+          const meta = blobToMeta.get(this);
           const p = origBlobAb.apply(this, arguments);
-          if (url && p && typeof p.then === "function") {
+          if (meta && p && typeof p.then === "function") {
             p.then((ab) => {
-              try { if (ab) bufferToUrl.set(ab, url); } catch (e) {}
+              try { if (ab) bufferToMeta.set(ab, meta); } catch (e) {}
             }).catch(() => {});
           }
           return p;
@@ -251,12 +476,12 @@
             for (let i = 0; i < parts.length; i++) {
               const part = parts[i];
               if (!part || typeof part !== "object") continue;
-              const u =
-                blobToUrl.get(part) ||
-                bufferToUrl.get(part) ||
-                (part.buffer ? bufferToUrl.get(part.buffer) : "");
-              if (u) {
-                blobToUrl.set(b, u);
+              const meta =
+                blobToMeta.get(part) ||
+                bufferToMeta.get(part) ||
+                (part.buffer ? bufferToMeta.get(part.buffer) : null);
+              if (meta) {
+                blobToMeta.set(b, meta);
                 break;
               }
             }
@@ -269,7 +494,7 @@
     }
   } catch (e) {}
 
-  // 6. Hook URL.createObjectURL -> map blob: URL to exact source URL or MediaSource
+  // 6. Hook URL.createObjectURL -> map blob: URL to exact SourceMeta or MediaSource
   try {
     if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
       const origCreateObjectURL = URL.createObjectURL;
@@ -281,10 +506,10 @@
               blobUrlToMediaSource.set(blobUrl, obj);
               trimMap(blobUrlToMediaSource, 120);
             } else {
-              const srcUrl = blobToUrl.get(obj);
-              if (srcUrl) {
-                blobUrlToSourceUrl.set(blobUrl, srcUrl);
-                trimMap(blobUrlToSourceUrl, 120);
+              const meta = blobToMeta.get(obj);
+              if (meta) {
+                blobUrlToMeta.set(blobUrl, meta);
+                trimMap(blobUrlToMeta, 120);
               }
             }
           }
@@ -294,32 +519,108 @@
     }
   } catch (e) {}
 
-  // 7. Hook MediaSource.prototype.addSourceBuffer & SourceBuffer.prototype.appendBuffer
+  // 7. Hook MediaSource.prototype.addSourceBuffer & SourceBuffer.prototype.{appendBuffer, remove}
+  function classifySourceBufferRole(mimeType) {
+    const lower = String(mimeType || "").toLowerCase();
+    if (lower.startsWith("audio/")) return "audio";
+    if (lower.startsWith("video/")) {
+      const hasAudioCodec = /(mp4a|opus|vorbis|ac-3|ec-3|flac)/.test(lower);
+      return hasAudioCodec ? "muxed" : "video";
+    }
+    return "unknown";
+  }
+
   try {
     if (typeof MediaSource !== "undefined" && MediaSource.prototype) {
       const origAddSB = MediaSource.prototype.addSourceBuffer;
       if (typeof origAddSB === "function") {
-        MediaSource.prototype.addSourceBuffer = function () {
+        MediaSource.prototype.addSourceBuffer = function (mimeType) {
           const sb = origAddSB.apply(this, arguments);
           try {
-            if (sb) sourceBufferToMs.set(sb, this);
+            if (sb) {
+              const role = classifySourceBufferRole(mimeType);
+              sbToState.set(sb, {
+                ms: this,
+                role: role,
+                mimeType: String(mimeType || ""),
+                entries: [],
+                pendingReset: false
+              });
+              let set = msToSourceBuffers.get(this);
+              if (!set) {
+                set = new Set();
+                msToSourceBuffers.set(this, set);
+              }
+              set.add(sb);
+            }
           } catch (e) {}
           return sb;
         };
       }
+      const origRemoveSB = MediaSource.prototype.removeSourceBuffer;
+      if (typeof origRemoveSB === "function") {
+        MediaSource.prototype.removeSourceBuffer = function (sb) {
+          try {
+            const set = msToSourceBuffers.get(this);
+            if (set && sb) set.delete(sb);
+          } catch (e) {}
+          return origRemoveSB.apply(this, arguments);
+        };
+      }
     }
+
     if (typeof SourceBuffer !== "undefined" && SourceBuffer.prototype) {
+      const origRemove = SourceBuffer.prototype.remove;
+      if (typeof origRemove === "function") {
+        SourceBuffer.prototype.remove = function (start, end) {
+          try {
+            const st = sbToState.get(this);
+            if (st && typeof start === "number" && start <= 0.5) {
+              st.pendingReset = true;
+            }
+          } catch (e) {}
+          return origRemove.apply(this, arguments);
+        };
+      }
+
       const origAppend = SourceBuffer.prototype.appendBuffer;
       if (typeof origAppend === "function") {
         SourceBuffer.prototype.appendBuffer = function (data) {
           try {
-            const ms = sourceBufferToMs.get(this);
-            if (ms && data && typeof data === "object") {
-              const url =
-                bufferToUrl.get(data) ||
-                (data.buffer ? bufferToUrl.get(data.buffer) : "");
-              if (url) {
-                recordMediaSourceUrl(ms, url);
+            const st = sbToState.get(this);
+            if (st && data && typeof data === "object") {
+              const meta =
+                bufferToMeta.get(data) ||
+                (data.buffer ? bufferToMeta.get(data.buffer) : null);
+              const bufferKind = inspectBufferKind(data);
+
+              // If the SourceBuffer was cleared from 0 and a brand-new stream/init arrives, drop stale clip entries
+              if (
+                st.pendingReset &&
+                (bufferKind === "fmp4_init_segment" ||
+                  bufferKind === "webm_init_segment" ||
+                  bufferKind === "container_with_media")
+              ) {
+                const lastClean = st.entries.length > 0 ? st.entries[st.entries.length - 1].cleanUrl : "";
+                if (!meta || meta.cleanUrl !== lastClean) {
+                  st.entries = [];
+                }
+                st.pendingReset = false;
+              }
+
+              if (meta && meta.rawUrl) {
+                st.entries.push({
+                  rawUrl: meta.rawUrl,
+                  cleanUrl: meta.cleanUrl,
+                  hadRangeRequest: meta.hadRangeRequest,
+                  isPartial206: meta.isPartial206,
+                  contentType: meta.contentType,
+                  bufferKind: bufferKind,
+                  byteLength: data.byteLength || 0
+                });
+                if (st.entries.length > 160) {
+                  st.entries.splice(0, st.entries.length - 160);
+                }
               }
             }
           } catch (e) {}
@@ -329,80 +630,164 @@
     }
   } catch (e) {}
 
-  // 8. Synchronous query bridge from content.js via CustomEvent on the exact <video> element
-  function stripRangeParams(urlStr) {
-    try {
-      const u = new URL(urlStr);
-      let changed = false;
-      for (const p of ["range", "bytestart", "byteend"]) {
-        if (u.searchParams.has(p)) {
-          u.searchParams.delete(p);
-          changed = true;
-        }
+  // Analyze recorded entries for a single logical track (video or audio) and determine whether
+  // it is a Single-File Progressive/Byte-Ranged Track vs a Multi-File Segmented Stream.
+  function analyzeTrackEntries(entries) {
+    const result = { directUrl: "", rawDirectUrl: "", segmentUrls: [] };
+    if (!entries || entries.length === 0) return result;
+
+    // Group by cleanUrl in chronological order
+    const cleanOrder = [];
+    const byClean = new Map();
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (!e || !e.cleanUrl) continue;
+      let grp = byClean.get(e.cleanUrl);
+      if (!grp) {
+        grp = {
+          cleanUrl: e.cleanUrl,
+          latestRawUrl: e.rawUrl,
+          rawUrls: [],
+          anyRange: false,
+          anyContainerMedia: false,
+          onlyInitOrSegmentKinds: true,
+          explicitSegmentName: isExplicitMultiFileSegmentUrl(e.cleanUrl)
+        };
+        byClean.set(e.cleanUrl, grp);
+        cleanOrder.push(grp);
       }
-      return changed ? u.href : urlStr;
-    } catch (e) {
-      return urlStr;
+      grp.latestRawUrl = e.rawUrl;
+      if (grp.rawUrls.indexOf(e.rawUrl) === -1 && grp.rawUrls.length < 40) {
+        grp.rawUrls.push(e.rawUrl);
+      }
+      if (e.hadRangeRequest || e.isPartial206) grp.anyRange = true;
+      if (e.bufferKind === "container_with_media") grp.anyContainerMedia = true;
+      if (
+        e.bufferKind !== "fmp4_init_segment" &&
+        e.bufferKind !== "fmp4_media_segment" &&
+        e.bufferKind !== "mpegts_segment" &&
+        e.bufferKind !== "webm_init_segment" &&
+        e.bufferKind !== "webm_media_segment"
+      ) {
+        grp.onlyInitOrSegmentKinds = false;
+      }
     }
+
+    if (cleanOrder.length === 0) return result;
+
+    // Case 1: Byte-ranged single-file track (e.g. Instagram/FB Reels, YouTube, Reddit/Vimeo single-file DASH)
+    // Even if recycled across clips without sb.remove(), the LATEST byte-ranged non-segment cleanUrl is the active clip's full track!
+    for (let i = cleanOrder.length - 1; i >= 0; i--) {
+      const g = cleanOrder[i];
+      if (g.anyRange && !g.explicitSegmentName) {
+        result.directUrl = g.cleanUrl;
+        result.rawDirectUrl = g.latestRawUrl;
+        return result;
+      }
+    }
+
+    // Case 2: Single progressive container file (1 cleanUrl containing media payload, not an init/chunk segment)
+    if (cleanOrder.length === 1) {
+      const only = cleanOrder[0];
+      if (!only.explicitSegmentName && (only.anyContainerMedia || !only.onlyInitOrSegmentKinds)) {
+        result.directUrl = only.cleanUrl;
+        result.rawDirectUrl = only.latestRawUrl;
+        return result;
+      }
+    }
+
+    // Case 3: Multi-file segmented stream (HLS / DASH / JSON-segmented fMP4 or MPEG-TS)
+    // Collect ordered raw segment URLs for the latest clip generation (resetting at the latest init segment!)
+    let startIdx = 0;
+    for (let i = entries.length - 1; i >= 1; i--) {
+      const bk = entries[i].bufferKind;
+      if (bk === "fmp4_init_segment" || bk === "webm_init_segment") {
+        startIdx = i;
+        break;
+      }
+    }
+    for (let i = startIdx; i < entries.length; i++) {
+      const u = entries[i].rawUrl;
+      if (u && result.segmentUrls.indexOf(u) === -1 && result.segmentUrls.length < 160) {
+        result.segmentUrls.push(u);
+      }
+    }
+    return result;
   }
 
-  function isSegmentUrl(u) {
-    const lower = (u || "").toLowerCase();
-    return /(\.ts|\.m4s|\.m4a|\.aac|\.cmfv|\.cmfa|\.vtt)(\?|$|#)/i.test(lower);
-  }
-
-  function isAudioOnlyUrl(u) {
-    const lower = (u || "").toLowerCase();
-    return /(\.m4a|\.aac|\.mp3|\.ogg|\.opus)(\?|$|#)/i.test(lower) ||
-      /[?&](mime|mime_type)=audio/i.test(lower) ||
-      /[/_-](audio|sound)[/_.-]/i.test(lower);
-  }
-
+  // 8. Synchronous query bridge from content.js via CustomEvent on the exact <video> element
   document.addEventListener("__brow_resolve_video__", (ev) => {
     const video = ev.target;
     if (!video || video.tagName !== "VIDEO") return;
     try {
       const src = video.currentSrc || video.src || "";
-      let directUrl = "";
-      const segmentUrls = [];
+      let directVideoUrl = "";
+      let directAudioUrl = "";
+      let videoSegmentUrls = [];
+      let audioSegmentUrls = [];
 
       // Case A: Direct Blob created from fetch/XHR -> URL.createObjectURL(blob)
-      if (src.startsWith("blob:") && blobUrlToSourceUrl.has(src)) {
-        directUrl = stripRangeParams(blobUrlToSourceUrl.get(src));
-      }
-
-      // Case B: MediaSource attached via URL.createObjectURL(ms) or video.srcObject
-      const ms = (src.startsWith("blob:") ? blobUrlToMediaSource.get(src) : null) ||
-        (typeof MediaSource !== "undefined" && video.srcObject instanceof MediaSource ? video.srcObject : null);
-
-      if (ms) {
-        const urls = mediaSourceToUrls.get(ms) || [];
-        for (let i = urls.length - 1; i >= 0; i--) {
-          const rawU = urls[i];
-          if (!rawU || isAudioOnlyUrl(rawU)) continue;
-          const cleanU = stripRangeParams(rawU);
-          if (isSegmentUrl(cleanU)) {
-            if (segmentUrls.indexOf(cleanU) === -1 && segmentUrls.length < 8) {
-              segmentUrls.push(cleanU);
-            }
-          } else if (!directUrl) {
-            directUrl = cleanU;
-          }
+      if (src.startsWith("blob:") && blobUrlToMeta.has(src)) {
+        const meta = blobUrlToMeta.get(src);
+        if (meta && !isAudioOnlyMeta(meta) && !isExplicitMultiFileSegmentUrl(meta.cleanUrl)) {
+          directVideoUrl = meta.cleanUrl;
         }
       }
 
+      // Case B: MediaSource attached via URL.createObjectURL(ms) or video.srcObject
+      const ms =
+        (src.startsWith("blob:") ? blobUrlToMediaSource.get(src) : null) ||
+        (typeof MediaSource !== "undefined" && video.srcObject instanceof MediaSource ? video.srcObject : null);
+
+      if (ms) {
+        const sbs = msToSourceBuffers.get(ms);
+        const videoEntries = [];
+        const audioEntries = [];
+        if (sbs) {
+          sbs.forEach((sb) => {
+            const st = sbToState.get(sb);
+            if (!st || !st.entries.length) return;
+            for (let i = 0; i < st.entries.length; i++) {
+              const entry = st.entries[i];
+              if (st.role === "audio" || isAudioOnlyMeta(entry)) {
+                audioEntries.push(entry);
+              } else {
+                videoEntries.push(entry);
+              }
+            }
+          });
+        }
+
+        const vAnalysis = analyzeTrackEntries(videoEntries);
+        const aAnalysis = analyzeTrackEntries(audioEntries);
+
+        if (vAnalysis.directUrl) {
+          directVideoUrl = vAnalysis.directUrl;
+        }
+        if (aAnalysis.directUrl && aAnalysis.directUrl !== directVideoUrl) {
+          directAudioUrl = aAnalysis.directUrl;
+        }
+        videoSegmentUrls = vAnalysis.segmentUrls;
+        audioSegmentUrls = aAnalysis.segmentUrls;
+      }
+
       // Case C: Live JS player attached directly to this <video> (e.g. hls.js instance)
-      if (!directUrl) {
+      if (!directVideoUrl) {
         const hlsInst = video.hls || video._hls || video.hlsPlayer;
         const hlsUrl = hlsInst && (hlsInst.url || (hlsInst.config && hlsInst.config.url));
         if (typeof hlsUrl === "string" && hlsUrl.startsWith("http")) {
-          directUrl = hlsUrl;
+          directVideoUrl = hlsUrl;
         }
       }
 
       video.setAttribute(
         "data-brow-resolved-media",
-        JSON.stringify({ directUrl: directUrl, segmentUrls: segmentUrls })
+        JSON.stringify({
+          directUrl: directVideoUrl,
+          audioUrl: directAudioUrl,
+          segmentUrls: videoSegmentUrls,
+          audioSegmentUrls: audioSegmentUrls
+        })
       );
     } catch (e) {}
   }, true);

@@ -305,7 +305,7 @@ function stripRangeQueryParams(urlStr) {
   try {
     const u = new URL(urlStr);
     let changed = false;
-    for (const p of ["range", "bytestart", "byteend"]) {
+    for (const p of ["range", "bytestart", "byteend", "bytes"]) {
       if (u.searchParams.has(p)) {
         u.searchParams.delete(p);
         changed = true;
@@ -317,6 +317,31 @@ function stripRangeQueryParams(urlStr) {
   }
 }
 
+function decodeEfgIsAudioOnly(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    const efg = u.searchParams.get("efg");
+    if (!efg) return false;
+    const norm = efg.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = norm.length % 4 === 0 ? norm : norm + "=".repeat(4 - (norm.length % 4));
+    const decoded = atob(pad).toLowerCase();
+    return decoded.indexOf("audio") !== -1 && decoded.indexOf("video") === -1;
+  } catch (e) {
+    return false;
+  }
+}
+
+function isAudioOnlyMediaUrl(urlStr, contentType = "") {
+  const lowerUrl = (urlStr || "").toLowerCase();
+  const lowerCt = (contentType || "").toLowerCase();
+  if (lowerCt.startsWith("audio/")) return true;
+  if (/(\.m4a|\.aac|\.mp3|\.ogg|\.opus|\.wav)(\?|$|#)/i.test(lowerUrl)) return true;
+  if (/[?&](mime|mime_type)=audio/i.test(lowerUrl)) return true;
+  if (/(?:\/|_|-)(audio|sound)(?:\/|_|-|\d|\.)/i.test(lowerUrl)) return true;
+  if (decodeEfgIsAudioOnly(urlStr || "")) return true;
+  return false;
+}
+
 function isMediaSegmentUrl(urlStr) {
   const lower = (urlStr || "").toLowerCase();
   // Allow full video URLs that carry mime=video (e.g. videoplayback?mime=video/mp4&range=...) — we strip range params instead of dropping!
@@ -324,9 +349,9 @@ function isMediaSegmentUrl(urlStr) {
   if (hasExplicitVideoMime) return false;
   return (
     /(\.ts|\.m4s|\.m4a|\.f4f|\.cmfv|\.cmfa)(\?|$|#)/i.test(lower) ||
-    /(\/|_|-)(init|seg|segment|chunk|frag|fragment|part|slice|media_)\d*\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
+    /(\/|_|-)(init|header|seg|segment|chunk|frag|fragment|part|slice|media_)\d*\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
     /\/(seg|chunk|frag)[-_]?\d+/i.test(lower) && /\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
-    /[?&](sq|seg)=/i.test(lower) && !/\.m3u8(\?|$|#)/i.test(lower)
+    /[?&](sq|seg|segment|part)=\d+/i.test(lower) && !/\.m3u8(\?|$|#)/i.test(lower)
   );
 }
 
@@ -339,8 +364,8 @@ function classifyMediaUrl(urlStr, contentType, resourceType = "", effectiveSize 
   const lowerUrl = (urlStr || "").toLowerCase();
   const lowerCt = (contentType || "").toLowerCase();
 
-  // Never treat individual streaming chunks / init segments as standalone downloadable videos
-  if (isMediaSegmentUrl(lowerUrl)) {
+  // Never treat audio-only tracks or individual streaming chunks / init segments as standalone downloadable videos
+  if (isAudioOnlyMediaUrl(urlStr, contentType) || isMediaSegmentUrl(lowerUrl)) {
     return null;
   }
 
@@ -382,7 +407,7 @@ function classifyMediaUrl(urlStr, contentType, resourceType = "", effectiveSize 
 const tabThumbnails = new Map(); // tabId -> thumbnailUrl
 
 function isAudioOnlyPlaylist(urlStr) {
-  return /(\/audio[\/_\-.]|[_\-.]audio[_\-.]|audio\.m3u8|\/a\d+\.m3u8)/i.test(urlStr || "");
+  return isAudioOnlyMediaUrl(urlStr, "") || /(\/audio[\/_\-.]|[_\-.]audio[_\-.]|audio\.m3u8|\/a\d+\.m3u8)/i.test(urlStr || "");
 }
 
 function isLikelyMasterPlaylist(urlStr) {
@@ -504,22 +529,40 @@ function extractUrlDirPrefixes(urlStr) {
   return prefixes;
 }
 
+function getUrlPathDepth(urlStr) {
+  try {
+    return new URL(urlStr).pathname.split("/").filter(Boolean).length;
+  } catch (e) {
+    return 99;
+  }
+}
+
 function resolveBestStreamForVideo(tabId, frameId, msg) {
-  // 0. Exact object-identity bound URL from page_hook.js (100% immune to feed preloading)
+  const cleanBoundAudio =
+    (msg && msg.boundAudioUrl && msg.boundAudioUrl.startsWith("http"))
+      ? stripRangeQueryParams(msg.boundAudioUrl)
+      : "";
+  const boundSegs = (msg && Array.isArray(msg.boundSegmentUrls)) ? msg.boundSegmentUrls : [];
+  const boundAudioSegs = (msg && Array.isArray(msg.boundAudioSegmentUrls)) ? msg.boundAudioSegmentUrls : [];
+
+  // 0. Exact object-identity bound single-file video URL from page_hook.js (100% immune to feed preloading)
   if (msg && msg.boundVideoUrl && msg.boundVideoUrl.startsWith("http")) {
     const cleanBound = stripRangeQueryParams(msg.boundVideoUrl);
-    const ct = recentContentTypes.get(cleanBound) || recentContentTypes.get(msg.boundVideoUrl) || "";
-    const hdrs = recentHeaders.get(cleanBound) || recentHeaders.get(msg.boundVideoUrl) || {};
-    return {
-      url: cleanBound,
-      kind: classifyMediaUrl(cleanBound, ct) || "VIDEO",
-      contentType: ct,
-      sizeBytes: -1,
-      pageUrl: msg.pageUrl || hdrs.Referer || hdrs.referer || "",
-      headers: hdrs,
-      qualityLabel: msg.qualityLabel || "",
-      thumbnailUrl: msg.poster || ""
-    };
+    if (!isAudioOnlyMediaUrl(cleanBound, recentContentTypes.get(cleanBound) || "")) {
+      const ct = recentContentTypes.get(cleanBound) || recentContentTypes.get(msg.boundVideoUrl) || "";
+      const hdrs = recentHeaders.get(cleanBound) || recentHeaders.get(msg.boundVideoUrl) || {};
+      return {
+        url: cleanBound,
+        audioUrl: cleanBoundAudio && cleanBoundAudio !== cleanBound ? cleanBoundAudio : "",
+        kind: classifyMediaUrl(cleanBound, ct) || "VIDEO",
+        contentType: ct,
+        sizeBytes: -1,
+        pageUrl: msg.pageUrl || hdrs.Referer || hdrs.referer || "",
+        headers: hdrs,
+        qualityLabel: msg.qualityLabel || "",
+        thumbnailUrl: msg.poster || ""
+      };
+    }
   }
 
   const tabCandidates = (tabId >= 0 ? tabRecentMedia.get(tabId) : null) || [];
@@ -527,27 +570,63 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
   const seenCandidateUrls = new Set();
   const candidates = [];
   for (const c of tabCandidates) {
-    if (c && c.url && !seenCandidateUrls.has(c.url)) {
+    if (c && c.url && !seenCandidateUrls.has(c.url) && !isAudioOnlyMediaUrl(c.url, c.contentType)) {
       seenCandidateUrls.add(c.url);
       candidates.push(c);
     }
   }
   for (const c of globalRecentMedia) {
-    if (c && c.url && !seenCandidateUrls.has(c.url)) {
+    if (c && c.url && !seenCandidateUrls.has(c.url) && !isAudioOnlyMediaUrl(c.url, c.contentType)) {
       seenCandidateUrls.add(c.url);
       candidates.push(c);
     }
   }
 
+  // Extract exact directory prefixes & ID tokens from the MSE segments actually feeding THIS <video>
+  const boundPrefixes = [];
+  const boundPrefixSet = new Set();
+  const boundSegTokens = new Set();
+  let minSegDepth = 99;
+  for (const segUrl of boundSegs) {
+    const d = getUrlPathDepth(segUrl);
+    if (d < minSegDepth) minSegDepth = d;
+    for (const p of extractUrlDirPrefixes(segUrl)) {
+      const lp = p.toLowerCase();
+      if (!boundPrefixSet.has(lp)) {
+        boundPrefixSet.add(lp);
+        boundPrefixes.push(lp);
+      }
+    }
+    for (const t of extractIdTokens(segUrl)) boundSegTokens.add(t);
+  }
+
   if (candidates.length === 0) {
+    if (boundSegs.length >= 2) {
+      const firstSeg = boundSegs[0];
+      const hdrs = recentHeaders.get(firstSeg) || {};
+      return {
+        url: firstSeg,
+        audioUrl: cleanBoundAudio,
+        videoSegmentUrls: boundSegs,
+        audioSegmentUrls: boundAudioSegs,
+        kind: "VIDEO",
+        contentType: recentContentTypes.get(firstSeg) || "",
+        sizeBytes: -1,
+        pageUrl: msg.pageUrl || hdrs.Referer || hdrs.referer || "",
+        headers: hdrs,
+        qualityLabel: msg.qualityLabel || "",
+        thumbnailUrl: msg.poster || ""
+      };
+    }
     const fallback =
       (tabId >= 0 ? frameLatestMedia.get(`${tabId}:${frameId}`) : null) ||
       (tabId >= 0 ? tabLatestMedia.get(tabId) : null);
-    if (fallback && fallback.url) return fallback;
-    if (msg && msg.perfHintUrl && msg.perfHintUrl.startsWith("http")) {
+    if (fallback && fallback.url && !isAudioOnlyMediaUrl(fallback.url, fallback.contentType)) return fallback;
+    if (msg && msg.perfHintUrl && msg.perfHintUrl.startsWith("http") && !isAudioOnlyMediaUrl(msg.perfHintUrl, "")) {
       const ct = recentContentTypes.get(msg.perfHintUrl) || "";
       return {
         url: msg.perfHintUrl,
+        audioUrl: cleanBoundAudio,
         kind: classifyMediaUrl(msg.perfHintUrl, ct) || "VIDEO",
         contentType: ct,
         sizeBytes: -1,
@@ -558,15 +637,6 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
       };
     }
     return null;
-  }
-
-  // Extract exact directory prefixes & ID tokens from the MSE segments actually feeding THIS <video>
-  const boundSegs = (msg && Array.isArray(msg.boundSegmentUrls)) ? msg.boundSegmentUrls : [];
-  const boundPrefixes = new Set();
-  const boundSegTokens = new Set();
-  for (const segUrl of boundSegs) {
-    for (const p of extractUrlDirPrefixes(segUrl)) boundPrefixes.add(p.toLowerCase());
-    for (const t of extractIdTokens(segUrl)) boundSegTokens.add(t);
   }
 
   const hintTokens = new Set([
@@ -580,17 +650,24 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
 
   let best = candidates[0];
   let bestScore = -1e9;
+  let bestMatchedSegments = false;
 
   for (let i = 0; i < candidates.length; i++) {
     const rec = candidates[i];
     const lowerUrl = (rec.url || "").toLowerCase();
     let score = 0;
+    let matchedSegs = false;
 
     // 1. Exact MSE SourceBuffer segment -> manifest correlation (strongest possible signal!)
-    if (boundPrefixes.size > 0) {
+    if (boundPrefixes.length > 0) {
       for (const pref of boundPrefixes) {
         if (lowerUrl.startsWith(pref)) {
           score += 5000;
+          matchedSegs = true;
+          // Prefer parent-directory master playlist over deeper child variant playlist (e.g. /video123/master.m3u8 > /video123/1080p/index.m3u8)
+          if ((rec.kind === "HLS" || rec.kind === "DASH") && getUrlPathDepth(rec.url) < minSegDepth) {
+            score += 220;
+          }
           break;
         }
       }
@@ -603,7 +680,10 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
           if (segTokenHits >= 2) break;
         }
       }
-      score += segTokenHits * 2200;
+      if (segTokenHits > 0) {
+        score += segTokenHits * 2200;
+        matchedSegs = true;
+      }
     }
 
     // 2. Exact ID token match between poster/card/page URL and stream URL
@@ -621,11 +701,13 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
       score += 40;
     }
 
-    // 4. Master HLS preference over child variant playlists
+    // 4. Master HLS / DASH preference over child variant playlists
     if (rec.kind === "HLS" && isLikelyMasterPlaylist(rec.url)) {
-      score += 80;
+      score += 120;
     } else if (rec.kind === "HLS" && isLikelyChildVariantPlaylist(rec.url)) {
       score -= 40;
+    } else if (rec.kind === "DASH") {
+      score += 100;
     }
 
     // 5. Timestamp proximity to when THIS specific <video> started loading (loadstart)
@@ -644,7 +726,33 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
     if (score > bestScore) {
       bestScore = score;
       best = rec;
+      bestMatchedSegments = matchedSegs;
     }
+  }
+
+  // If page_hook captured multi-segment MSE buffers for THIS <video>, and NO manifest in candidates
+  // matched those segments (e.g. site embedded segment URLs in GraphQL/JSON without .m3u8/.mpd),
+  // NEVER return an unrelated video from candidates — return the exact MSE segment streams!
+  if (boundSegs.length >= 2 && !bestMatchedSegments && bestScore < 1000) {
+    const firstSeg = boundSegs[0];
+    const hdrs = recentHeaders.get(firstSeg) || {};
+    return {
+      url: firstSeg,
+      audioUrl: cleanBoundAudio,
+      videoSegmentUrls: boundSegs,
+      audioSegmentUrls: boundAudioSegs,
+      kind: "VIDEO",
+      contentType: recentContentTypes.get(firstSeg) || "",
+      sizeBytes: -1,
+      pageUrl: msg.pageUrl || hdrs.Referer || hdrs.referer || "",
+      headers: hdrs,
+      qualityLabel: msg.qualityLabel || "",
+      thumbnailUrl: msg.poster || ""
+    };
+  }
+
+  if (cleanBoundAudio && best && !best.audioUrl && best.url !== cleanBoundAudio) {
+    return Object.assign({}, best, { audioUrl: cleanBoundAudio });
   }
   return best;
 }
@@ -761,7 +869,11 @@ browser.webRequest.onBeforeSendHeaders.addListener(
       }
       if (Object.keys(captured).length > 0) {
         recentHeaders.set(url, captured);
-        if (recentHeaders.size > 300) {
+        const cleanReqUrl = stripRangeQueryParams(url);
+        if (cleanReqUrl !== url) {
+          recentHeaders.set(cleanReqUrl, captured);
+        }
+        while (recentHeaders.size > 400) {
           const firstKey = recentHeaders.keys().next().value;
           recentHeaders.delete(firstKey);
         }
@@ -902,17 +1014,26 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     const isPlaylist = msg.type === "addToPlaylistRequest";
     const nativeType = isPlaylist ? "addToPlaylistRequest" : "directDownloadRequest";
     const notFoundType = isPlaylist ? "addToPlaylistNotFound" : "directDownloadNotFound";
-    const directUrl = (msg.url && (msg.url.startsWith("http://") || msg.url.startsWith("https://"))) ? msg.url : "";
+    const rawDirect = (msg.url && (msg.url.startsWith("http://") || msg.url.startsWith("https://"))) ? msg.url : "";
+    const cleanDirect = rawDirect ? stripRangeQueryParams(rawDirect) : "";
+    const directCt = cleanDirect ? (recentContentTypes.get(cleanDirect) || recentContentTypes.get(rawDirect) || "") : "";
+    const validDirect = cleanDirect && !isAudioOnlyMediaUrl(cleanDirect, directCt) && !isMediaSegmentUrl(cleanDirect)
+      ? cleanDirect
+      : "";
+    const cleanAudio =
+      (msg.boundAudioUrl && (msg.boundAudioUrl.startsWith("http://") || msg.boundAudioUrl.startsWith("https://")))
+        ? stripRangeQueryParams(msg.boundAudioUrl)
+        : "";
     const resolvedThumb = msg.poster || (tabId >= 0 ? tabThumbnails.get(tabId) : "") || "";
-    if (directUrl) {
-      const ct = recentContentTypes.get(directUrl) || "";
-      const kind = classifyMediaUrl(directUrl, ct) || "VIDEO";
-      const hdrs = recentHeaders.get(directUrl) || {};
+    if (validDirect) {
+      const kind = classifyMediaUrl(validDirect, directCt) || "VIDEO";
+      const hdrs = recentHeaders.get(validDirect) || recentHeaders.get(rawDirect) || {};
       postToNative({
         type: nativeType,
-        url: directUrl,
+        url: validDirect,
+        audioUrl: cleanAudio && cleanAudio !== validDirect ? cleanAudio : "",
         kind: kind,
-        contentType: ct,
+        contentType: directCt,
         sizeBytes: -1,
         pageUrl: msg.pageUrl || senderUrl || hdrs.Referer || "",
         headers: hdrs,
@@ -921,12 +1042,15 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         title: msg.title || ""
       });
     } else {
-      // Blob/MSE player: correlate the specific video element against recent captured streams
+      // Blob/MSE player: correlate the specific video element against exact bound tracks or recent captured manifests
       const matched = resolveBestStreamForVideo(tabId, frameId, msg);
       if (matched && matched.url) {
         postToNative({
           type: nativeType,
           url: matched.url,
+          audioUrl: matched.audioUrl || "",
+          videoSegmentUrls: matched.videoSegmentUrls || [],
+          audioSegmentUrls: matched.audioSegmentUrls || [],
           kind: matched.kind || "HLS",
           contentType: matched.contentType || "",
           sizeBytes: matched.sizeBytes || -1,

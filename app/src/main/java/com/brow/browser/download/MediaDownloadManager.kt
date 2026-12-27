@@ -333,6 +333,205 @@ class MediaDownloadManager(
         }
     }
 
+    private suspend fun downloadSingleUrlToFile(
+        url: String,
+        headers: Map<String, String>,
+        destFile: File,
+        startTimeMs: Long,
+        onProgress: ((copiedBytes: Long, totalBytes: Long, speedMbps: Double) -> Unit)? = null
+    ): Long {
+        // 1. Probe file size & Range support for 6-part parallel turbo download
+        var contentLength = -1L
+        var supportsRanges = false
+        var shouldFallbackToBrowserFetch = false
+        try {
+            val headReq = buildRequest(url, headers).newBuilder().head().build()
+            http.newCall(headReq).execute().use { headResp ->
+                if (headResp.isSuccessful) {
+                    val ct = headResp.header("Content-Type")?.lowercase() ?: ""
+                    if (!isErrorContentType(ct)) {
+                        contentLength = headResp.header("Content-Length")?.toLongOrNull() ?: -1L
+                        supportsRanges = headResp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
+                    }
+                } else if (headResp.code == 401 || headResp.code == 403 || headResp.code == 451) {
+                    shouldFallbackToBrowserFetch = true
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val engine = geckoProvider()
+        val referer = headers.entries.firstOrNull { it.key.equals("referer", ignoreCase = true) }?.value
+
+        suspend fun fetchViaGeckoFallback(): Long {
+            if (!engine.isBrowserFetchAvailable()) {
+                throw IllegalStateException("HTTP 403 (browser fetch unavailable)")
+            }
+            val res = engine.fetchBytesViaBrowser(url, referer)
+            val bytes = res.getOrElse { throw (it as? Exception ?: IllegalStateException(it.message ?: "Browser fetch failed")) }
+            if (bytes.isEmpty() || looksLikeHtmlOrErrorBytes(bytes)) {
+                throw CorruptDownloadException("Server returned an error page instead of video")
+            }
+            destFile.writeBytes(bytes)
+            val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000.0).coerceAtLeast(0.2)
+            val speedMbps = (bytes.size / (1024.0 * 1024.0)) / elapsedSec
+            onProgress?.invoke(bytes.size.toLong(), bytes.size.toLong(), speedMbps)
+            return bytes.size.toLong()
+        }
+
+        if (shouldFallbackToBrowserFetch && engine.isBrowserFetchAvailable()) {
+            try {
+                return fetchViaGeckoFallback()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Fall through to normal GET attempt below in case HEAD alone was rejected by CDN
+            }
+        }
+
+        try {
+            if (supportsRanges && contentLength > 4L * 1024L * 1024L) {
+                val parts = 6
+                val chunkSize = contentLength / parts
+                val downloadedBytes = java.util.concurrent.atomic.AtomicLong(0L)
+                java.io.RandomAccessFile(destFile, "rw").use { it.setLength(contentLength) }
+
+                coroutineScope {
+                    (0 until parts).map { partIdx ->
+                        async(Dispatchers.IO) {
+                            val rangeStart = partIdx * chunkSize
+                            val rangeEnd = if (partIdx == parts - 1) contentLength - 1 else (rangeStart + chunkSize - 1)
+                            var writtenInPart = 0L
+                            var lastErr: Exception? = null
+                            val maxPartRetries = 4
+
+                            for (attempt in 1..maxPartRetries) {
+                                val curStart = rangeStart + writtenInPart
+                                if (curStart > rangeEnd) break
+                                try {
+                                    val partReq = buildRequest(url, headers).newBuilder()
+                                        .header("Range", "bytes=$curStart-$rangeEnd")
+                                        .build()
+                                    http.newCall(partReq).execute().use { resp ->
+                                        if (!resp.isSuccessful && resp.code != 206) {
+                                            throw IllegalStateException("Range HTTP ${resp.code}")
+                                        }
+                                        val ct = resp.header("Content-Type")?.lowercase() ?: ""
+                                        if (isErrorContentType(ct)) {
+                                            throw CorruptDownloadException("Server returned an error page instead of video")
+                                        }
+                                        val body = resp.body ?: throw IllegalStateException("Empty range body")
+                                        java.io.RandomAccessFile(destFile, "rw").use { raf ->
+                                            raf.seek(curStart)
+                                            body.byteStream().use { input ->
+                                                val buf = ByteArray(64 * 1024)
+                                                var read: Int
+                                                while (input.read(buf).also { read = it } != -1) {
+                                                    raf.write(buf, 0, read)
+                                                    writtenInPart += read
+                                                    val totalDone = downloadedBytes.addAndGet(read.toLong())
+                                                    val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000.0).coerceAtLeast(0.2)
+                                                    val speedMbps = (totalDone / (1024.0 * 1024.0)) / elapsedSec
+                                                    onProgress?.invoke(totalDone, contentLength, speedMbps)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    lastErr = null
+                                    break
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: CorruptDownloadException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    lastErr = e
+                                    if (attempt < maxPartRetries) delay(attempt * 1000L)
+                                }
+                            }
+                            if (lastErr != null) throw lastErr
+                        }
+                    }.awaitAll()
+                }
+                return contentLength
+            } else {
+                var totalExpectedFromRange = -1L
+                var expectedBytes = contentLength
+                var copied = 0L
+                http.newCall(buildRequest(url, headers)).execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) {
+                        throw IllegalStateException("HTTP ${resp.code}")
+                    }
+                    val ct = resp.header("Content-Type")?.lowercase() ?: ""
+                    if (isErrorContentType(ct)) {
+                        throw CorruptDownloadException("Server returned an error page instead of video")
+                    }
+                    val cr = resp.header("Content-Range")
+                    if (!cr.isNullOrBlank()) {
+                        Regex("/(\\d+)\\s*$").find(cr)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let {
+                            if (it > 0L) totalExpectedFromRange = it
+                        }
+                    }
+                    val body = resp.body ?: throw IllegalStateException("Empty body")
+                    val total = if (totalExpectedFromRange > 0L) totalExpectedFromRange else body.contentLength()
+                    if (total > 0L) expectedBytes = total
+                    FileOutputStream(destFile).use { out ->
+                        body.byteStream().use { input ->
+                            val buf = ByteArray(64 * 1024)
+                            var read: Int
+                            while (input.read(buf).also { read = it } != -1) {
+                                out.write(buf, 0, read)
+                                copied += read
+                                val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000.0).coerceAtLeast(0.2)
+                                val speedMbps = (copied / (1024.0 * 1024.0)) / elapsedSec
+                                onProgress?.invoke(copied, total, speedMbps)
+                            }
+                        }
+                    }
+                }
+
+                // If CDN returned a 206 Partial Content chunk on a plain GET, continue fetching remaining ranges
+                var rangeLoops = 0
+                while (totalExpectedFromRange > 0L && copied < totalExpectedFromRange && rangeLoops < 500) {
+                    rangeLoops++
+                    val nextReq = buildRequest(url, headers).newBuilder()
+                        .header("Range", "bytes=$copied-${totalExpectedFromRange - 1}")
+                        .build()
+                    var chunkBytes = 0L
+                    http.newCall(nextReq).execute().use { resp ->
+                        if (!resp.isSuccessful && resp.code != 206) throw IllegalStateException("Range HTTP ${resp.code}")
+                        val body = resp.body ?: throw IllegalStateException("Empty continuation body")
+                        FileOutputStream(destFile, true).use { out ->
+                            body.byteStream().use { input ->
+                                val buf = ByteArray(64 * 1024)
+                                var read: Int
+                                while (input.read(buf).also { read = it } != -1) {
+                                    out.write(buf, 0, read)
+                                    copied += read
+                                    chunkBytes += read
+                                    val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000.0).coerceAtLeast(0.2)
+                                    val speedMbps = (copied / (1024.0 * 1024.0)) / elapsedSec
+                                    onProgress?.invoke(copied, totalExpectedFromRange, speedMbps)
+                                }
+                            }
+                        }
+                    }
+                    if (chunkBytes <= 0L) break
+                }
+                return expectedBytes
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // If OkHttp was blocked by HttpOnly cookies / Cloudflare TLS fingerprint (401/403/HTML),
+            // seamlessly fall back to Firefox's live Gecko fetch stack!
+            if (engine.isBrowserFetchAvailable()) {
+                destFile.delete()
+                return fetchViaGeckoFallback()
+            }
+            throw e
+        }
+    }
+
     fun startDirectDownload(
         media: DetectedMedia,
         customName: String = "",
@@ -343,10 +542,40 @@ class MediaDownloadManager(
         trimStartMs: Long = 0L,
         trimEndMs: Long = 0L
     ) {
+        // Auto-route MPEG-DASH manifests (.mpd) and manifestless multi-segment MSE captures
+        if (media.kind == MediaKind.DASH || media.url.substringBefore("?").endsWith(".mpd", ignoreCase = true)) {
+            startDashDownload(
+                media = media.copy(kind = MediaKind.DASH),
+                customName = customName,
+                fallbackPageUrl = fallbackPageUrl,
+                playlistName = playlistName,
+                replaceTaskId = replaceTaskId,
+                muteInExport = muteInExport,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs
+            )
+            return
+        }
+        if (media.videoSegmentUrls.size >= 2) {
+            startMseSegmentsDownload(
+                media = media,
+                customName = customName,
+                fallbackPageUrl = fallbackPageUrl,
+                playlistName = playlistName,
+                replaceTaskId = replaceTaskId,
+                muteInExport = muteInExport,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs
+            )
+            return
+        }
+
         val taskId = replaceTaskId ?: UUID.randomUUID().toString()
         userCancelledIds.remove(taskId)
         val resolvedPlaylist = playlistName?.let { createPlaylist(it) }
-        val ext = guessVideoExtension(media.url, media.contentType)
+        val splitAudioUrl = media.audioUrl?.takeIf { it.isNotBlank() && it != media.url }
+        val rawExt = guessVideoExtension(media.url, media.contentType)
+        val ext = if (splitAudioUrl != null && rawExt != "webm") "mp4" else rawExt
         val safeName = sanitizeFileName(customName.ifBlank { media.fileNameHint })
         val finalFileName = if (safeName.endsWith(".$ext", ignoreCase = true)) safeName else "$safeName.$ext"
         val effPageUrl = media.pageUrl.ifBlank { fallbackPageUrl }
@@ -369,6 +598,7 @@ class MediaDownloadManager(
                 errorReason = null,
                 userCancelled = false,
                 sourceMedia = enrichedMedia,
+                audioUrl = splitAudioUrl,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs.coerceAtLeast(0L),
                 trimEndMs = trimEndMs.coerceAtLeast(0L)
@@ -380,6 +610,8 @@ class MediaDownloadManager(
         activeJobs[taskId]?.cancel()
         activeJobs[taskId] = scope.launch {
             val tempFile = File(context.cacheDir, "direct_$taskId.tmp")
+            val tempAudioFile = File(context.cacheDir, "direct_audio_$taskId.tmp")
+            val tempMuxedFile = File(context.cacheDir, "direct_muxed_$taskId.$ext")
             try {
                 val mime = when (ext) {
                     "webm" -> "video/webm"
@@ -387,185 +619,34 @@ class MediaDownloadManager(
                     else -> "video/mp4"
                 }
 
-                // Probe file size & Range support for 6-part parallel turbo download
-                var contentLength = -1L
-                var supportsRanges = false
-                try {
-                    val headReq = buildRequest(media.url, effHeaders).newBuilder().head().build()
-                    http.newCall(headReq).execute().use { headResp ->
-                        if (headResp.isSuccessful) {
-                            val ct = headResp.header("Content-Type")?.lowercase() ?: ""
-                            if (isErrorContentType(ct)) {
-                                throw CorruptDownloadException("Server returned an error page instead of video")
-                            }
-                            contentLength = headResp.header("Content-Length")?.toLongOrNull() ?: -1L
-                            supportsRanges = headResp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
-                        }
-                    }
-                } catch (e: CorruptDownloadException) {
-                    throw e
-                } catch (_: Exception) {
-                }
-
                 val startTime = System.currentTimeMillis()
-                var expectedBytes = contentLength
-
-                if (supportsRanges && contentLength > 4L * 1024L * 1024L) {
-                    // Turbo 6-connection parallel byte-range download (IDM-style) with proper structured concurrency
-                    val parts = 6
-                    val chunkSize = contentLength / parts
-                    val downloadedBytes = java.util.concurrent.atomic.AtomicLong(0L)
-                    java.io.RandomAccessFile(tempFile, "rw").use { it.setLength(contentLength) }
-
-                    coroutineScope {
-                        (0 until parts).map { partIdx ->
-                            async(Dispatchers.IO) {
-                                val rangeStart = partIdx * chunkSize
-                                val rangeEnd = if (partIdx == parts - 1) contentLength - 1 else (rangeStart + chunkSize - 1)
-                                var writtenInPart = 0L
-                                var lastErr: Exception? = null
-                                val maxPartRetries = 4
-
-                                for (attempt in 1..maxPartRetries) {
-                                    val curStart = rangeStart + writtenInPart
-                                    if (curStart > rangeEnd) break
-                                    try {
-                                        val partReq = buildRequest(media.url, effHeaders).newBuilder()
-                                            .header("Range", "bytes=$curStart-$rangeEnd")
-                                            .build()
-                                        http.newCall(partReq).execute().use { resp ->
-                                            if (!resp.isSuccessful && resp.code != 206) {
-                                                throw IllegalStateException("Range HTTP ${resp.code}")
-                                            }
-                                            val ct = resp.header("Content-Type")?.lowercase() ?: ""
-                                            if (isErrorContentType(ct)) {
-                                                throw CorruptDownloadException("Server returned an error page instead of video")
-                                            }
-                                            val body = resp.body ?: throw IllegalStateException("Empty range body")
-                                            java.io.RandomAccessFile(tempFile, "rw").use { raf ->
-                                                raf.seek(curStart)
-                                                body.byteStream().use { input ->
-                                                    val buf = ByteArray(64 * 1024)
-                                                    var read: Int
-                                                    while (input.read(buf).also { read = it } != -1) {
-                                                        raf.write(buf, 0, read)
-                                                        writtenInPart += read
-                                                        val totalDone = downloadedBytes.addAndGet(read.toLong())
-                                                        val p = (totalDone.toFloat() / contentLength.toFloat()).coerceIn(0f, 0.94f)
-                                                        val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
-                                                        val speedMbps = (totalDone / (1024.0 * 1024.0)) / elapsedSec
-                                                        updateTask(taskId) {
-                                                            it.copy(
-                                                                progress = p,
-                                                                statusText = "${formatMb(totalDone)} / ${formatMb(contentLength)} • ${String.format("%.1f", speedMbps)} MB/s"
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        lastErr = null
-                                        break
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: CorruptDownloadException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        lastErr = e
-                                        if (attempt < maxPartRetries) delay(attempt * 1000L)
-                                    }
-                                }
-                                if (lastErr != null) throw lastErr
-                            }
-                        }.awaitAll()
-                    }
-                } else {
-                    // Single high-throughput buffered stream into tempFile first so corrupt/partial files never pollute Movies/Brow
-                    var totalExpectedFromRange = -1L
-                    var copied = 0L
-                    http.newCall(buildRequest(media.url, effHeaders)).execute().use { resp ->
-                        if (!resp.isSuccessful && resp.code != 206) throw IllegalStateException("HTTP ${resp.code}")
-                        val ct = resp.header("Content-Type")?.lowercase() ?: ""
-                        if (isErrorContentType(ct)) {
-                            throw CorruptDownloadException("Server returned an error page instead of video")
+                val progressScale = if (splitAudioUrl != null) 0.84f else 0.94f
+                var expectedBytes = downloadSingleUrlToFile(
+                    url = media.url,
+                    headers = effHeaders,
+                    destFile = tempFile,
+                    startTimeMs = startTime
+                ) { copied, total, speedMbps ->
+                    if (total > 0L) {
+                        val p = ((copied.toFloat() / total.toFloat()) * progressScale).coerceIn(0f, progressScale)
+                        updateTask(taskId) {
+                            it.copy(
+                                progress = p,
+                                statusText = "${formatMb(copied)} / ${formatMb(total)} • ${String.format("%.1f", speedMbps)} MB/s"
+                            )
                         }
-                        val cr = resp.header("Content-Range")
-                        if (!cr.isNullOrBlank()) {
-                            Regex("/(\\d+)\\s*$").find(cr)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let {
-                                if (it > 0L) totalExpectedFromRange = it
-                            }
+                    } else {
+                        updateTask(taskId) {
+                            it.copy(statusText = "${formatMb(copied)} • ${String.format("%.1f", speedMbps)} MB/s")
                         }
-                        val body = resp.body ?: throw IllegalStateException("Empty body")
-                        val total = if (totalExpectedFromRange > 0L) totalExpectedFromRange else body.contentLength()
-                        if (total > 0L) expectedBytes = total
-                        FileOutputStream(tempFile).use { out ->
-                            body.byteStream().use { input ->
-                                val buf = ByteArray(64 * 1024)
-                                var read: Int
-                                while (input.read(buf).also { read = it } != -1) {
-                                    out.write(buf, 0, read)
-                                    copied += read
-                                    val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
-                                    val speedMbps = (copied / (1024.0 * 1024.0)) / elapsedSec
-                                    if (total > 0) {
-                                        val p = (copied.toFloat() / total.toFloat()).coerceIn(0f, 0.94f)
-                                        updateTask(taskId) {
-                                            it.copy(
-                                                progress = p,
-                                                statusText = "${formatMb(copied)} / ${formatMb(total)} • ${String.format("%.1f", speedMbps)} MB/s"
-                                            )
-                                        }
-                                    } else {
-                                        updateTask(taskId) {
-                                            it.copy(statusText = "${formatMb(copied)} • ${String.format("%.1f", speedMbps)} MB/s")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // If CDN forced a 206 Partial Content chunk on a plain GET, fetch remaining byte ranges until complete!
-                    var rangeLoops = 0
-                    while (totalExpectedFromRange > 0L && copied < totalExpectedFromRange && rangeLoops < 500) {
-                        rangeLoops++
-                        val nextReq = buildRequest(media.url, effHeaders).newBuilder()
-                            .header("Range", "bytes=$copied-${totalExpectedFromRange - 1}")
-                            .build()
-                        var chunkBytes = 0L
-                        http.newCall(nextReq).execute().use { resp ->
-                            if (!resp.isSuccessful && resp.code != 206) throw IllegalStateException("Range HTTP ${resp.code}")
-                            val body = resp.body ?: throw IllegalStateException("Empty continuation body")
-                            FileOutputStream(tempFile, true).use { out ->
-                                body.byteStream().use { input ->
-                                    val buf = ByteArray(64 * 1024)
-                                    var read: Int
-                                    while (input.read(buf).also { read = it } != -1) {
-                                        out.write(buf, 0, read)
-                                        copied += read
-                                        chunkBytes += read
-                                        val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
-                                        val speedMbps = (copied / (1024.0 * 1024.0)) / elapsedSec
-                                        val p = (copied.toFloat() / totalExpectedFromRange.toFloat()).coerceIn(0f, 0.94f)
-                                        updateTask(taskId) {
-                                            it.copy(
-                                                progress = p,
-                                                statusText = "${formatMb(copied)} / ${formatMb(totalExpectedFromRange)} • ${String.format("%.1f", speedMbps)} MB/s"
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (chunkBytes <= 0L) break
                     }
                 }
 
-                // Auto-detect HLS playlist (#EXTM3U) served without .m3u8 extension and seamlessly hand off to HLS downloader!
+                // Auto-detect HLS (#EXTM3U) or MPEG-DASH (<MPD) manifest served without standard extension!
                 if (tempFile.exists() && tempFile.length() in 16..512 * 1024) {
                     val headText = try {
                         tempFile.inputStream().use { inp ->
-                            val b = ByteArray(64)
+                            val b = ByteArray(1024)
                             val n = inp.read(b)
                             if (n > 0) String(b, 0, n, Charsets.UTF_8).trimStart() else ""
                         }
@@ -588,15 +669,56 @@ class MediaDownloadManager(
                         )
                         return@launch
                     }
+                    if (headText.contains("<MPD", ignoreCase = true)) {
+                        tempFile.delete()
+                        removeTask(taskId)
+                        startDashDownload(
+                            media = enrichedMedia.copy(kind = MediaKind.DASH),
+                            customName = customName,
+                            fallbackPageUrl = effPageUrl,
+                            playlistName = resolvedPlaylist,
+                            muteInExport = muteInExport,
+                            trimStartMs = trimStartMs,
+                            trimEndMs = trimEndMs
+                        )
+                        return@launch
+                    }
+                }
+
+                var fileToSave = tempFile
+                if (splitAudioUrl != null) {
+                    updateTask(taskId) {
+                        it.copy(progress = 0.86f, statusText = "Downloading audio track...")
+                    }
+                    val audioOk = try {
+                        downloadSingleUrlToFile(
+                            url = splitAudioUrl,
+                            headers = effHeaders,
+                            destFile = tempAudioFile,
+                            startTimeMs = startTime
+                        )
+                        tempAudioFile.exists() && tempAudioFile.length() > 256L
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (audioOk) {
+                        updateTask(taskId) {
+                            it.copy(status = DownloadStatus.MUXING, progress = 0.92f, statusText = "Muxing video & audio...")
+                        }
+                        if (Mp4TrackMuxer.muxVideoAndAudio(tempFile, tempAudioFile, tempMuxedFile)) {
+                            fileToSave = tempMuxedFile
+                            expectedBytes = -1L
+                        }
+                    }
                 }
 
                 updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progress = 0.96f, statusText = "Verifying video integrity...") }
-                val meta = validateVideoFile(tempFile, ext, expectedBytes)
+                val meta = validateVideoFile(fileToSave, ext, expectedBytes)
 
                 val targetFolder = if (resolvedPlaylist != null) "Movies/Brow/$resolvedPlaylist" else "Movies/Brow"
                 updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progress = 0.98f, statusText = "Saving to $targetFolder...") }
                 val saved = writeToMovies(finalFileName, mime, subfolder = resolvedPlaylist) { out ->
-                    tempFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                    fileToSave.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
                 }
 
                 updateTask(taskId) {
@@ -617,58 +739,15 @@ class MediaDownloadManager(
                     )
                 }
             } catch (_: CancellationException) {
-                val intentional = userCancelledIds.remove(taskId)
-                updateTask(taskId) {
-                    it.copy(
-                        status = DownloadStatus.STOPPED,
-                        userCancelled = intentional,
-                        errorReason = if (intentional) null else "Download stopped unexpectedly",
-                        statusText = if (intentional) "Stopped" else "Stopped before finishing"
-                    )
-                }
-                if (!intentional) {
-                    findTask(taskId)?.let {
-                        reportDownloadIssue(it, DownloadIssueKind.STOPPED, "Download stopped before finishing.")
-                    }
-                }
+                handleDownloadCancellation(taskId)
             } catch (e: CorruptDownloadException) {
-                val reason = e.message ?: "Downloaded file is corrupted"
-                updateTask(taskId) {
-                    it.copy(
-                        status = DownloadStatus.CORRUPTED,
-                        errorReason = reason,
-                        statusText = "Corrupt: $reason"
-                    )
-                }
-                findTask(taskId)?.let {
-                    reportDownloadIssue(it, DownloadIssueKind.CORRUPTED, reason)
-                }
+                handleDownloadCorruption(taskId, e.message ?: "Downloaded file is corrupted")
             } catch (e: Exception) {
-                val stopped = isNetworkOrInterruptError(e) || (findTask(taskId)?.progress ?: 0f) > 0.02f
-                val reason = friendlyErrorReason(e)
-                if (stopped) {
-                    updateTask(taskId) {
-                        it.copy(
-                            status = DownloadStatus.STOPPED,
-                            userCancelled = false,
-                            errorReason = reason,
-                            statusText = "Stopped: $reason"
-                        )
-                    }
-                    findTask(taskId)?.let {
-                        reportDownloadIssue(it, DownloadIssueKind.STOPPED, reason)
-                    }
-                } else {
-                    updateTask(taskId) {
-                        it.copy(
-                            status = DownloadStatus.FAILED,
-                            errorReason = reason,
-                            statusText = "Failed: $reason"
-                        )
-                    }
-                }
+                handleDownloadException(taskId, e, "Failed")
             } finally {
                 tempFile.delete()
+                tempAudioFile.delete()
+                tempMuxedFile.delete()
                 activeJobs.remove(taskId)
             }
         }
@@ -682,6 +761,7 @@ class MediaDownloadManager(
         fallbackPageUrl: String = "",
         playlistName: String? = null,
         replaceTaskId: String? = null,
+        audioPlaylistUrl: String? = null,
         muteInExport: Boolean = false,
         trimStartMs: Long = 0L,
         trimEndMs: Long = 0L
@@ -712,6 +792,7 @@ class MediaDownloadManager(
                 userCancelled = false,
                 sourceMedia = enrichedMedia,
                 variantUrl = variantUrl,
+                audioUrl = audioPlaylistUrl ?: media.audioUrl,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs.coerceAtLeast(0L),
                 trimEndMs = trimEndMs.coerceAtLeast(0L)
@@ -725,6 +806,9 @@ class MediaDownloadManager(
             val tempDir = File(context.cacheDir, "hls_$taskId").apply { mkdirs() }
             try {
                 var targetUrl = variantUrl
+                var resolvedAudioUrl = audioPlaylistUrl?.takeIf { it.isNotBlank() }
+                    ?: media.audioUrl?.takeIf { it.isNotBlank() }
+
                 val rawPlaylist = fetchText(targetUrl, effHeaders)
                 if (looksLikeHtmlText(rawPlaylist)) {
                     throw CorruptDownloadException("Playlist returned an error page instead of video stream")
@@ -737,26 +821,56 @@ class MediaDownloadManager(
                     if (resolvedQuality.isNullOrBlank()) {
                         resolvedQuality = best.shortQuality ?: best.resolution
                     }
+                    if (resolvedAudioUrl.isNullOrBlank()) {
+                        resolvedAudioUrl = best.audioUrl
+                    }
                     val childPlaylist = fetchText(targetUrl, effHeaders)
                     if (looksLikeHtmlText(childPlaylist)) {
                         throw CorruptDownloadException("Stream playlist returned an error page")
                     }
                     parsed = HlsParser.parse(childPlaylist, targetUrl)
+                } else if (!parsed.isMaster && resolvedAudioUrl.isNullOrBlank() && media.url != targetUrl) {
+                    // Variant URL was chosen from a master playlist stored in media.url -> recover its #EXT-X-MEDIA audio URI!
+                    try {
+                        val masterRaw = fetchText(media.url, effHeaders)
+                        val masterParsed = HlsParser.parse(masterRaw, media.url)
+                        if (masterParsed.isMaster) {
+                            resolvedAudioUrl = masterParsed.variants.firstOrNull { it.url == targetUrl }?.audioUrl
+                                ?: masterParsed.variants.firstOrNull { it.audioUrl != null }?.audioUrl
+                        }
+                    } catch (_: Exception) {
+                    }
                 }
                 if (parsed.segments.isEmpty()) {
                     throw CorruptDownloadException("No playable video segments found in stream")
                 }
 
-                val totalSegments = parsed.segments.size
+                // Parse separate demuxed audio HLS playlist if present
+                var parsedAudio: ParsedHlsPlaylist? = null
+                if (!resolvedAudioUrl.isNullOrBlank() && resolvedAudioUrl != targetUrl) {
+                    try {
+                        val rawAudioPl = fetchText(resolvedAudioUrl, effHeaders)
+                        if (!looksLikeHtmlText(rawAudioPl) && rawAudioPl.trimStart().startsWith("#EXTM3U")) {
+                            val ap = HlsParser.parse(rawAudioPl, resolvedAudioUrl)
+                            if (!ap.isMaster && ap.segments.isNotEmpty()) {
+                                parsedAudio = ap
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+
+                val videoSegCount = parsed.segments.size
+                val audioSegCount = parsedAudio?.segments?.size ?: 0
+                val totalSegments = videoSegCount + audioSegCount
                 val isFmp4 = parsed.initMapUrl != null ||
                     parsed.segments.first().url.substringBefore("?").endsWith(".m4s", ignoreCase = true)
-                val ext = if (isFmp4) "mp4" else "ts"
-                val finalFileName = "$safeName.$ext"
 
                 updateTask(taskId) {
                     it.copy(
-                        title = finalFileName,
+                        title = "$safeName.mp4",
                         qualityLabel = resolvedQuality ?: it.qualityLabel,
+                        audioUrl = resolvedAudioUrl,
                         statusText = "0 / $totalSegments segments (0%)"
                     )
                 }
@@ -767,20 +881,19 @@ class MediaDownloadManager(
                 val completed = AtomicInteger(0)
                 val totalBytes = java.util.concurrent.atomic.AtomicLong(0L)
                 val startTime = System.currentTimeMillis()
-                // Turbo 8 concurrent Firefox HTTP/2 streams
                 val semaphore = Semaphore(8)
 
-                val segmentFiles = coroutineScope {
+                val videoSegmentFiles = coroutineScope {
                     parsed.segments.mapIndexed { idx, seg ->
                         async(Dispatchers.IO) {
                             semaphore.withPermit {
                                 val raw = fetchBytesWithRetry(seg.url, effHeaders)
                                 val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders)
-                                val segFile = File(tempDir, "seg_${idx.toString().padStart(6, '0')}.bin")
+                                val segFile = File(tempDir, "vseg_${idx.toString().padStart(6, '0')}.bin")
                                 segFile.writeBytes(decrypted)
                                 val done = completed.incrementAndGet()
                                 val bytesSoFar = totalBytes.addAndGet(decrypted.size.toLong())
-                                val p = (done.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.93f)
+                                val p = (done.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.90f)
                                 val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
                                 val speedMbps = (bytesSoFar / (1024.0 * 1024.0)) / elapsedSec
                                 updateTask(taskId) {
@@ -795,38 +908,300 @@ class MediaDownloadManager(
                     }.awaitAll()
                 }
 
+                val rawExt = if (isFmp4) "mp4" else "ts"
+                val assembledVideoFile = File(tempDir, "assembled_video.$rawExt")
+                FileOutputStream(assembledVideoFile).use { out ->
+                    if (initBytes != null) out.write(initBytes)
+                    videoSegmentFiles.forEach { file ->
+                        file.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                        file.delete()
+                    }
+                }
+
+                var assembledAudioFile: File? = null
+                if (parsedAudio != null) {
+                    val audioInitBytes = parsedAudio.initMapUrl?.let { fetchBytesWithRetry(it, effHeaders) }
+                    val audioSegFiles = coroutineScope {
+                        parsedAudio.segments.mapIndexed { idx, seg ->
+                            async(Dispatchers.IO) {
+                                semaphore.withPermit {
+                                    val raw = fetchBytesWithRetry(seg.url, effHeaders)
+                                    val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders)
+                                    val segFile = File(tempDir, "aseg_${idx.toString().padStart(6, '0')}.bin")
+                                    segFile.writeBytes(decrypted)
+                                    val done = completed.incrementAndGet()
+                                    val bytesSoFar = totalBytes.addAndGet(decrypted.size.toLong())
+                                    val p = (done.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.92f)
+                                    val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                                    val speedMbps = (bytesSoFar / (1024.0 * 1024.0)) / elapsedSec
+                                    updateTask(taskId) {
+                                        it.copy(
+                                            progress = p,
+                                            statusText = "$done/$totalSegments (${(p * 100).toInt()}%) • ${String.format("%.1f", speedMbps)} MB/s"
+                                        )
+                                    }
+                                    segFile
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    val aFile = File(tempDir, "assembled_audio.mp4")
+                    FileOutputStream(aFile).use { out ->
+                        if (audioInitBytes != null) out.write(audioInitBytes)
+                        audioSegFiles.forEach { file ->
+                            file.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                            file.delete()
+                        }
+                    }
+                    assembledAudioFile = aFile
+                } else if (!resolvedAudioUrl.isNullOrBlank() && resolvedAudioUrl != targetUrl) {
+                    // Direct single-file audio fallback
+                    val aFile = File(tempDir, "direct_audio.mp4")
+                    try {
+                        downloadSingleUrlToFile(resolvedAudioUrl, effHeaders, aFile, startTime)
+                        if (aFile.exists() && aFile.length() > 256L) assembledAudioFile = aFile
+                    } catch (_: Exception) {
+                    }
+                }
+
                 updateTask(taskId) {
                     it.copy(
                         status = DownloadStatus.MUXING,
                         progress = 0.95f,
-                        statusText = "Assembling & verifying video..."
+                        statusText = "Muxing & verifying video..."
                     )
                 }
 
-                val tempMuxFile = File(tempDir, "assembled.$ext")
-                FileOutputStream(tempMuxFile).use { out ->
-                    if (initBytes != null) out.write(initBytes)
-                    segmentFiles.forEach { file ->
-                        file.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
-                    }
-                }
+                val muxedMp4File = File(tempDir, "final_muxed.mp4")
+                val muxedToMp4 = Mp4TrackMuxer.muxVideoAndAudio(assembledVideoFile, assembledAudioFile, muxedMp4File)
+                val finalFile = if (muxedToMp4) muxedMp4File else assembledVideoFile
+                val finalExt = if (muxedToMp4 || isFmp4) "mp4" else "ts"
+                val finalFileName = "$safeName.$finalExt"
+                val finalMime = if (finalExt == "mp4") "video/mp4" else "video/mp2t"
 
-                val meta = validateVideoFile(tempMuxFile, ext, expectedBytes = -1L)
+                val meta = validateVideoFile(finalFile, finalExt, expectedBytes = -1L)
 
                 val targetFolder = if (resolvedPlaylist != null) "Movies/Brow/$resolvedPlaylist" else "Movies/Brow"
                 updateTask(taskId) {
                     it.copy(
+                        title = finalFileName,
                         status = DownloadStatus.MUXING,
                         progress = 0.98f,
                         statusText = "Saving to $targetFolder..."
                     )
                 }
 
-                val mime = if (isFmp4) "video/mp4" else "video/mp2t"
-                val saved = writeToMovies(finalFileName, mime, subfolder = resolvedPlaylist) { out ->
-                    tempMuxFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                val saved = writeToMovies(finalFileName, finalMime, subfolder = resolvedPlaylist) { out ->
+                    finalFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
                 }
 
+                updateTask(taskId) {
+                    it.copy(
+                        title = finalFileName,
+                        progress = 1f,
+                        status = DownloadStatus.COMPLETED,
+                        statusText = "Saved (${formatMb(meta.fileSizeBytes)}) to $targetFolder",
+                        qualityLabel = it.qualityLabel ?: meta.qualityLabel,
+                        durationMs = meta.durationMs,
+                        fileSizeBytes = meta.fileSizeBytes,
+                        videoWidth = meta.width,
+                        videoHeight = meta.height,
+                        contentFingerprint = meta.fingerprint,
+                        hasAudio = meta.hasAudio,
+                        errorReason = null,
+                        savedLocation = saved.first,
+                        savedUri = saved.second
+                    )
+                }
+            } catch (_: CancellationException) {
+                handleDownloadCancellation(taskId)
+            } catch (e: CorruptDownloadException) {
+                handleDownloadCorruption(taskId, e.message ?: "Stream output is corrupted")
+            } catch (e: Exception) {
+                handleDownloadException(taskId, e, "HLS failed")
+            } finally {
+                activeJobs.remove(taskId)
+                tempDir.deleteRecursively()
+            }
+        }
+    }
+
+    fun startDashDownload(
+        media: DetectedMedia,
+        customName: String = "",
+        fallbackPageUrl: String = "",
+        playlistName: String? = null,
+        replaceTaskId: String? = null,
+        muteInExport: Boolean = false,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L
+    ) {
+        val taskId = replaceTaskId ?: UUID.randomUUID().toString()
+        userCancelledIds.remove(taskId)
+        val resolvedPlaylist = playlistName?.let { createPlaylist(it) }
+        val safeName = sanitizeFileName(customName.ifBlank { "dash_${System.currentTimeMillis() / 1000}" }).substringBeforeLast(".mp4")
+        val finalFileName = "$safeName.mp4"
+        val effPageUrl = media.pageUrl.ifBlank { fallbackPageUrl }
+        val effHeaders = enrichHeaders(media.headers, effPageUrl)
+        val enrichedMedia = media.copy(kind = MediaKind.DASH, pageUrl = effPageUrl, headers = effHeaders)
+
+        upsertTask(
+            DownloadTask(
+                id = taskId,
+                title = finalFileName,
+                url = media.url,
+                kind = MediaKind.DASH,
+                progress = 0f,
+                status = DownloadStatus.DOWNLOADING,
+                statusText = "Fetching DASH manifest...",
+                thumbnailUrl = media.thumbnailUrl,
+                qualityLabel = media.resolvedQualityLabel,
+                playlistName = resolvedPlaylist,
+                pageUrl = effPageUrl.ifBlank { null },
+                errorReason = null,
+                userCancelled = false,
+                sourceMedia = enrichedMedia,
+                muteInExport = muteInExport,
+                trimStartMs = trimStartMs.coerceAtLeast(0L),
+                trimEndMs = trimEndMs.coerceAtLeast(0L)
+            )
+        )
+        persistDownloadsHistory()
+        DownloadForegroundService.ensureRunning(context)
+
+        activeJobs[taskId]?.cancel()
+        activeJobs[taskId] = scope.launch {
+            val tempDir = File(context.cacheDir, "dash_$taskId").apply { mkdirs() }
+            try {
+                val mpdXml = fetchText(media.url, effHeaders)
+                if (looksLikeHtmlText(mpdXml) && !mpdXml.contains("<MPD", ignoreCase = true)) {
+                    throw CorruptDownloadException("DASH manifest returned an error page")
+                }
+                val parsed = DashParser.parse(mpdXml, media.url)
+                val bestVideo = parsed.videoTracks.firstOrNull()
+                    ?: throw CorruptDownloadException("No playable video track found in DASH manifest")
+                val bestAudio = parsed.audioTracks.firstOrNull()
+
+                val resolvedQuality = bestVideo.shortQuality ?: media.resolvedQualityLabel
+                updateTask(taskId) {
+                    it.copy(
+                        qualityLabel = resolvedQuality ?: it.qualityLabel,
+                        statusText = "Downloading DASH stream..."
+                    )
+                }
+
+                val startTime = System.currentTimeMillis()
+                val semaphore = Semaphore(8)
+                val videoFile = File(tempDir, "dash_video.mp4")
+
+                if (bestVideo.initUrl == null && bestVideo.segmentUrls.size == 1) {
+                    downloadSingleUrlToFile(
+                        url = bestVideo.segmentUrls.first(),
+                        headers = effHeaders,
+                        destFile = videoFile,
+                        startTimeMs = startTime
+                    ) { copied, total, speedMbps ->
+                        if (total > 0L) {
+                            val p = ((copied.toFloat() / total.toFloat()) * 0.84f).coerceIn(0f, 0.84f)
+                            updateTask(taskId) {
+                                it.copy(
+                                    progress = p,
+                                    statusText = "${formatMb(copied)} / ${formatMb(total)} • ${String.format("%.1f", speedMbps)} MB/s"
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val totalSegs = bestVideo.segmentUrls.size + (bestAudio?.segmentUrls?.size ?: 0)
+                    val completed = AtomicInteger(0)
+                    val bytesDone = java.util.concurrent.atomic.AtomicLong(0L)
+                    val vInit = bestVideo.initUrl?.let { fetchBytesWithRetry(it, effHeaders) }
+                    val vSegFiles = coroutineScope {
+                        bestVideo.segmentUrls.mapIndexed { idx, segUrl ->
+                            async(Dispatchers.IO) {
+                                semaphore.withPermit {
+                                    val bytes = fetchBytesWithRetry(segUrl, effHeaders)
+                                    val f = File(tempDir, "dv_${idx.toString().padStart(6, '0')}.bin")
+                                    f.writeBytes(bytes)
+                                    val done = completed.incrementAndGet()
+                                    val b = bytesDone.addAndGet(bytes.size.toLong())
+                                    val p = (done.toFloat() / totalSegs.coerceAtLeast(1).toFloat()).coerceIn(0f, 0.88f)
+                                    val elapsed = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                                    val speed = (b / (1024.0 * 1024.0)) / elapsed
+                                    updateTask(taskId) {
+                                        it.copy(
+                                            progress = p,
+                                            statusText = "$done/$totalSegs (${(p * 100).toInt()}%) • ${String.format("%.1f", speed)} MB/s"
+                                        )
+                                    }
+                                    f
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    FileOutputStream(videoFile).use { out ->
+                        if (vInit != null) out.write(vInit)
+                        vSegFiles.forEach { f ->
+                            f.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+                            f.delete()
+                        }
+                    }
+                }
+
+                var audioFile: File? = null
+                if (bestAudio != null) {
+                    val aFile = File(tempDir, "dash_audio.mp4")
+                    updateTask(taskId) {
+                        it.copy(progress = 0.88f, statusText = "Downloading DASH audio...")
+                    }
+                    try {
+                        if (bestAudio.initUrl == null && bestAudio.segmentUrls.size == 1) {
+                            downloadSingleUrlToFile(bestAudio.segmentUrls.first(), effHeaders, aFile, startTime)
+                        } else {
+                            val aInit = bestAudio.initUrl?.let { fetchBytesWithRetry(it, effHeaders) }
+                            val aSegFiles = coroutineScope {
+                                bestAudio.segmentUrls.mapIndexed { idx, segUrl ->
+                                    async(Dispatchers.IO) {
+                                        semaphore.withPermit {
+                                            val bytes = fetchBytesWithRetry(segUrl, effHeaders)
+                                            val f = File(tempDir, "da_${idx.toString().padStart(6, '0')}.bin")
+                                            f.writeBytes(bytes)
+                                            f
+                                        }
+                                    }
+                                }.awaitAll()
+                            }
+                            FileOutputStream(aFile).use { out ->
+                                if (aInit != null) out.write(aInit)
+                                aSegFiles.forEach { f ->
+                                    f.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+                                    f.delete()
+                                }
+                            }
+                        }
+                        if (aFile.exists() && aFile.length() > 256L) audioFile = aFile
+                    } catch (_: Exception) {
+                    }
+                }
+
+                updateTask(taskId) {
+                    it.copy(status = DownloadStatus.MUXING, progress = 0.94f, statusText = "Muxing video & audio...")
+                }
+                val muxedFile = File(tempDir, "dash_final.mp4")
+                val fileToSave = if (Mp4TrackMuxer.muxVideoAndAudio(videoFile, audioFile, muxedFile)) {
+                    muxedFile
+                } else {
+                    videoFile
+                }
+
+                val meta = validateVideoFile(fileToSave, "mp4", expectedBytes = -1L)
+                val targetFolder = if (resolvedPlaylist != null) "Movies/Brow/$resolvedPlaylist" else "Movies/Brow"
+                updateTask(taskId) {
+                    it.copy(status = DownloadStatus.MUXING, progress = 0.98f, statusText = "Saving to $targetFolder...")
+                }
+                val saved = writeToMovies(finalFileName, "video/mp4", subfolder = resolvedPlaylist) { out ->
+                    fileToSave.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+                }
                 updateTask(taskId) {
                     it.copy(
                         progress = 1f,
@@ -845,56 +1220,11 @@ class MediaDownloadManager(
                     )
                 }
             } catch (_: CancellationException) {
-                val intentional = userCancelledIds.remove(taskId)
-                updateTask(taskId) {
-                    it.copy(
-                        status = DownloadStatus.STOPPED,
-                        userCancelled = intentional,
-                        errorReason = if (intentional) null else "Download stopped unexpectedly",
-                        statusText = if (intentional) "Stopped" else "Stopped before finishing"
-                    )
-                }
-                if (!intentional) {
-                    findTask(taskId)?.let {
-                        reportDownloadIssue(it, DownloadIssueKind.STOPPED, "Download stopped before finishing.")
-                    }
-                }
+                handleDownloadCancellation(taskId)
             } catch (e: CorruptDownloadException) {
-                val reason = e.message ?: "Stream output is corrupted"
-                updateTask(taskId) {
-                    it.copy(
-                        status = DownloadStatus.CORRUPTED,
-                        errorReason = reason,
-                        statusText = "Corrupt: $reason"
-                    )
-                }
-                findTask(taskId)?.let {
-                    reportDownloadIssue(it, DownloadIssueKind.CORRUPTED, reason)
-                }
+                handleDownloadCorruption(taskId, e.message ?: "DASH stream output is corrupted")
             } catch (e: Exception) {
-                val stopped = isNetworkOrInterruptError(e) || (findTask(taskId)?.progress ?: 0f) > 0.02f
-                val reason = friendlyErrorReason(e)
-                if (stopped) {
-                    updateTask(taskId) {
-                        it.copy(
-                            status = DownloadStatus.STOPPED,
-                            userCancelled = false,
-                            errorReason = reason,
-                            statusText = "Stopped: $reason"
-                        )
-                    }
-                    findTask(taskId)?.let {
-                        reportDownloadIssue(it, DownloadIssueKind.STOPPED, reason)
-                    }
-                } else {
-                    updateTask(taskId) {
-                        it.copy(
-                            status = DownloadStatus.FAILED,
-                            errorReason = reason,
-                            statusText = "HLS failed: $reason"
-                        )
-                    }
-                }
+                handleDownloadException(taskId, e, "DASH failed")
             } finally {
                 activeJobs.remove(taskId)
                 tempDir.deleteRecursively()
@@ -902,39 +1232,280 @@ class MediaDownloadManager(
         }
     }
 
+    private fun startMseSegmentsDownload(
+        media: DetectedMedia,
+        customName: String = "",
+        fallbackPageUrl: String = "",
+        playlistName: String? = null,
+        replaceTaskId: String? = null,
+        muteInExport: Boolean = false,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L
+    ) {
+        val taskId = replaceTaskId ?: UUID.randomUUID().toString()
+        userCancelledIds.remove(taskId)
+        val resolvedPlaylist = playlistName?.let { createPlaylist(it) }
+        val safeName = sanitizeFileName(customName.ifBlank { media.fileNameHint }).substringBeforeLast(".mp4")
+        val finalFileName = "$safeName.mp4"
+        val effPageUrl = media.pageUrl.ifBlank { fallbackPageUrl }
+        val effHeaders = enrichHeaders(media.headers, effPageUrl)
+        val enrichedMedia = media.copy(pageUrl = effPageUrl, headers = effHeaders)
+
+        upsertTask(
+            DownloadTask(
+                id = taskId,
+                title = finalFileName,
+                url = media.url,
+                kind = media.kind,
+                progress = 0f,
+                status = DownloadStatus.DOWNLOADING,
+                statusText = "Assembling stream segments...",
+                thumbnailUrl = media.thumbnailUrl,
+                qualityLabel = media.resolvedQualityLabel,
+                playlistName = resolvedPlaylist,
+                pageUrl = effPageUrl.ifBlank { null },
+                errorReason = null,
+                userCancelled = false,
+                sourceMedia = enrichedMedia,
+                audioUrl = media.audioUrl,
+                muteInExport = muteInExport,
+                trimStartMs = trimStartMs.coerceAtLeast(0L),
+                trimEndMs = trimEndMs.coerceAtLeast(0L)
+            )
+        )
+        persistDownloadsHistory()
+        DownloadForegroundService.ensureRunning(context)
+
+        activeJobs[taskId]?.cancel()
+        activeJobs[taskId] = scope.launch {
+            val tempDir = File(context.cacheDir, "mse_$taskId").apply { mkdirs() }
+            try {
+                val vUrls = media.videoSegmentUrls
+                val aUrls = media.audioSegmentUrls
+                val totalSegs = (vUrls.size + aUrls.size).coerceAtLeast(1)
+                val completed = AtomicInteger(0)
+                val bytesDone = java.util.concurrent.atomic.AtomicLong(0L)
+                val startTime = System.currentTimeMillis()
+                val semaphore = Semaphore(8)
+
+                val vFiles = coroutineScope {
+                    vUrls.mapIndexed { idx, segUrl ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val bytes = fetchBytesWithRetry(segUrl, effHeaders)
+                                val f = File(tempDir, "mv_${idx.toString().padStart(6, '0')}.bin")
+                                f.writeBytes(bytes)
+                                val done = completed.incrementAndGet()
+                                val b = bytesDone.addAndGet(bytes.size.toLong())
+                                val p = (done.toFloat() / totalSegs.toFloat()).coerceIn(0f, 0.90f)
+                                val elapsed = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                                val speed = (b / (1024.0 * 1024.0)) / elapsed
+                                updateTask(taskId) {
+                                    it.copy(
+                                        progress = p,
+                                        statusText = "$done/$totalSegs (${(p * 100).toInt()}%) • ${String.format("%.1f", speed)} MB/s"
+                                    )
+                                }
+                                f
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val assembledVideo = File(tempDir, "mse_video.mp4")
+                FileOutputStream(assembledVideo).use { out ->
+                    vFiles.forEach { f ->
+                        f.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+                        f.delete()
+                    }
+                }
+
+                var assembledAudio: File? = null
+                if (aUrls.isNotEmpty()) {
+                    val aFiles = coroutineScope {
+                        aUrls.mapIndexed { idx, segUrl ->
+                            async(Dispatchers.IO) {
+                                semaphore.withPermit {
+                                    val bytes = fetchBytesWithRetry(segUrl, effHeaders)
+                                    val f = File(tempDir, "ma_${idx.toString().padStart(6, '0')}.bin")
+                                    f.writeBytes(bytes)
+                                    completed.incrementAndGet()
+                                    f
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    val aOut = File(tempDir, "mse_audio.mp4")
+                    FileOutputStream(aOut).use { out ->
+                        aFiles.forEach { f ->
+                            f.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+                            f.delete()
+                        }
+                    }
+                    assembledAudio = aOut
+                } else if (!media.audioUrl.isNullOrBlank()) {
+                    val aOut = File(tempDir, "mse_direct_audio.mp4")
+                    try {
+                        downloadSingleUrlToFile(media.audioUrl, effHeaders, aOut, startTime)
+                        if (aOut.exists() && aOut.length() > 256L) assembledAudio = aOut
+                    } catch (_: Exception) {
+                    }
+                }
+
+                updateTask(taskId) {
+                    it.copy(status = DownloadStatus.MUXING, progress = 0.94f, statusText = "Muxing video & audio...")
+                }
+                val muxedFile = File(tempDir, "mse_final.mp4")
+                val fileToSave = if (Mp4TrackMuxer.muxVideoAndAudio(assembledVideo, assembledAudio, muxedFile)) {
+                    muxedFile
+                } else {
+                    assembledVideo
+                }
+
+                val meta = validateVideoFile(fileToSave, "mp4", expectedBytes = -1L)
+                val targetFolder = if (resolvedPlaylist != null) "Movies/Brow/$resolvedPlaylist" else "Movies/Brow"
+                updateTask(taskId) {
+                    it.copy(status = DownloadStatus.MUXING, progress = 0.98f, statusText = "Saving to $targetFolder...")
+                }
+                val saved = writeToMovies(finalFileName, "video/mp4", subfolder = resolvedPlaylist) { out ->
+                    fileToSave.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+                }
+                updateTask(taskId) {
+                    it.copy(
+                        progress = 1f,
+                        status = DownloadStatus.COMPLETED,
+                        statusText = "Saved (${formatMb(meta.fileSizeBytes)}) to $targetFolder",
+                        qualityLabel = it.qualityLabel ?: meta.qualityLabel,
+                        durationMs = meta.durationMs,
+                        fileSizeBytes = meta.fileSizeBytes,
+                        videoWidth = meta.width,
+                        videoHeight = meta.height,
+                        contentFingerprint = meta.fingerprint,
+                        hasAudio = meta.hasAudio,
+                        errorReason = null,
+                        savedLocation = saved.first,
+                        savedUri = saved.second
+                    )
+                }
+            } catch (_: CancellationException) {
+                handleDownloadCancellation(taskId)
+            } catch (e: CorruptDownloadException) {
+                handleDownloadCorruption(taskId, e.message ?: "Stream segments are corrupted")
+            } catch (e: Exception) {
+                handleDownloadException(taskId, e, "Failed")
+            } finally {
+                activeJobs.remove(taskId)
+                tempDir.deleteRecursively()
+            }
+        }
+    }
+
+    private fun handleDownloadCancellation(taskId: String) {
+        val intentional = userCancelledIds.remove(taskId)
+        updateTask(taskId) {
+            it.copy(
+                status = DownloadStatus.STOPPED,
+                userCancelled = intentional,
+                errorReason = if (intentional) null else "Download stopped unexpectedly",
+                statusText = if (intentional) "Stopped" else "Stopped before finishing"
+            )
+        }
+        if (!intentional) {
+            findTask(taskId)?.let {
+                reportDownloadIssue(it, DownloadIssueKind.STOPPED, "Download stopped before finishing.")
+            }
+        }
+    }
+
+    private fun handleDownloadCorruption(taskId: String, reason: String) {
+        updateTask(taskId) {
+            it.copy(
+                status = DownloadStatus.CORRUPTED,
+                errorReason = reason,
+                statusText = "Corrupt: $reason"
+            )
+        }
+        findTask(taskId)?.let {
+            reportDownloadIssue(it, DownloadIssueKind.CORRUPTED, reason)
+        }
+    }
+
+    private fun handleDownloadException(taskId: String, e: Exception, failPrefix: String) {
+        val stopped = isNetworkOrInterruptError(e) || (findTask(taskId)?.progress ?: 0f) > 0.02f
+        val reason = friendlyErrorReason(e)
+        if (stopped) {
+            updateTask(taskId) {
+                it.copy(
+                    status = DownloadStatus.STOPPED,
+                    userCancelled = false,
+                    errorReason = reason,
+                    statusText = "Stopped: $reason"
+                )
+            }
+            findTask(taskId)?.let {
+                reportDownloadIssue(it, DownloadIssueKind.STOPPED, reason)
+            }
+        } else {
+            updateTask(taskId) {
+                it.copy(
+                    status = DownloadStatus.FAILED,
+                    errorReason = reason,
+                    statusText = "$failPrefix: $reason"
+                )
+            }
+        }
+    }
+
     fun retryTask(task: DownloadTask) {
-        val media = task.sourceMedia ?: DetectedMedia(
+        val media = (task.sourceMedia ?: DetectedMedia(
             id = task.id,
             url = task.url,
             kind = task.kind,
             pageUrl = task.pageUrl ?: "",
             qualityLabel = task.qualityLabel,
-            thumbnailUrl = task.thumbnailUrl
-        )
-        if (task.kind == MediaKind.HLS) {
-            startHlsDownload(
-                media = media,
-                variantUrl = task.variantUrl ?: task.url,
-                customName = task.title.substringBeforeLast("."),
-                qualityLabel = task.qualityLabel,
-                fallbackPageUrl = task.pageUrl ?: "",
-                playlistName = task.playlistName,
-                replaceTaskId = task.id,
-                muteInExport = task.muteInExport,
-                trimStartMs = task.trimStartMs,
-                trimEndMs = task.trimEndMs
-            )
-        } else {
-            startDirectDownload(
-                media = media,
-                customName = task.title,
-                fallbackPageUrl = task.pageUrl ?: "",
-                playlistName = task.playlistName,
-                replaceTaskId = task.id,
-                muteInExport = task.muteInExport,
-                trimStartMs = task.trimStartMs,
-                trimEndMs = task.trimEndMs
-            )
+            thumbnailUrl = task.thumbnailUrl,
+            audioUrl = task.audioUrl
+        )).let { if (it.audioUrl.isNullOrBlank() && !task.audioUrl.isNullOrBlank()) it.copy(audioUrl = task.audioUrl) else it }
+
+        when (task.kind) {
+            MediaKind.HLS -> {
+                startHlsDownload(
+                    media = media,
+                    variantUrl = task.variantUrl ?: task.url,
+                    customName = task.title.substringBeforeLast("."),
+                    qualityLabel = task.qualityLabel,
+                    fallbackPageUrl = task.pageUrl ?: "",
+                    playlistName = task.playlistName,
+                    replaceTaskId = task.id,
+                    audioPlaylistUrl = task.audioUrl,
+                    muteInExport = task.muteInExport,
+                    trimStartMs = task.trimStartMs,
+                    trimEndMs = task.trimEndMs
+                )
+            }
+            MediaKind.DASH -> {
+                startDashDownload(
+                    media = media,
+                    customName = task.title.substringBeforeLast("."),
+                    fallbackPageUrl = task.pageUrl ?: "",
+                    playlistName = task.playlistName,
+                    replaceTaskId = task.id,
+                    muteInExport = task.muteInExport,
+                    trimStartMs = task.trimStartMs,
+                    trimEndMs = task.trimEndMs
+                )
+            }
+            MediaKind.VIDEO -> {
+                startDirectDownload(
+                    media = media,
+                    customName = task.title,
+                    fallbackPageUrl = task.pageUrl ?: "",
+                    playlistName = task.playlistName,
+                    replaceTaskId = task.id,
+                    muteInExport = task.muteInExport,
+                    trimStartMs = task.trimStartMs,
+                    trimEndMs = task.trimEndMs
+                )
+            }
         }
     }
 
@@ -1140,8 +1711,9 @@ class MediaDownloadManager(
 
     private fun looksLikeHtmlOrErrorBytes(bytes: ByteArray): Boolean {
         if (bytes.isEmpty()) return true
-        val sampleLen = minOf(bytes.size, 256)
+        val sampleLen = minOf(bytes.size, 512)
         val head = String(bytes, 0, sampleLen, Charsets.UTF_8).trimStart().lowercase()
+        if (head.startsWith("#extm3u") || head.contains("<mpd")) return false
         return head.startsWith("<!doctype") ||
             head.startsWith("<html") ||
             head.startsWith("<head") ||
@@ -1153,8 +1725,8 @@ class MediaDownloadManager(
     /**
      * Validates a downloaded video file before it is moved into Movies/Brow.
      * Throws [CorruptDownloadException] with a clear human-readable reason if the file is truncated,
-     * an HTML error page, has invalid container magic bytes, or fails MediaMetadataRetriever checks.
-     * Returns an inferred resolution label (e.g. "1080p") if MediaMetadataRetriever detects video height.
+     * an HTML error page, an audio-only track, has invalid container magic bytes, or fails
+     * MediaMetadataRetriever checks.
      */
     private fun validateVideoFile(file: File, ext: String, expectedBytes: Long): VideoProbeMeta {
         if (!file.exists()) {
@@ -1235,8 +1807,12 @@ class MediaDownloadManager(
             val height = if (rot == 90 || rot == 270) rawW else rawH
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
 
-            if (lowerExt != "ts" && hasVideo != "yes" && width <= 0 && durationMs <= 0L) {
-                throw CorruptDownloadException("Video file cannot be decoded or has no playable track")
+            val hasPlayableVideoTrack = hasVideo.equals("yes", ignoreCase = true) || (width > 0 && height > 0)
+            if (lowerExt != "ts" && !hasPlayableVideoTrack) {
+                throw CorruptDownloadException(
+                    if (hasAudioTrack) "Stream contained audio only (no video track)"
+                    else "Video file cannot be decoded or has no playable video track"
+                )
             }
             val shortSide = if (width > 0 && height > 0) minOf(width, height) else height
             val q = if (shortSide > 0) formatHeightAsQuality(shortSide) else null
@@ -1345,8 +1921,8 @@ class MediaDownloadManager(
             retriever.setDataSource(context, uri)
             val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
             val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            if (hasVideo != "yes" && width <= 0 && duration <= 0L && !uriStr.endsWith(".ts", ignoreCase = true)) {
+            val hasPlayableVideo = hasVideo.equals("yes", ignoreCase = true) || width > 0
+            if (!hasPlayableVideo && !uriStr.endsWith(".ts", ignoreCase = true)) {
                 "Video file is corrupted and cannot be played"
             } else {
                 null
@@ -1531,6 +2107,7 @@ class MediaDownloadManager(
                             put("errorReason", task.errorReason ?: "")
                             put("userCancelled", task.userCancelled)
                             put("variantUrl", task.variantUrl ?: "")
+                            put("audioUrl", task.audioUrl ?: "")
                             put("muteInExport", task.muteInExport)
                             put("trimStartMs", task.trimStartMs)
                             put("trimEndMs", task.trimEndMs)
@@ -1612,6 +2189,7 @@ class MediaDownloadManager(
                     errorReason = errorReason,
                     userCancelled = if (wasActive) false else obj.optBoolean("userCancelled", false),
                     variantUrl = obj.optString("variantUrl", "").ifBlank { null },
+                    audioUrl = obj.optString("audioUrl", "").ifBlank { null },
                     muteInExport = obj.optBoolean("muteInExport", false),
                     trimStartMs = obj.optLong("trimStartMs", 0L).coerceAtLeast(0L),
                     trimEndMs = obj.optLong("trimEndMs", 0L).coerceAtLeast(0L)

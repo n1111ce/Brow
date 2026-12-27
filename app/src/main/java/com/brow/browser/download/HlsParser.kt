@@ -6,13 +6,17 @@ data class HlsVariant(
     val label: String,
     val bandwidth: Long,
     val resolution: String?,
-    val url: String
+    val url: String,
+    val audioUrl: String? = null
 ) {
     val shortQuality: String?
         get() {
             val res = resolution ?: return null
-            val height = res.lowercase().substringAfter("x", "").toIntOrNull()
-            return if (height != null && height > 0) "${height}p" else res
+            val parts = res.lowercase().split("x")
+            val w = parts.getOrNull(0)?.toIntOrNull() ?: 0
+            val h = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            val shortSide = if (w > 0 && h > 0) minOf(w, h) else h
+            return if (shortSide > 0) "${shortSide}p" else res
         }
 }
 
@@ -37,6 +41,13 @@ data class ParsedHlsPlaylist(
 
 object HlsParser {
 
+    private data class AudioRendition(
+        val groupId: String,
+        val uri: String,
+        val isDefault: Boolean,
+        val isAutoSelect: Boolean
+    )
+
     fun parse(playlistText: String, baseUrl: String): ParsedHlsPlaylist {
         val lines = playlistText.lineSequence()
             .map { it.trim() }
@@ -44,6 +55,44 @@ object HlsParser {
             .toList()
 
         if (lines.any { it.startsWith("#EXT-X-STREAM-INF") }) {
+            // 1. Collect demuxed #EXT-X-MEDIA:TYPE=AUDIO renditions by GROUP-ID (CMAF / modern HLS)
+            val audioRenditions = mutableListOf<AudioRendition>()
+            for (line in lines) {
+                if (line.startsWith("#EXT-X-MEDIA:")) {
+                    val attrs = line.substringAfter(":")
+                    val type = Regex("TYPE=([^,\\s\"]+)").find(attrs)?.groupValues?.get(1) ?: ""
+                    if (type.equals("AUDIO", ignoreCase = true)) {
+                        val groupId = Regex("GROUP-ID=\"([^\"]+)\"").find(attrs)?.groupValues?.get(1)
+                        val uri = Regex("URI=\"([^\"]+)\"").find(attrs)?.groupValues?.get(1)
+                        val isDef = Regex("DEFAULT=(YES|NO)", RegexOption.IGNORE_CASE)
+                            .find(attrs)?.groupValues?.get(1)?.equals("YES", ignoreCase = true) == true
+                        val isAuto = Regex("AUTOSELECT=(YES|NO)", RegexOption.IGNORE_CASE)
+                            .find(attrs)?.groupValues?.get(1)?.equals("YES", ignoreCase = true) == true
+                        if (!groupId.isNullOrBlank() && !uri.isNullOrBlank()) {
+                            audioRenditions.add(
+                                AudioRendition(
+                                    groupId = groupId,
+                                    uri = resolveUrl(baseUrl, uri),
+                                    isDefault = isDef,
+                                    isAutoSelect = isAuto
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            val bestAudioByGroup: Map<String, String> = audioRenditions
+                .groupBy { it.groupId }
+                .mapValues { (_, list) ->
+                    val chosen = list.firstOrNull { it.isDefault }
+                        ?: list.firstOrNull { it.isAutoSelect }
+                        ?: list.first()
+                    chosen.uri
+                }
+            val fallbackAnyAudioUrl = bestAudioByGroup.values.firstOrNull()
+
+            // 2. Parse video #EXT-X-STREAM-INF variants (filtering out audio-only stream-inf entries)
             val variants = mutableListOf<HlsVariant>()
             var i = 0
             while (i < lines.size) {
@@ -52,14 +101,26 @@ object HlsParser {
                     val attrs = line.substringAfter(":")
                     val bandwidth = Regex("BANDWIDTH=(\\d+)").find(attrs)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
                     val resolution = Regex("RESOLUTION=([0-9xX]+)").find(attrs)?.groupValues?.get(1)
+                    val codecs = Regex("CODECS=\"([^\"]+)\"").find(attrs)?.groupValues?.get(1).orEmpty().lowercase()
+                    val audioGroup = Regex("AUDIO=\"([^\"]+)\"").find(attrs)?.groupValues?.get(1)
+
+                    // Skip audio-only #EXT-X-STREAM-INF entries (have audio codec only and no resolution/video codec)
+                    val hasVideoCodec = codecs.isEmpty() ||
+                        Regex("(avc1|hvc1|hev1|vp09|vp9|vp8|av01|mp4v)").containsMatchIn(codecs)
+                    val isAudioOnlyVariant = resolution == null && !hasVideoCodec &&
+                        Regex("(mp4a|opus|vorbis|ac-3|ec-3)").containsMatchIn(codecs)
+
                     var j = i + 1
                     while (j < lines.size && lines[j].startsWith("#")) j++
-                    if (j < lines.size) {
+                    if (j < lines.size && !isAudioOnlyVariant) {
                         val variantUrl = resolveUrl(baseUrl, lines[j])
-                        val height = resolution?.lowercase()?.substringAfter("x", "")?.toIntOrNull()
+                        val resParts = resolution?.lowercase()?.split("x")
+                        val w = resParts?.getOrNull(0)?.toIntOrNull() ?: 0
+                        val h = resParts?.getOrNull(1)?.toIntOrNull() ?: 0
+                        val shortSide = if (w > 0 && h > 0) minOf(w, h) else h
                         val label = buildString {
-                            if (height != null && height > 0) {
-                                append("${height}p ($resolution)")
+                            if (shortSide > 0) {
+                                append("${shortSide}p ($resolution)")
                             } else if (resolution != null) {
                                 append(resolution)
                             } else {
@@ -67,7 +128,20 @@ object HlsParser {
                             }
                             if (bandwidth > 0) append(" · ${bandwidth / 1000} kbps")
                         }
-                        variants.add(HlsVariant(label, bandwidth, resolution, variantUrl))
+                        val matchedAudioUrl = if (!audioGroup.isNullOrBlank()) {
+                            bestAudioByGroup[audioGroup] ?: fallbackAnyAudioUrl
+                        } else {
+                            null
+                        }
+                        variants.add(
+                            HlsVariant(
+                                label = label,
+                                bandwidth = bandwidth,
+                                resolution = resolution,
+                                url = variantUrl,
+                                audioUrl = matchedAudioUrl?.takeIf { it != variantUrl }
+                            )
+                        )
                         i = j
                     }
                 }

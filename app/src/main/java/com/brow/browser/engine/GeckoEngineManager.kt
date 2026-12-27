@@ -449,6 +449,21 @@ class GeckoEngineManager(
                 val quality = json.optString("qualityLabel", "").ifBlank { null }
                 val thumb = json.optString("thumbnailUrl", "").ifBlank { null }
                 val title = json.optString("title", "").ifBlank { "video" }
+                val audioUrl = json.optString("audioUrl", "").ifBlank { null }
+                val videoSegs = mutableListOf<String>()
+                json.optJSONArray("videoSegmentUrls")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "")
+                        if (s.startsWith("http")) videoSegs.add(s)
+                    }
+                }
+                val audioSegs = mutableListOf<String>()
+                json.optJSONArray("audioSegmentUrls")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "")
+                        if (s.startsWith("http")) audioSegs.add(s)
+                    }
+                }
                 val item = DetectedMedia(
                     id = UUID.randomUUID().toString(),
                     url = url,
@@ -458,7 +473,10 @@ class GeckoEngineManager(
                     pageUrl = json.optString("pageUrl", ""),
                     headers = headers,
                     qualityLabel = quality,
-                    thumbnailUrl = thumb
+                    thumbnailUrl = thumb,
+                    audioUrl = audioUrl,
+                    videoSegmentUrls = videoSegs,
+                    audioSegmentUrls = audioSegs
                 )
                 val ev = com.brow.browser.data.DirectDownloadEvent(media = item, title = title)
                 if (isPlaylist) {

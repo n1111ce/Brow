@@ -949,7 +949,8 @@ fun BrowRootScreen(
                                 viewModel.downloadHls(
                                     picker.media,
                                     variant.url,
-                                    variant.shortQuality ?: variant.resolution ?: variant.label
+                                    variant.shortQuality ?: variant.resolution ?: variant.label,
+                                    audioUrl = variant.audioUrl
                                 )
                                 viewModel.dismissDirectDownloadPicker()
                             },

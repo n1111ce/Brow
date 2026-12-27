@@ -81,6 +81,9 @@ data class DetectedMedia(
     val headers: Map<String, String> = emptyMap(),
     val qualityLabel: String? = null,
     val thumbnailUrl: String? = null,
+    val audioUrl: String? = null,
+    val videoSegmentUrls: List<String> = emptyList(),
+    val audioSegmentUrls: List<String> = emptyList(),
     val detectedAt: Long = System.currentTimeMillis()
 ) {
     val fileNameHint: String
@@ -131,6 +134,7 @@ data class DownloadTask(
     val userCancelled: Boolean = false,
     val sourceMedia: DetectedMedia? = null,
     val variantUrl: String? = null,
+    val audioUrl: String? = null,
     val muteInExport: Boolean = false,
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L
