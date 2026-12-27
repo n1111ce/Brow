@@ -175,6 +175,13 @@ class MainActivity : ComponentActivity() {
         viewModel.onAppBackgrounded()
     }
 
+    override fun onDestroy() {
+        if (isFinishing) {
+            com.brow.browser.media.MediaPlaybackController.stopAllPlayback(this)
+        }
+        super.onDestroy()
+    }
+
     private fun requestBluetoothPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)

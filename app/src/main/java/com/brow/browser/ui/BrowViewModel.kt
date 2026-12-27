@@ -758,19 +758,62 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         Toast.makeText(app, "Reset remembered desktop sites", Toast.LENGTH_SHORT).show()
     }
 
+    private fun ensureGeckoPlaybackControllerRegistered() {
+        if (com.brow.browser.media.MediaPlaybackController.geckoControl == null) {
+            com.brow.browser.media.MediaPlaybackController.geckoControl =
+                object : com.brow.browser.media.BackgroundPlaybackControl {
+                    private fun playingTab() =
+                        _tabs.value.firstOrNull { it.isPlayingAudio }
+                            ?: _tabs.value.firstOrNull { it.id == _activeTabId.value }
+
+                    override val title: String
+                        get() = playingTab()?.title?.takeIf { it.isNotBlank() } ?: "Playing video"
+
+                    override val subtitle: String
+                        get() {
+                            val domain = playingTab()?.siteDomain?.takeIf { it.isNotBlank() }
+                            return if (domain != null) "$domain · Swipe away to stop" else "Playing in background · Swipe away to stop"
+                        }
+
+                    override val isPlaying: Boolean
+                        get() = _tabs.value.any { it.isPlayingAudio }
+
+                    override fun play() {
+                        geckoEngine.resumeActiveMediaSession(_activeTabId.value)
+                    }
+
+                    override fun pause() {
+                        geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)
+                    }
+
+                    override fun stop() {
+                        geckoEngine.stopAllMediaPlayback()
+                        _tabs.update { list -> list.map { it.copy(isPlayingAudio = false) } }
+                    }
+                }
+        }
+    }
+
     fun onAppBackgrounded() {
+        ensureGeckoPlaybackControllerRegistered()
         _isAppInBackground.value = true
         if (safeBrowsingState.value.isLocked) {
             geckoEngine.pauseAndMuteAllMedia()
+            com.brow.browser.media.MediaPlaybackController.stopAllPlayback(app)
             return
         }
         if (!_allowBackgroundVideo.value) {
             geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = true)
+            com.brow.browser.media.MediaPlaybackController.stopAllPlayback(app)
+        } else {
+            com.brow.browser.media.MediaPlaybackController.onAppBackgrounded(app)
         }
     }
 
     fun onAppForegrounded() {
+        ensureGeckoPlaybackControllerRegistered()
         _isAppInBackground.value = false
+        com.brow.browser.media.MediaPlaybackController.onAppForegrounded(app)
         if (!safeBrowsingState.value.isLocked) {
             geckoEngine.resumeActiveSession(_activeTabId.value)
         }
@@ -1570,9 +1613,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 closeTab(tabId)
             },
             onAudioPlayingChange = { playing ->
+                ensureGeckoPlaybackControllerRegistered()
                 _tabs.update { list ->
                     list.map { if (it.id == tabId) it.copy(isPlayingAudio = playing) else it }
                 }
+                com.brow.browser.media.MediaPlaybackController.syncNotification(app)
             },
             onLoadError = { _, errMsg ->
                 _tabs.update { list ->

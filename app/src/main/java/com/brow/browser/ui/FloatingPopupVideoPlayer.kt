@@ -193,12 +193,26 @@ fun FloatingPopupVideoPlayer(
     }
 
     DisposableEffect(exoPlayer) {
+        val control = object : com.brow.browser.media.BackgroundPlaybackControl {
+            override val title: String get() = video.title.ifBlank { "Popup video" }
+            override val subtitle: String get() = "Popup player · Swipe away to stop"
+            override val isPlaying: Boolean get() = exoPlayer.isPlaying
+            override fun play() { exoPlayer.play() }
+            override fun pause() { exoPlayer.pause() }
+            override fun stop() {
+                exoPlayer.pause()
+                exoPlayer.stop()
+            }
+        }
+        com.brow.browser.media.MediaPlaybackController.popupControl = control
+
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (playing) {
                     onPopupStartedPlaying()
                 }
+                com.brow.browser.media.MediaPlaybackController.syncNotification(context)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -259,6 +273,10 @@ fun FloatingPopupVideoPlayer(
         }
         exoPlayer.addListener(listener)
         onDispose {
+            if (com.brow.browser.media.MediaPlaybackController.popupControl === control) {
+                com.brow.browser.media.MediaPlaybackController.popupControl = null
+                com.brow.browser.media.MediaPlaybackController.syncNotification(context)
+            }
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }

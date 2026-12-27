@@ -257,9 +257,26 @@ fun VideoStudioScreen(
 
     // Listen to ExoPlayer state changes
     DisposableEffect(exoPlayer) {
+        val control = object : com.brow.browser.media.BackgroundPlaybackControl {
+            override val title: String
+                get() = activeQueue.firstOrNull { it.id == currentPlayingId }?.title?.ifBlank { "Video Studio" } ?: "Video Studio"
+            override val subtitle: String
+                get() = "Video Studio · Swipe away to stop"
+            override val isPlaying: Boolean
+                get() = exoPlayer.isPlaying
+            override fun play() { exoPlayer.play() }
+            override fun pause() { exoPlayer.pause() }
+            override fun stop() {
+                exoPlayer.pause()
+                exoPlayer.stop()
+            }
+        }
+        com.brow.browser.media.MediaPlaybackController.studioControl = control
+
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                com.brow.browser.media.MediaPlaybackController.syncNotification(context)
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -269,6 +286,7 @@ fun VideoStudioScreen(
                 if (!id.isNullOrBlank()) {
                     currentPlayingId = id
                 }
+                com.brow.browser.media.MediaPlaybackController.syncNotification(context)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -278,6 +296,10 @@ fun VideoStudioScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
+            if (com.brow.browser.media.MediaPlaybackController.studioControl === control) {
+                com.brow.browser.media.MediaPlaybackController.studioControl = null
+                com.brow.browser.media.MediaPlaybackController.syncNotification(context)
+            }
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }

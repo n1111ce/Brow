@@ -33,6 +33,12 @@ class DownloadForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep downloads running, but stop any background video/audio when user swipes app from Recents
+        com.brow.browser.media.MediaPlaybackController.stopAllPlayback(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onCreate() {
         super.onCreate()
         createChannels()

@@ -702,11 +702,19 @@ class GeckoEngineManager(
         }
     }
 
+    private val activeMediaSessions = ConcurrentHashMap<String, MediaSession>()
+
     /**
      * Pauses all playing video/audio without muting them (used when background video playback
      * is disabled and the user leaves Brow or switches tabs).
      */
     fun pauseAllMediaWithoutMuting(deactivateSessions: Boolean = true) {
+        activeMediaSessions.values.forEach { ms ->
+            try {
+                ms.pause()
+            } catch (_: Exception) {
+            }
+        }
         try {
             nativePort?.postMessage(
                 JSONObject().apply {
@@ -724,6 +732,25 @@ class GeckoEngineManager(
                 }
             }
         }
+    }
+
+    fun resumeActiveMediaSession(tabId: String?) {
+        val target = (tabId?.let { activeMediaSessions[it] }) ?: activeMediaSessions.values.firstOrNull()
+        try {
+            target?.play()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun stopAllMediaPlayback() {
+        activeMediaSessions.values.forEach { ms ->
+            try {
+                ms.pause()
+                ms.stop()
+            } catch (_: Exception) {
+            }
+        }
+        pauseAllMediaWithoutMuting(deactivateSessions = true)
     }
 
     fun recoverSessionIfNeeded(tabId: String, targetUrl: String? = null): Boolean {
@@ -1041,11 +1068,17 @@ class GeckoEngineManager(
         }
 
         session.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSessions[tabId] = mediaSession
+            }
+
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSessions[tabId] = mediaSession
                 onAudioPlayingChange(true)
             }
 
             override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSessions[tabId] = mediaSession
                 onAudioPlayingChange(false)
             }
 
@@ -1054,6 +1087,7 @@ class GeckoEngineManager(
             }
 
             override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSessions.remove(tabId)
                 onAudioPlayingChange(false)
             }
         }
