@@ -93,6 +93,12 @@ function connectNative() {
             });
           } catch (e) {}
         });
+      } else if (msg.type === "exitPageFullscreen") {
+        contentPorts.forEach((p) => {
+          try {
+            p.postMessage({ type: "exitPageFullscreen" });
+          } catch (e) {}
+        });
       } else if (msg.type === "browserFetch" && msg.reqId && msg.url) {
         handleBrowserFetch(msg.reqId, msg.url, msg.referer || "", !!msg.asBase64, msg.range || "");
       }
@@ -1000,7 +1006,20 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   const frameId = (sender && typeof sender.frameId === "number") ? sender.frameId : 0;
   const isTopFrame = !sender || frameId === 0;
 
-  if (msg.type === "pageThumbnail" && msg.url && tabId >= 0) {
+  const isActiveTab = !sender || !sender.tab || sender.tab.active !== false;
+
+  if (msg.type === "pageUrlChanged" && msg.url && isTopFrame && isActiveTab) {
+    postToNative({
+      type: "pageUrlChanged",
+      url: msg.url,
+      title: msg.title || ""
+    });
+  } else if (msg.type === "pageFullscreenChange" && isActiveTab) {
+    postToNative({
+      type: "pageFullscreenChange",
+      fullScreen: !!msg.fullScreen
+    });
+  } else if (msg.type === "pageThumbnail" && msg.url && tabId >= 0) {
     // Always accept the newest valid thumbnail so stale/failed placeholders are replaced immediately
     if (isTopFrame || tabThumbnails.get(tabId) !== msg.url) {
       tabThumbnails.set(tabId, msg.url);

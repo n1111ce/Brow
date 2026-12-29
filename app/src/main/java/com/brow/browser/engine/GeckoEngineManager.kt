@@ -93,6 +93,12 @@ class GeckoEngineManager(
     private val _blankContextMenuFlow = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 2)
     val blankContextMenuFlow: SharedFlow<Pair<String, String>> = _blankContextMenuFlow.asSharedFlow()
 
+    private val _pageUrlSyncFlow = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 8)
+    val pageUrlSyncFlow: SharedFlow<Pair<String, String>> = _pageUrlSyncFlow.asSharedFlow()
+
+    private val _pageFullscreenFlow = MutableSharedFlow<Boolean>(extraBufferCapacity = 4)
+    val pageFullscreenFlow: SharedFlow<Boolean> = _pageFullscreenFlow.asSharedFlow()
+
     private val _latestPageThumbnail = MutableStateFlow<String?>(null)
     val latestPageThumbnail: StateFlow<String?> = _latestPageThumbnail.asStateFlow()
 
@@ -500,6 +506,16 @@ class GeckoEngineManager(
                     _directDownloadFlow.tryEmit(ev)
                 }
             }
+            "pageUrlChanged" -> {
+                val url = json.optString("url", "")
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    val title = json.optString("title", "")
+                    _pageUrlSyncFlow.tryEmit(url to title)
+                }
+            }
+            "pageFullscreenChange" -> {
+                _pageFullscreenFlow.tryEmit(json.optBoolean("fullScreen", false))
+            }
             "popupVideoPlayer" -> {
                 val url = json.optString("url", "")
                 if (url.isBlank()) return
@@ -728,6 +744,13 @@ class GeckoEngineManager(
         }
     }
 
+    fun exitPageFullscreen() {
+        try {
+            nativePort?.postMessage(JSONObject().put("type", "exitPageFullscreen"))
+        } catch (_: Exception) {
+        }
+    }
+
     /**
      * Immediately pauses and mutes all streaming video/audio across all open tabs & iframes
      * when Safe Browsing locks (e.g., Bluetooth device disconnected), while keeping sessions
@@ -950,18 +973,37 @@ class GeckoEngineManager(
 
         val session = GeckoSession(sessionSettings)
 
+        val handleLocationUpdate: (GeckoSession, String?) -> Unit = { s, url ->
+            if (!url.isNullOrBlank() && url != "about:blank") {
+                sessionCurrentUrls[tabId] = url
+                applyDesktopModeToSession(s, url)
+                if (activeTabIdForExtensions == tabId && s.isOpen) {
+                    try {
+                        runtime.webExtensionController.setTabActive(s, true)
+                    } catch (_: Exception) {
+                    }
+                }
+                onLocationChange(url)
+            }
+        }
+
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            @Suppress("OVERRIDE_DEPRECATION")
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>
+            ) {
+                handleLocationUpdate(session, url)
+            }
+
             override fun onLocationChange(
                 session: GeckoSession,
                 url: String?,
                 perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean
             ) {
-                if (!url.isNullOrBlank() && url != "about:blank") {
-                    sessionCurrentUrls[tabId] = url
-                    applyDesktopModeToSession(session, url)
-                    onLocationChange(url)
-                }
+                handleLocationUpdate(session, url)
             }
 
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
@@ -1143,6 +1185,9 @@ class GeckoEngineManager(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    handleLocationUpdate(session, url)
+                }
                 onLoadingChange(true)
                 onAudioPlayingChange(false)
                 clearDetectedMedia()

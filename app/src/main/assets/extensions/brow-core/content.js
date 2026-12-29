@@ -1428,9 +1428,104 @@
     } catch (e) {}
   }
 
-  window.addEventListener("pagehide", () => stopTrimPreview(true));
+  // =========================================================================
+  // 4. Real-Time Top-Frame URL Sync & Universal Video Fullscreen Detection
+  // =========================================================================
+  if (window === window.top) {
+    let lastReportedHref = "";
+    const syncTopUrl = () => {
+      try {
+        if (document.hidden) return;
+        const href = location.href || "";
+        if ((href.startsWith("http://") || href.startsWith("https://")) && href !== lastReportedHref) {
+          lastReportedHref = href;
+          browser.runtime.sendMessage({
+            type: "pageUrlChanged",
+            url: href,
+            title: document.title || ""
+          });
+        }
+      } catch (e) {}
+    };
+    syncTopUrl();
+    window.addEventListener("pageshow", syncTopUrl, true);
+    window.addEventListener("popstate", syncTopUrl, true);
+    window.addEventListener("hashchange", syncTopUrl, true);
+    document.addEventListener("click", () => {
+      setTimeout(syncTopUrl, 180);
+      setTimeout(syncTopUrl, 700);
+    }, true);
+    setInterval(syncTopUrl, 600);
+  }
 
-  // Connect every frame to background.js so pauseAllMedia, seekVideoPosition & trimPreviewUpdate reach nested iframes too;
+  let lastReportedFullscreen = false;
+  const detectCssVideoFullscreen = () => {
+    if (window !== window.top) return false;
+    try {
+      const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      if (vw < 200 || vh < 200) return false;
+      const knownFsEl = document.querySelector(
+        ".vjs-fullscreen, .jw-flag-fullscreen, .plyr--fullscreen-fallback, .fp-fullscreen, [data-fullscreen='true']"
+      );
+      if (knownFsEl) {
+        const r = knownFsEl.getBoundingClientRect();
+        if (r.width >= vw * 0.9 && r.height >= vh * 0.85) return true;
+      }
+      const videos = document.querySelectorAll("video");
+      for (let i = 0; i < videos.length; i++) {
+        const v = videos[i];
+        const vr = v.getBoundingClientRect();
+        if (vr.width < vw * 0.88 || vr.height < vh * 0.82) continue;
+        // Walk up to check if the video or its player wrapper is fixed full-viewport
+        let el = v;
+        for (let depth = 0; el && depth < 6; depth++) {
+          const cs = getComputedStyle(el);
+          if (cs && cs.position === "fixed") {
+            const er = el.getBoundingClientRect();
+            const z = parseInt(cs.zIndex || "0", 10);
+            if (er.width >= vw * 0.92 && er.height >= vh * 0.88 && (isNaN(z) || z >= 10)) {
+              return true;
+            }
+          }
+          el = el.parentElement;
+        }
+      }
+    } catch (e) {}
+    return false;
+  };
+
+  const syncFullscreenState = () => {
+    try {
+      const domFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      const cssFs = domFs ? false : detectCssVideoFullscreen();
+      const nextFs = domFs || cssFs;
+      if (nextFs !== lastReportedFullscreen) {
+        lastReportedFullscreen = nextFs;
+        browser.runtime.sendMessage({
+          type: "pageFullscreenChange",
+          fullScreen: nextFs
+        });
+      }
+    } catch (e) {}
+  };
+
+  document.addEventListener("fullscreenchange", syncFullscreenState, true);
+  document.addEventListener("webkitfullscreenchange", syncFullscreenState, true);
+  if (window === window.top) {
+    setInterval(syncFullscreenState, 650);
+  }
+  window.addEventListener("pagehide", () => {
+    stopTrimPreview(true);
+    if (lastReportedFullscreen) {
+      lastReportedFullscreen = false;
+      try {
+        browser.runtime.sendMessage({ type: "pageFullscreenChange", fullScreen: false });
+      } catch (e) {}
+    }
+  });
+
+  // Connect every frame to background.js so pauseAllMedia, seekVideoPosition, trimPreviewUpdate & exitPageFullscreen reach nested iframes too;
   // only top frame responds to debugSite requests.
   try {
     const cPort = browser.runtime.connect({ name: "browContent" });
@@ -1486,6 +1581,15 @@
         }
       } else if (msg.type === "trimPreviewUpdate") {
         applyTrimPreview(msg);
+      } else if (msg.type === "exitPageFullscreen") {
+        try {
+          if (document.fullscreenElement && document.exitFullscreen) {
+            document.exitFullscreen().catch(() => {});
+          } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+            document.webkitExitFullscreen();
+          }
+        } catch (e) {}
+        lastReportedFullscreen = false;
       } else if (msg.type === "debugSite" && window === window.top) {
         const report = buildAnonymizedDebugReport();
         cPort.postMessage({ type: "debugSiteResult", report: report });

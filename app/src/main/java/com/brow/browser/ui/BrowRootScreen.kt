@@ -705,17 +705,23 @@ fun BrowRootScreen(
                             setDynamicToolbarMaxHeight(0)
                             activeSession.setActive(true)
                             setSession(activeSession)
-                            tag = surfaceResetToken
+                            tag = Pair(surfaceResetToken, isImmersiveVideo)
                         }
                     },
                     update = { view ->
-                        val lastToken = view.tag as? Int
+                        val prev = view.tag as? Pair<*, *>
+                        val lastToken = prev?.first as? Int
+                        val lastFs = prev?.second as? Boolean
                         if (view.session !== activeSession || lastToken != surfaceResetToken) {
                             view.releaseSession()
                             activeSession.setActive(true)
                             view.setSession(activeSession)
-                            view.tag = surfaceResetToken
                         }
+                        if (lastFs != isImmersiveVideo) {
+                            view.setDynamicToolbarMaxHeight(0)
+                            view.post { view.requestLayout() }
+                        }
+                        view.tag = Pair(surfaceResetToken, isImmersiveVideo)
                     },
                     modifier = Modifier.fillMaxSize()
                 )

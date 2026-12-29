@@ -359,6 +359,38 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Real-time top-frame URL sync from content script (catches SPA pushState/replaceState/hash sublinks)
+        viewModelScope.launch {
+            geckoEngine.pageUrlSyncFlow.collect { (newUrl, pageTitle) ->
+                if (_showDashboard.value) return@collect
+                val activeId = _activeTabId.value ?: return@collect
+                val newDomain = BrowRepository.extractDomain(newUrl)
+                _tabs.update { list ->
+                    list.map { tab ->
+                        if (tab.id == activeId) {
+                            tab.copy(
+                                url = newUrl,
+                                siteDomain = newDomain.ifBlank { tab.siteDomain },
+                                title = pageTitle.ifBlank { tab.title },
+                                loadError = null
+                            )
+                        } else {
+                            tab
+                        }
+                    }
+                }
+            }
+        }
+
+        // Universal fullscreen sync (backup for DOM fullscreen inside iframes & CSS pseudo-fullscreen players)
+        viewModelScope.launch {
+            geckoEngine.pageFullscreenFlow.collect { fullScreen ->
+                if (!_showDashboard.value && _activeTabId.value != null) {
+                    _isFullscreen.value = fullScreen
+                }
+            }
+        }
+
         // Safe Browsing: shut streaming audio/video immediately when Bluetooth device disconnects
         viewModelScope.launch {
             var wasLocked = false
@@ -366,6 +398,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 if (sb.isLocked) {
                     if (_isFullscreen.value) {
                         getActiveSession()?.exitFullScreen()
+                        geckoEngine.exitPageFullscreen()
                         _isFullscreen.value = false
                     }
                     geckoEngine.pauseAndMuteAllMedia()
@@ -1266,6 +1299,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         if (safeBrowsingState.value.isLocked) return false
         if (_isFullscreen.value) {
             getActiveSession()?.exitFullScreen()
+            geckoEngine.exitPageFullscreen()
             _isFullscreen.value = false
             return true
         }

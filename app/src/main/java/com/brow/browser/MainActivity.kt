@@ -104,6 +104,15 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(isFullscreen) {
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val lp = window.attributes
+                        lp.layoutInDisplayCutoutMode = if (isFullscreen) {
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        } else {
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                        }
+                        window.attributes = lp
+                    }
                     if (isFullscreen) {
                         controller.systemBarsBehavior =
                             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
