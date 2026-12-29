@@ -11,7 +11,9 @@
     const ua = (typeof navigator !== "undefined" && navigator.userAgent) ? navigator.userAgent : "";
     if (ua.indexOf("Chrome/") !== -1 && ua.indexOf("Firefox/") === -1) {
       const isMobile = ua.indexOf("Mobile") !== -1 || ua.indexOf("Android") !== -1;
-      const platformName = isMobile ? "Android" : "Windows";
+      const isWindows = ua.indexOf("Windows") !== -1;
+      const platformName = isMobile ? "Android" : (isWindows ? "Windows" : "Linux");
+      const navPlatformValue = isMobile ? "Linux armv81" : (isWindows ? "Win32" : "Linux x86_64");
       const navProto = Object.getPrototypeOf(navigator);
       if (navProto) {
         Object.defineProperty(navProto, "vendor", {
@@ -19,6 +21,19 @@
           enumerable: true,
           get: function () { return "Google Inc."; }
         });
+        Object.defineProperty(navProto, "productSub", {
+          configurable: true,
+          enumerable: true,
+          get: function () { return "20030107"; }
+        });
+        Object.defineProperty(navProto, "platform", {
+          configurable: true,
+          enumerable: true,
+          get: function () { return navPlatformValue; }
+        });
+        try { delete navProto.oscpu; } catch (e) {}
+        try { delete navProto.buildID; } catch (e) {}
+        try { delete navProto.taintEnabled; } catch (e) {}
         if (!("userAgentData" in navigator)) {
           const brands = [
             { brand: "Chromium", version: "134" },
@@ -42,7 +57,7 @@
                 if (hints.indexOf("architecture") !== -1) out.architecture = isMobile ? "arm" : "x86";
                 if (hints.indexOf("bitness") !== -1) out.bitness = "64";
                 if (hints.indexOf("model") !== -1) out.model = isMobile ? "K" : "";
-                if (hints.indexOf("platformVersion") !== -1) out.platformVersion = isMobile ? "14.0.0" : "15.0.0";
+                if (hints.indexOf("platformVersion") !== -1) out.platformVersion = isMobile ? "14.0.0" : (isWindows ? "15.0.0" : "6.8.0");
                 if (hints.indexOf("uaFullVersion") !== -1) out.uaFullVersion = "134.0.0.0";
                 if (hints.indexOf("fullVersionList") !== -1) {
                   out.fullVersionList = [
@@ -62,6 +77,9 @@
           });
         }
       }
+      try { delete window.InstallTrigger; } catch (e) {}
+      try { delete window.mozInnerScreenX; } catch (e) {}
+      try { delete window.mozInnerScreenY; } catch (e) {}
       if (typeof window.chrome === "undefined") {
         Object.defineProperty(window, "chrome", {
           configurable: true,

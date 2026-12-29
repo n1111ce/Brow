@@ -110,7 +110,7 @@ fun FloatingPopupVideoPlayer(
     val context = LocalContext.current
     val density = LocalDensity.current
 
-    var isExpanded by remember { mutableStateOf(false) }
+    var isExpanded by remember(video.id) { mutableStateOf(video.startExpanded) }
     var showControls by remember { mutableStateOf(true) }
     var isPlaying by remember(video.id) { mutableStateOf(true) }
     var isBuffering by remember(video.id) { mutableStateOf(true) }
@@ -128,10 +128,26 @@ fun FloatingPopupVideoPlayer(
     var triedHlsFallback by remember(video.id, useGeckoBridge) { mutableStateOf(false) }
 
     val exoPlayer = remember(video.id, useGeckoBridge) {
+        val requestHeaders = buildMap {
+            putAll(video.headers)
+            if (keys.none { it.equals("Referer", ignoreCase = true) } && video.pageUrl.isNotBlank()) {
+                put("Referer", video.pageUrl)
+            }
+            if (keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                put(
+                    "User-Agent",
+                    geckoEngine.resolveEffectiveUserAgentForUrl(video.pageUrl.ifBlank { video.url })
+                )
+            }
+        }
         val dataSourceFactory: DataSource.Factory = if (useGeckoBridge) {
-            val ref = video.headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+            val ref = requestHeaders.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
                 ?: video.pageUrl
-            GeckoBridgeDataSourceFactory(geckoEngine = geckoEngine, referer = ref)
+            GeckoBridgeDataSourceFactory(
+                geckoEngine = geckoEngine,
+                referer = ref,
+                headers = requestHeaders
+            )
         } else {
             val okHttp = OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -139,19 +155,6 @@ fun FloatingPopupVideoPlayer(
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
-
-            val requestHeaders = buildMap {
-                putAll(video.headers)
-                if (keys.none { it.equals("Referer", ignoreCase = true) } && video.pageUrl.isNotBlank()) {
-                    put("Referer", video.pageUrl)
-                }
-                if (keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                    val effectiveUa = geckoEngine.resolveUserAgentOverrideForUrl(
-                        video.pageUrl.ifBlank { video.url }
-                    ) ?: "Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0"
-                    put("User-Agent", effectiveUa)
-                }
-            }
 
             OkHttpDataSource.Factory(okHttp)
                 .setDefaultRequestProperties(requestHeaders)
@@ -820,15 +823,17 @@ private fun formatTimeMs(ms: Long): String {
 @OptIn(UnstableApi::class)
 private class GeckoBridgeDataSourceFactory(
     private val geckoEngine: GeckoEngineManager,
-    private val referer: String
+    private val referer: String,
+    private val headers: Map<String, String>
 ) : DataSource.Factory {
-    override fun createDataSource(): DataSource = GeckoBridgeDataSource(geckoEngine, referer)
+    override fun createDataSource(): DataSource = GeckoBridgeDataSource(geckoEngine, referer, headers)
 }
 
 @OptIn(UnstableApi::class)
 private class GeckoBridgeDataSource(
     private val geckoEngine: GeckoEngineManager,
-    private val referer: String
+    private val referer: String,
+    private val headers: Map<String, String>
 ) : BaseDataSource(true) {
 
     private var currentUri: Uri? = null
@@ -850,7 +855,7 @@ private class GeckoBridgeDataSource(
         }
 
         val fetched = runBlocking {
-            geckoEngine.fetchBytesViaBrowser(url, referer, rangeHeader)
+            geckoEngine.fetchBytesViaBrowser(url, referer, rangeHeader, headers)
         }.getOrElse { err ->
             throw IOException(err.message ?: "Browser fetch failed", err)
         }

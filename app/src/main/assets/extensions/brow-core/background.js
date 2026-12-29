@@ -15,11 +15,13 @@ let customBlockedDomains = [];
 const CHROME_MOBILE_UA =
   "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
 const CHROME_DESKTOP_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 const CHROME_SEC_CH_UA = '"Chromium";v="134", "Not:A-Brand";v="24", "Google Chrome";v="134"';
 
 // Track captured request headers and response Content-Types for media downloads & popup player
 const recentHeaders = new Map();
+const recentOriginHeaders = new Map(); // origin -> latest captured media/XHR request headers
+const pendingBrowserFetches = new Map(); // fetchToken -> { headers, referer }
 const recentContentTypes = new Map();
 const seenMedia = new Set();
 const frameLatestMedia = new Map(); // "${tabId}:${frameId}" -> mediaObj
@@ -39,6 +41,16 @@ function extractNormalizedHost(urlStr) {
   if (!urlStr || typeof urlStr !== "string") return "";
   try {
     return normalizeDomainHost(new URL(urlStr).hostname);
+  } catch (e) {
+    return "";
+  }
+}
+
+function extractUrlOrigin(urlStr) {
+  if (!urlStr || typeof urlStr !== "string") return "";
+  try {
+    const o = new URL(urlStr).origin;
+    return o && o !== "null" ? o : "";
   } catch (e) {
     return "";
   }
@@ -72,23 +84,34 @@ function isChromeExcludedUrl(urlStr) {
   );
 }
 
+function resolveTopAncestorUrl(details) {
+  if (!details) return "";
+  if (details.type === "main_frame" && details.url) return details.url;
+  if (Array.isArray(details.frameAncestors) && details.frameAncestors.length > 0) {
+    const topAnc = details.frameAncestors[details.frameAncestors.length - 1];
+    if (topAnc && topAnc.url) return topAnc.url;
+  }
+  const tabId = typeof details.tabId === "number" ? details.tabId : -1;
+  if (tabId >= 0 && tabTopUrls.has(tabId)) {
+    return tabTopUrls.get(tabId) || "";
+  }
+  return details.documentUrl || details.originUrl || details.url || "";
+}
+
 function resolveChromeHeaderProfile(details) {
   const reqUrl = (details && details.url) || "";
   if (isChromeExcludedUrl(reqUrl)) return null;
 
-  const tabId = (details && typeof details.tabId === "number") ? details.tabId : -1;
-  const topUrl =
-    (details && details.type === "main_frame" ? reqUrl : "") ||
-    (tabId >= 0 ? tabTopUrls.get(tabId) : "") ||
-    (details && (details.documentUrl || details.originUrl)) ||
-    reqUrl;
-
+  const topUrl = resolveTopAncestorUrl(details);
   if (isChromeExcludedUrl(topUrl)) return null;
 
   const topHost = extractNormalizedHost(topUrl);
+  const docHost = extractNormalizedHost((details && details.documentUrl) || "");
   const reqHost = extractNormalizedHost(reqUrl);
   const explicitMatch =
-    hostMatchesList(topHost, chromeDomains) || hostMatchesList(reqHost, chromeDomains);
+    hostMatchesList(topHost, chromeDomains) ||
+    hostMatchesList(docHost, chromeDomains) ||
+    hostMatchesList(reqHost, chromeDomains);
 
   if (!explicitMatch) {
     if (!chromeCompatMode) return null;
@@ -102,12 +125,12 @@ function resolveChromeHeaderProfile(details) {
     }
   }
 
-  const useDesktop = desktopMode || hostMatchesList(topHost, desktopDomains);
+  const useDesktop = desktopMode || hostMatchesList(topHost, desktopDomains) || hostMatchesList(docHost, desktopDomains);
   return {
     userAgent: useDesktop ? CHROME_DESKTOP_UA : CHROME_MOBILE_UA,
     secChUa: CHROME_SEC_CH_UA,
     secChUaMobile: useDesktop ? "?0" : "?1",
-    secChUaPlatform: useDesktop ? '"Windows"' : '"Android"'
+    secChUaPlatform: useDesktop ? '"Linux"' : '"Android"'
   };
 }
 
@@ -202,7 +225,14 @@ function connectNative() {
           } catch (e) {}
         });
       } else if (msg.type === "browserFetch" && msg.reqId && msg.url) {
-        handleBrowserFetch(msg.reqId, msg.url, msg.referer || "", !!msg.asBase64, msg.range || "");
+        handleBrowserFetch(
+          msg.reqId,
+          msg.url,
+          msg.referer || "",
+          !!msg.asBase64,
+          msg.range || "",
+          (msg.headers && typeof msg.headers === "object") ? msg.headers : {}
+        );
       }
     });
     port.onDisconnect.addListener(() => {
@@ -225,19 +255,79 @@ function arrayBufferToBase64(buffer) {
   return btoa(chunks.join(""));
 }
 
-async function handleBrowserFetch(reqId, url, referer, asBase64, rangeHeader) {
+function findCapturedHeadersForUrl(urlStr) {
+  if (!urlStr) return {};
+  const exact = recentHeaders.get(urlStr);
+  if (exact) return exact;
+  const clean = stripRangeQueryParams(urlStr);
+  if (clean !== urlStr && recentHeaders.has(clean)) {
+    return recentHeaders.get(clean);
+  }
+  const origin = extractUrlOrigin(urlStr);
+  if (origin && recentOriginHeaders.has(origin)) {
+    return recentOriginHeaders.get(origin);
+  }
+  return {};
+}
+
+function mergeFetchHeaders(url, referer, callerHeaders) {
+  const merged = {};
+  const setCi = (name, val) => {
+    if (!name || !val) return;
+    const lower = name.toLowerCase();
+    for (const existing of Object.keys(merged)) {
+      if (existing.toLowerCase() === lower) {
+        merged[existing] = String(val);
+        return;
+      }
+    }
+    merged[name] = String(val);
+  };
+  const hasCi = (name) => {
+    const lower = name.toLowerCase();
+    return Object.keys(merged).some((k) => k.toLowerCase() === lower);
+  };
+
+  // 1. Base headers captured from live browser requests to this URL / CDN origin
+  const captured = findCapturedHeadersForUrl(url);
+  for (const k of Object.keys(captured)) {
+    setCi(k, captured[k]);
+  }
+  // 2. Caller-provided headers from DetectedMedia (fill any missing headers, and honor explicit Referer/UA)
+  if (callerHeaders && typeof callerHeaders === "object") {
+    for (const k of Object.keys(callerHeaders)) {
+      const lower = k.toLowerCase();
+      // Prefer live captured Cookie/Origin if present; otherwise apply caller header
+      if ((lower === "cookie" || lower === "origin") && hasCi(lower)) continue;
+      setCi(k, callerHeaders[k]);
+    }
+  }
+  if (referer && (referer.startsWith("http://") || referer.startsWith("https://")) && !hasCi("referer")) {
+    setCi("Referer", referer);
+  }
+  return merged;
+}
+
+async function handleBrowserFetch(reqId, url, referer, asBase64, rangeHeader, callerHeaders) {
+  const fetchToken = reqId + "_" + Math.random().toString(36).slice(2, 10);
+  const mergedHeaders = mergeFetchHeaders(url, referer, callerHeaders);
+  pendingBrowserFetches.set(fetchToken, {
+    headers: mergedHeaders,
+    referer: referer || ""
+  });
   try {
+    const reqHdrs = {
+      "X-Brow-Fetch-Token": fetchToken
+    };
+    if (rangeHeader) {
+      reqHdrs["Range"] = rangeHeader;
+    }
     const opts = {
       method: "GET",
       credentials: "include",
-      cache: "no-store"
+      cache: "no-store",
+      headers: reqHdrs
     };
-    if (referer && (referer.startsWith("http://") || referer.startsWith("https://"))) {
-      opts.referrer = referer;
-    }
-    if (rangeHeader) {
-      opts.headers = { Range: rangeHeader };
-    }
     const resp = await fetch(url, opts);
     if (!resp.ok) {
       postToNative({
@@ -276,6 +366,8 @@ async function handleBrowserFetch(reqId, url, referer, asBase64, rangeHeader) {
       status: 0,
       error: (e && e.message) ? e.message : "Browser fetch failed"
     });
+  } finally {
+    pendingBrowserFetches.delete(fetchToken);
   }
 }
 
@@ -478,7 +570,7 @@ function isMediaSegmentUrl(urlStr) {
 
 function isLikelyPreviewClipUrl(urlStr) {
   const lower = (urlStr || "").toLowerCase();
-  return /(\/|_|-)(preview|previews|teaser|thumb|thumbs|thumbnail|sprite|trailer|hover|mini|short_clip)(\/|_|-|\.)/i.test(lower);
+  return /(\/|_|-)(preview|previews|teaser|thumb|thumbs|thumbnail|sprite|trailer|hover|mini|short_clip|nosleep|wakelock|blank|dummy|empty|silent|pixel|spacer|bumper)(\/|_|-|\.)/i.test(lower);
 }
 
 function classifyMediaUrl(urlStr, contentType, resourceType = "", effectiveSize = -1, hasContentRange = false) {
@@ -969,13 +1061,100 @@ browser.webRequest.onBeforeRequest.addListener(
 );
 
 // 2. Apply Chrome Compatibility headers (User-Agent + Sec-CH-UA Client Hints) when enabled,
-//    then capture exact browser request headers (Referer, Cookie, User-Agent, Origin, Authorization)
-//    and report HLS/DASH right here so headers are guaranteed populated (prevents HTTP 403!)
+//    rewrite internal browserFetch headers (stripping moz-extension:// Origin and injecting exact
+//    Referer, Origin, Cookie, Authorization, and User-Agent), and capture live media headers!
 browser.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
     const url = details.url || "";
     let headersModified = false;
-    const reqHeaders = details.requestHeaders ? details.requestHeaders.slice() : [];
+    let reqHeaders = details.requestHeaders ? details.requestHeaders.slice() : [];
+
+    // Check if this request was initiated by handleBrowserFetch (downloader / popup player bridge)
+    let fetchToken = "";
+    for (let i = 0; i < reqHeaders.length; i++) {
+      if (reqHeaders[i].name.toLowerCase() === "x-brow-fetch-token") {
+        fetchToken = reqHeaders[i].value || "";
+        reqHeaders.splice(i, 1);
+        headersModified = true;
+        break;
+      }
+    }
+
+    if (fetchToken) {
+      const ctx = pendingBrowserFetches.get(fetchToken);
+      const inject = (ctx && ctx.headers) ? ctx.headers : findCapturedHeadersForUrl(url);
+
+      // Strip Origin: moz-extension://... which causes immediate HTTP 403 on video CDNs
+      reqHeaders = reqHeaders.filter((h) => {
+        const lower = h.name.toLowerCase();
+        if (lower === "origin" && String(h.value || "").startsWith("moz-extension://")) {
+          headersModified = true;
+          return false;
+        }
+        return true;
+      });
+
+      const upsertHeader = (name, value) => {
+        if (!value) return;
+        const lower = name.toLowerCase();
+        for (let i = 0; i < reqHeaders.length; i++) {
+          if (reqHeaders[i].name.toLowerCase() === lower) {
+            if (lower === "cookie" && reqHeaders[i].value && reqHeaders[i].value !== value) {
+              // Merge extension jar cookies with captured partitioned first-party cookies
+              const existingNames = new Set(
+                reqHeaders[i].value.split(";").map((c) => c.trim().split("=")[0]).filter(Boolean)
+              );
+              const extras = String(value)
+                .split(";")
+                .map((c) => c.trim())
+                .filter((c) => {
+                  const k = c.split("=")[0];
+                  return k && !existingNames.has(k);
+                });
+              if (extras.length > 0) {
+                reqHeaders[i] = { name: reqHeaders[i].name, value: reqHeaders[i].value + "; " + extras.join("; ") };
+                headersModified = true;
+              }
+            } else if (reqHeaders[i].value !== value) {
+              reqHeaders[i] = { name: reqHeaders[i].name, value: value };
+              headersModified = true;
+            }
+            return;
+          }
+        }
+        reqHeaders.push({ name: name, value: value });
+        headersModified = true;
+      };
+
+      for (const k of Object.keys(inject)) {
+        const lower = k.toLowerCase();
+        if (
+          lower === "referer" ||
+          lower === "origin" ||
+          lower === "cookie" ||
+          lower === "user-agent" ||
+          lower === "authorization" ||
+          lower === "accept" ||
+          lower.startsWith("sec-ch-ua")
+        ) {
+          upsertHeader(k, inject[k]);
+        }
+      }
+
+      // If no Origin was captured but Referer is cross-origin to the CDN URL, synthesize Origin from Referer
+      // ONLY when the CDN is cross-origin (matching browser XHR/fetch CORS behavior expected by HLS CDNs)
+      const hasOriginNow = reqHeaders.some((h) => h.name.toLowerCase() === "origin");
+      const refHeader = reqHeaders.find((h) => h.name.toLowerCase() === "referer");
+      if (!hasOriginNow && refHeader && refHeader.value) {
+        const refOrigin = extractUrlOrigin(refHeader.value);
+        const targetOrigin = extractUrlOrigin(url);
+        if (refOrigin && targetOrigin && refOrigin !== targetOrigin) {
+          upsertHeader("Origin", refOrigin);
+        }
+      }
+
+      return headersModified ? { requestHeaders: reqHeaders } : {};
+    }
 
     const chromeProfile = resolveChromeHeaderProfile(details);
     if (chromeProfile && reqHeaders.length > 0) {
@@ -1017,7 +1196,8 @@ browser.webRequest.onBeforeSendHeaders.addListener(
           name === "cookie" ||
           name === "origin" ||
           name === "authorization" ||
-          name === "accept"
+          name === "accept" ||
+          name.startsWith("sec-ch-ua")
         ) {
           captured[h.name] = h.value;
         }
@@ -1031,6 +1211,15 @@ browser.webRequest.onBeforeSendHeaders.addListener(
         while (recentHeaders.size > 400) {
           const firstKey = recentHeaders.keys().next().value;
           recentHeaders.delete(firstKey);
+        }
+        const reqOrigin = extractUrlOrigin(url);
+        if (reqOrigin && (kind || isMediaSegmentUrl(url))) {
+          const prevOriginHdrs = recentOriginHeaders.get(reqOrigin) || {};
+          recentOriginHeaders.set(reqOrigin, Object.assign({}, prevOriginHdrs, captured));
+          while (recentOriginHeaders.size > 120) {
+            const firstOrigin = recentOriginHeaders.keys().next().value;
+            recentOriginHeaders.delete(firstOrigin);
+          }
         }
       }
       if (kind === "HLS" || kind === "DASH") {

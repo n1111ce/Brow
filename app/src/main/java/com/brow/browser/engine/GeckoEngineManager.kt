@@ -170,10 +170,15 @@ class GeckoEngineManager(
     private fun ensureGeckoMediaConfigFile(): String? {
         return try {
             val file = File(appContext.filesDir, "brow-gecko-config.yaml")
+            // Keep media.hls.enabled = false (matching Desktop Chrome): GeckoView's built-in
+            // GeckoHlsPlayer uses raw HttpURLConnection without cookies, Referer, Origin, or
+            // session userAgentOverride, causing HTTP 403 / decoy streams on protected video CDNs.
+            // With media.hls.enabled = false and MSE enabled, web players (hls.js, Video.js, JWPlayer,
+            // Plyr, Shaka) automatically use MSE over fetch/XHR with full session cookies & headers.
             val yaml = """
                 prefs:
                   media.hevc.enabled: true
-                  media.hls.enabled: true
+                  media.hls.enabled: false
                   media.av1.enabled: true
                   media.mediasource.enabled: true
                   media.mediasource.mp4.enabled: true
@@ -639,16 +644,27 @@ class GeckoEngineManager(
 
     fun isBrowserFetchAvailable(): Boolean = nativePort != null
 
-    suspend fun fetchTextViaBrowser(url: String, referer: String?): Result<String> {
-        return performBrowserFetch(url, referer, asBase64 = false)
+    suspend fun fetchTextViaBrowser(
+        url: String,
+        referer: String?,
+        headers: Map<String, String> = emptyMap()
+    ): Result<String> {
+        return performBrowserFetch(url, referer, asBase64 = false, headers = headers)
     }
 
     suspend fun fetchBytesViaBrowser(
         url: String,
         referer: String?,
-        rangeHeader: String? = null
+        rangeHeader: String? = null,
+        headers: Map<String, String> = emptyMap()
     ): Result<ByteArray> {
-        return performBrowserFetch(url, referer, asBase64 = true, rangeHeader = rangeHeader).mapCatching { b64 ->
+        return performBrowserFetch(
+            url = url,
+            referer = referer,
+            asBase64 = true,
+            rangeHeader = rangeHeader,
+            headers = headers
+        ).mapCatching { b64 ->
             Base64.decode(b64, Base64.DEFAULT)
         }
     }
@@ -657,13 +673,20 @@ class GeckoEngineManager(
         url: String,
         referer: String?,
         asBase64: Boolean,
-        rangeHeader: String? = null
+        rangeHeader: String? = null,
+        headers: Map<String, String> = emptyMap()
     ): Result<String> {
         val port = nativePort ?: return Result.failure(IllegalStateException("Browser bridge not ready"))
         val reqId = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<Result<String>>()
         pendingFetches[reqId] = deferred
         return try {
+            val headersJson = JSONObject()
+            headers.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    headersJson.put(k, v)
+                }
+            }
             val payload = JSONObject().apply {
                 put("type", "browserFetch")
                 put("reqId", reqId)
@@ -672,6 +695,9 @@ class GeckoEngineManager(
                 put("asBase64", asBase64)
                 if (!rangeHeader.isNullOrBlank()) {
                     put("range", rangeHeader)
+                }
+                if (headersJson.length() > 0) {
+                    put("headers", headersJson)
                 }
             }
             port.postMessage(payload)
@@ -760,6 +786,12 @@ class GeckoEngineManager(
     ): String? {
         if (!shouldUseChromeForUrl(url)) return null
         return if (useDesktop) CHROME_DESKTOP_UA else CHROME_MOBILE_UA
+    }
+
+    fun resolveEffectiveUserAgentForUrl(url: String?): String {
+        val useDesktop = shouldUseDesktopForUrl(url)
+        resolveUserAgentOverrideForUrl(url, useDesktop)?.let { return it }
+        return if (useDesktop) GECKO_DESKTOP_UA else GECKO_MOBILE_UA
     }
 
     private fun applyDesktopModeToSession(session: GeckoSession, url: String?) {
@@ -1818,7 +1850,11 @@ class GeckoEngineManager(
         const val CHROME_MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
         const val CHROME_DESKTOP_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        const val GECKO_MOBILE_UA =
+            "Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0"
+        const val GECKO_DESKTOP_UA =
+            "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
         private val VIDEO_FILE_EXT_REGEX =
             Regex("\\.(mp4|mkv|webm|mov|m4v|avi|flv|ts|m2ts|3gp|m3u8|mpd)(\\?|\$|#|\")", RegexOption.IGNORE_CASE)

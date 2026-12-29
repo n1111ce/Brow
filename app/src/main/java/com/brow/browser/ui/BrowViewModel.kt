@@ -847,13 +847,22 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         ).show()
     }
 
+    private fun reloadActiveTabAfterExtensionConfigSync() {
+        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            viewModelScope.launch {
+                kotlinx.coroutines.delay(50)
+                if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+                    getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                }
+            }
+        }
+    }
+
     fun toggleDesktopMode(enabled: Boolean) {
         browserPrefs.edit().putBoolean("desktop_mode", enabled).apply()
         _desktopMode.value = enabled
         geckoEngine.setDesktopMode(enabled)
-        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
-            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
-        }
+        reloadActiveTabAfterExtensionConfigSync()
         Toast.makeText(
             app,
             if (enabled) "Desktop site enabled for all sites" else "Mobile site enabled",
@@ -881,6 +890,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val currentlyRemembered = _desktopSiteDomains.value.any { domain == it || domain.endsWith(".$it") }
+        if (_desktopMode.value && !currentlyRemembered) {
+            toggleDesktopMode(false)
+            return
+        }
         val updated = if (currentlyRemembered) {
             _desktopSiteDomains.value.filterNot { domain == it || domain.endsWith(".$it") }.toSet()
         } else {
@@ -889,9 +902,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         browserPrefs.edit().putStringSet("desktop_site_domains", updated).apply()
         _desktopSiteDomains.value = updated
         geckoEngine.setDesktopDomains(updated)
-        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
-            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
-        }
+        reloadActiveTabAfterExtensionConfigSync()
         Toast.makeText(
             app,
             if (currentlyRemembered) "Mobile version restored for $domain" else "Desktop version remembered for $domain",
@@ -909,7 +920,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         if (active != null && !_showDashboard.value && !vpnManager.isBlockingTraffic()) {
             val activeNorm = normalizeDesktopDomain(active.siteDomain)
             if (activeNorm == norm || activeNorm.endsWith(".$norm")) {
-                getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                reloadActiveTabAfterExtensionConfigSync()
             }
         }
         Toast.makeText(app, "Removed $norm from desktop sites", Toast.LENGTH_SHORT).show()
@@ -919,9 +930,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         browserPrefs.edit().remove("desktop_site_domains").apply()
         _desktopSiteDomains.value = emptySet()
         geckoEngine.setDesktopDomains(emptySet())
-        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
-            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
-        }
+        reloadActiveTabAfterExtensionConfigSync()
         Toast.makeText(app, "Reset remembered desktop sites", Toast.LENGTH_SHORT).show()
     }
 
@@ -932,9 +941,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         if (enabled) {
             _videoCompatPrompt.value = null
         }
-        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
-            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
-        }
+        reloadActiveTabAfterExtensionConfigSync()
         Toast.makeText(
             app,
             if (enabled) "Chrome Video Mode enabled for all sites" else "Standard browser identity restored",
@@ -955,6 +962,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val currentlyRemembered = _chromeSiteDomains.value.any { domain == it || domain.endsWith(".$it") }
+        if (_chromeCompatMode.value && !currentlyRemembered) {
+            toggleChromeCompatMode(false)
+            return
+        }
         val updated = if (currentlyRemembered) {
             _chromeSiteDomains.value.filterNot { domain == it || domain.endsWith(".$it") }.toSet()
         } else {
@@ -966,9 +977,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         if (!currentlyRemembered) {
             _videoCompatPrompt.value = null
         }
-        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
-            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
-        }
+        reloadActiveTabAfterExtensionConfigSync()
         Toast.makeText(
             app,
             if (currentlyRemembered) "Standard mode restored for $domain" else "Chrome Video Mode remembered for $domain",
@@ -992,9 +1001,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         browserPrefs.edit().putStringSet("chrome_site_domains", updated).apply()
         _chromeSiteDomains.value = updated
         geckoEngine.setChromeDomains(updated)
-        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
-            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
-        }
+        reloadActiveTabAfterExtensionConfigSync()
         Toast.makeText(app, "Chrome Video Mode enabled for $domain", Toast.LENGTH_SHORT).show()
     }
 

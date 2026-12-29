@@ -83,11 +83,37 @@
     return thumb;
   }
 
+  function isLikelyDummyVideoUrl(urlStr) {
+    if (!urlStr) return true;
+    return /(?:\/|_|-|\b)(nosleep|wakelock|wake[-_]?lock|blank|dummy|empty|silent|pixel|1x1|spacer)\.(mp4|webm|m4v)(\?|$|#)/i.test(urlStr);
+  }
+
+  function isDummyKeepAwakeVideoElement(vid) {
+    if (!vid || vid.tagName !== "VIDEO") return false;
+    try {
+      if (vid.srcObject) return true;
+      if (vid.readyState >= 1) {
+        if ((vid.videoWidth > 0 && vid.videoWidth <= 64) || (vid.videoHeight > 0 && vid.videoHeight <= 64)) {
+          return true;
+        }
+        if (vid.loop && isFinite(vid.duration) && vid.duration > 0 && vid.duration < 1.8) {
+          return true;
+        }
+      }
+      const r = vid.getBoundingClientRect();
+      if (r.width > 0 && r.width <= 16 && r.height > 0 && r.height <= 16) {
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
   function reportVideo(url, qualityLabel) {
     if (!url || typeof url !== "string") return;
     let absUrl = url.trim();
     if (absUrl.startsWith("//")) absUrl = location.protocol + absUrl;
     if (!absUrl.startsWith("http://") && !absUrl.startsWith("https://")) return;
+    if (isLikelyDummyVideoUrl(absUrl)) return;
     if (!/\.(mp4|webm|mkv|mov|m4v|avi|flv|3gp|m3u8|mpd)(\?|$|#)/i.test(absUrl) && !absUrl.includes("/hls/")) {
       return;
     }
@@ -177,6 +203,8 @@
 
     // 1. Standard <video> and <source> elements
     document.querySelectorAll("video, video source").forEach((el) => {
+      const ownerVid = el.tagName === "VIDEO" ? el : el.closest("video");
+      if (ownerVid && isDummyKeepAwakeVideoElement(ownerVid)) return;
       const src = el.currentSrc || el.src || el.getAttribute("src");
       const q =
         el.getAttribute("label") ||
@@ -1163,6 +1191,71 @@
     }, true);
   })();
 
+  const fallbackOverlayVideos = new WeakSet();
+  function showInlineBuiltInPlayerFallback(vid, streamUrl) {
+    if (!vid || !streamUrl || fallbackOverlayVideos.has(vid)) return;
+    const rect = vid.getBoundingClientRect();
+    if (rect.width < 110 || rect.height < 70) return;
+    fallbackOverlayVideos.add(vid);
+    try {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "brow-hover-dl-wrap";
+      btn.textContent = "▶ Play in Built-in Player";
+      btn.style.cssText = [
+        "position:fixed !important",
+        "z-index:2147483647 !important",
+        "padding:9px 16px",
+        "border-radius:999px",
+        "background:rgba(15,15,18,0.92)",
+        "color:#F4F4F6",
+        "border:1px solid rgba(56,189,248,0.65)",
+        "box-shadow:0 8px 24px rgba(0,0,0,0.55)",
+        "font-family:system-ui,-apple-system,sans-serif",
+        "font-size:13px",
+        "font-weight:600",
+        "cursor:pointer",
+        "pointer-events:auto !important"
+      ].join(";");
+      const place = () => {
+        if (!vid.isConnected) {
+          try { btn.remove(); } catch (e) {}
+          return;
+        }
+        const r = vid.getBoundingClientRect();
+        if (r.width < 80 || r.height < 50 || r.bottom < 0 || r.top > window.innerHeight) {
+          btn.style.display = "none";
+          return;
+        }
+        btn.style.display = "inline-flex";
+        const bw = btn.offsetWidth || 180;
+        const bh = btn.offsetHeight || 36;
+        btn.style.left = Math.max(8, Math.round(r.left + (r.width - bw) / 2)) + "px";
+        btn.style.top = Math.max(8, Math.round(r.top + (r.height - bh) / 2)) + "px";
+      };
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        try { btn.remove(); } catch (e) {}
+        browser.runtime.sendMessage({
+          type: "popupVideoRequest",
+          url: streamUrl,
+          title: resolveVideoTitle(vid),
+          pageUrl: location.href,
+          startPositionMs: 0,
+          startExpanded: true
+        });
+      }, true);
+      (document.body || document.documentElement).appendChild(btn);
+      place();
+      vid.addEventListener("playing", () => {
+        try { btn.remove(); } catch (e) {}
+      }, { once: true });
+      window.addEventListener("scroll", place, { passive: true, capture: true });
+      window.addEventListener("resize", place, { passive: true });
+    } catch (e) {}
+  }
+
   // Capture-phase media events fire for all <video> and <source> elements in this frame
   let lastPlayNotifyMs = 0;
   ["pause", "play", "playing", "loadedmetadata", "loadeddata", "resize", "emptied", "ended", "error"].forEach((evtName) => {
@@ -1171,11 +1264,14 @@
       if (!target) return;
       if (evtName === "error" && (target.tagName === "VIDEO" || target.tagName === "SOURCE")) {
         const vid = target.tagName === "VIDEO" ? target : target.closest("video");
-        if (vid && vid.isConnected) {
+        if (vid && vid.isConnected && !isDummyKeepAwakeVideoElement(vid)) {
           const direct = resolveDirectVideoSrc(vid);
           if (direct) {
             reportVideo(direct, null);
             revealPillsForVideo(vid);
+            if (/\.(m3u8|mpd|mkv|avi|flv)(\?|$|#)/i.test(direct)) {
+              showInlineBuiltInPlayerFallback(vid, direct);
+            }
           }
         }
         return;
@@ -1203,7 +1299,7 @@
   const EXTERNAL_PLAYER_LINK_RE =
     /^(vlc:\/\/|mxplayer:\/\/|playit:\/\/|nplayer-https?:\/\/|potplayer:\/\/|kmplayer:\/\/)|^intent:\/\/.*(video|vlc|mxtech|playit|kmplayer|mpegurl|matroska)|play\.google\.com\/store\/apps\/details\?[^"']*id=(org\.videolan\.vlc|com\.mxtech\.videoplayer|com\.playit\.videoplayer|com\.kmplayer|com\.brouken\.player|video\.player)/i;
   const EXTERNAL_PLAYER_TEXT_RE =
-    /(?:download|install|open\s+(?:the\s+|this\s+)?videos?\s+in|watch\s+(?:it\s+|them\s+|this\s+video\s+)?in)\s+(?:a\s+|an\s+|another\s+|our\s+)?(?:different\s+app|another\s+app|external\s+(?:app|player)|video\s+player|media\s+player|mx\s*player|vlc\s*player|playit\s*app)|(?:your\s+browser\s+(?:is\s+not|isn't|does\s+not|doesn't)\s+support(?:ed)?\s+(?:this\s+)?video|please\s+use\s+(?:google\s+)?chrome\s+to\s+(?:watch|play)|open\s+(?:this\s+video\s+)?in\s+(?:google\s+)?chrome)/i;
+    /(?:download|install|open\s+(?:the\s+|this\s+)?videos?\s+in|watch\s+(?:it\s+|them\s+|this\s+video\s+)?in)\s+(?:a\s+|an\s+|another\s+|our\s+|the\s+)?(?:different\s+app|another\s+app|android\s+app|external\s+(?:app|player)|video\s+player|media\s+player|mx\s*player|vlc\s*player|playit\s*app)|(?:your\s+browser\s+(?:is\s+not|isn't|does\s+not|doesn't)\s+support(?:ed)?\s+(?:this\s+)?video|please\s+use\s+(?:google\s+)?chrome|(?:switch|open)\s+(?:this\s+video\s+|to\s+|in\s+)(?:google\s+)?chrome)/i;
 
   function scanForExternalPlayerGate() {
     try {
@@ -1276,7 +1372,7 @@
   });
 
   // =========================================================================
-  // 3. Long-Press on Blank Space -> Page Context Menu ("Request desktop version")
+  // 3. Long-Press on Blank Space -> Page Context Menu ("Request desktop version" / "Chrome Video Mode")
   // =========================================================================
   if (window === window.top) {
     let lpTimer = null;
@@ -1287,7 +1383,9 @@
       if (!el || el.nodeType !== 1) return false;
       try {
         if (el.closest(".brow-hover-dl-wrap")) return true;
-        if (el.closest("a[href], img, video, audio, input, textarea, select, button, [contenteditable='true'], [role='button'], [role='link']")) {
+        // Only exclude elements for which GeckoView natively fires onContextMenu (a[href], img)
+        // or real form/button controls; do NOT exclude generic [role='button'] wrapper divs!
+        if (el.closest("a[href], img, video, audio, input, textarea, select, button, [contenteditable='true']")) {
           return true;
         }
       } catch (e) {}
@@ -1320,7 +1418,7 @@
             pageTitle: document.title || ""
           });
         } catch (err) {}
-      }, 520);
+      }, 500);
     }, { capture: true, passive: true });
 
     document.addEventListener("touchmove", (e) => {
@@ -1330,7 +1428,7 @@
       }
       const dx = Math.abs(e.touches[0].clientX - lpStartX);
       const dy = Math.abs(e.touches[0].clientY - lpStartY);
-      if (dx > 10 || dy > 10) {
+      if (dx > 18 || dy > 18) {
         cancelBlankLongPress();
       }
     }, { capture: true, passive: true });

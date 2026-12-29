@@ -367,7 +367,7 @@ class MediaDownloadManager(
             if (!engine.isBrowserFetchAvailable()) {
                 throw IllegalStateException("HTTP 403 (browser fetch unavailable)")
             }
-            val res = engine.fetchBytesViaBrowser(url, referer)
+            val res = engine.fetchBytesViaBrowser(url, referer, headers = headers)
             val bytes = res.getOrElse { throw (it as? Exception ?: IllegalStateException(it.message ?: "Browser fetch failed")) }
             if (bytes.isEmpty() || looksLikeHtmlOrErrorBytes(bytes)) {
                 throw CorruptDownloadException("Server returned an error page instead of video")
@@ -806,14 +806,19 @@ class MediaDownloadManager(
             val tempDir = File(context.cacheDir, "hls_$taskId").apply { mkdirs() }
             try {
                 var targetUrl = variantUrl
+                val masterQueryToken = Uri.parse(media.url).encodedQuery?.takeIf { it.isNotBlank() }
+                    ?: Uri.parse(variantUrl).encodedQuery?.takeIf { it.isNotBlank() }
                 var resolvedAudioUrl = audioPlaylistUrl?.takeIf { it.isNotBlank() }
                     ?: media.audioUrl?.takeIf { it.isNotBlank() }
 
-                val rawPlaylist = fetchText(targetUrl, effHeaders)
+                val rawPlaylist = fetchTextWithTokenFallback(targetUrl, effHeaders, masterQueryToken)
                 if (looksLikeHtmlText(rawPlaylist)) {
                     throw CorruptDownloadException("Playlist returned an error page instead of video stream")
                 }
                 var parsed = HlsParser.parse(rawPlaylist, targetUrl)
+                if (parsed.drmMethod != null) {
+                    throw CorruptDownloadException("Video stream is DRM-encrypted (${parsed.drmMethod}) and cannot be downloaded")
+                }
                 var resolvedQuality = initialQuality
                 if (parsed.isMaster && parsed.variants.isNotEmpty()) {
                     val best = parsed.variants.first()
@@ -824,15 +829,18 @@ class MediaDownloadManager(
                     if (resolvedAudioUrl.isNullOrBlank()) {
                         resolvedAudioUrl = best.audioUrl
                     }
-                    val childPlaylist = fetchText(targetUrl, effHeaders)
+                    val childPlaylist = fetchTextWithTokenFallback(targetUrl, effHeaders, masterQueryToken)
                     if (looksLikeHtmlText(childPlaylist)) {
                         throw CorruptDownloadException("Stream playlist returned an error page")
                     }
                     parsed = HlsParser.parse(childPlaylist, targetUrl)
+                    if (parsed.drmMethod != null) {
+                        throw CorruptDownloadException("Video stream is DRM-encrypted (${parsed.drmMethod}) and cannot be downloaded")
+                    }
                 } else if (!parsed.isMaster && resolvedAudioUrl.isNullOrBlank() && media.url != targetUrl) {
                     // Variant URL was chosen from a master playlist stored in media.url -> recover its #EXT-X-MEDIA audio URI!
                     try {
-                        val masterRaw = fetchText(media.url, effHeaders)
+                        val masterRaw = fetchTextWithTokenFallback(media.url, effHeaders, masterQueryToken)
                         val masterParsed = HlsParser.parse(masterRaw, media.url)
                         if (masterParsed.isMaster) {
                             resolvedAudioUrl = masterParsed.variants.firstOrNull { it.url == targetUrl }?.audioUrl
@@ -849,10 +857,10 @@ class MediaDownloadManager(
                 var parsedAudio: ParsedHlsPlaylist? = null
                 if (!resolvedAudioUrl.isNullOrBlank() && resolvedAudioUrl != targetUrl) {
                     try {
-                        val rawAudioPl = fetchText(resolvedAudioUrl, effHeaders)
+                        val rawAudioPl = fetchTextWithTokenFallback(resolvedAudioUrl, effHeaders, masterQueryToken)
                         if (!looksLikeHtmlText(rawAudioPl) && rawAudioPl.trimStart().startsWith("#EXTM3U")) {
                             val ap = HlsParser.parse(rawAudioPl, resolvedAudioUrl)
-                            if (!ap.isMaster && ap.segments.isNotEmpty()) {
+                            if (!ap.isMaster && ap.segments.isNotEmpty() && ap.drmMethod == null) {
                                 parsedAudio = ap
                             }
                         }
@@ -875,8 +883,9 @@ class MediaDownloadManager(
                     )
                 }
 
+                val childQueryToken = Uri.parse(targetUrl).encodedQuery?.takeIf { it.isNotBlank() } ?: masterQueryToken
                 val keyCache = mutableMapOf<String, ByteArray>()
-                val initBytes = parsed.initMapUrl?.let { fetchBytesWithRetry(it, effHeaders) }
+                val initBytes = parsed.initMapUrl?.let { fetchBytesWithRetry(it, effHeaders, fallbackQueryToken = childQueryToken) }
 
                 val completed = AtomicInteger(0)
                 val totalBytes = java.util.concurrent.atomic.AtomicLong(0L)
@@ -887,8 +896,8 @@ class MediaDownloadManager(
                     parsed.segments.mapIndexed { idx, seg ->
                         async(Dispatchers.IO) {
                             semaphore.withPermit {
-                                val raw = fetchBytesWithRetry(seg.url, effHeaders)
-                                val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders)
+                                val raw = fetchBytesWithRetry(seg.url, effHeaders, fallbackQueryToken = childQueryToken)
+                                val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders, childQueryToken)
                                 val segFile = File(tempDir, "vseg_${idx.toString().padStart(6, '0')}.bin")
                                 segFile.writeBytes(decrypted)
                                 val done = completed.incrementAndGet()
@@ -920,13 +929,13 @@ class MediaDownloadManager(
 
                 var assembledAudioFile: File? = null
                 if (parsedAudio != null) {
-                    val audioInitBytes = parsedAudio.initMapUrl?.let { fetchBytesWithRetry(it, effHeaders) }
+                    val audioInitBytes = parsedAudio.initMapUrl?.let { fetchBytesWithRetry(it, effHeaders, fallbackQueryToken = childQueryToken) }
                     val audioSegFiles = coroutineScope {
                         parsedAudio.segments.mapIndexed { idx, seg ->
                             async(Dispatchers.IO) {
                                 semaphore.withPermit {
-                                    val raw = fetchBytesWithRetry(seg.url, effHeaders)
-                                    val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders)
+                                    val raw = fetchBytesWithRetry(seg.url, effHeaders, fallbackQueryToken = childQueryToken)
+                                    val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders, childQueryToken)
                                     val segFile = File(tempDir, "aseg_${idx.toString().padStart(6, '0')}.bin")
                                     segFile.writeBytes(decrypted)
                                     val done = completed.incrementAndGet()
@@ -1586,12 +1595,15 @@ class MediaDownloadManager(
         val hasUa = out.keys.any { it.equals("user-agent", ignoreCase = true) }
         val hasAccept = out.keys.any { it.equals("accept", ignoreCase = true) }
 
-        // Only fill Referer/User-Agent/Accept if absent; never synthesize Origin for GET requests
         if (!hasReferer && (pageUrl.startsWith("http://") || pageUrl.startsWith("https://"))) {
             out["Referer"] = pageUrl
         }
         if (!hasUa) {
-            out["User-Agent"] = "Mozilla/5.0 (Android 14; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
+            out["User-Agent"] = try {
+                geckoProvider().resolveEffectiveUserAgentForUrl(pageUrl)
+            } catch (_: Exception) {
+                com.brow.browser.engine.GeckoEngineManager.GECKO_MOBILE_UA
+            }
         }
         if (!hasAccept) {
             out["Accept"] = "*/*"
@@ -1599,19 +1611,40 @@ class MediaDownloadManager(
         return out
     }
 
+    private fun appendQueryTokenIfMissing(url: String, queryToken: String?): String? {
+        if (queryToken.isNullOrBlank() || url.contains("?")) return null
+        val base = url.substringBefore("#")
+        val frag = if (url.contains("#")) "#" + url.substringAfter("#") else ""
+        return "$base?$queryToken$frag"
+    }
+
+    private fun isHttpAuthOrForbiddenError(err: Throwable?): Boolean {
+        val msg = err?.message ?: return false
+        return msg.contains("HTTP 401") || msg.contains("HTTP 403")
+    }
+
     private suspend fun decryptIfNeeded(
         data: ByteArray,
         segment: HlsSegment,
         keyCache: MutableMap<String, ByteArray>,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        fallbackQueryToken: String? = null
     ): ByteArray {
         val keyInfo = segment.keyInfo ?: return data
-        if (!keyInfo.method.equals("AES-128", ignoreCase = true) || keyInfo.keyUrl == null) {
+        if (keyInfo.method.equals("NONE", ignoreCase = true)) {
             return data
         }
-        val keyBytes = synchronized(keyCache) { keyCache[keyInfo.keyUrl] }
-            ?: fetchBytesWithRetry(keyInfo.keyUrl, headers).also { fetched ->
-                synchronized(keyCache) { keyCache[keyInfo.keyUrl] = fetched }
+        if (!keyInfo.method.equals("AES-128", ignoreCase = true)) {
+            throw CorruptDownloadException("Video stream is DRM-encrypted (${keyInfo.method}) and cannot be downloaded")
+        }
+        val keyUrl = keyInfo.keyUrl
+            ?: throw CorruptDownloadException("HLS AES-128 decryption key URL is missing")
+        val keyBytes = synchronized(keyCache) { keyCache[keyUrl] }
+            ?: fetchBytesWithRetry(keyUrl, headers, fallbackQueryToken = fallbackQueryToken).also { fetched ->
+                if (fetched.size != 16) {
+                    throw CorruptDownloadException("HLS decryption key expired or invalid (${fetched.size} bytes)")
+                }
+                synchronized(keyCache) { keyCache[keyUrl] = fetched }
             }
         val ivBytes = if (keyInfo.ivHex != null) {
             hexToBytes(keyInfo.ivHex.padStart(32, '0'))
@@ -1635,8 +1668,11 @@ class MediaDownloadManager(
         val referer = headers.entries.firstOrNull { it.key.equals("referer", ignoreCase = true) }?.value
         val engine = geckoProvider()
         if (engine.isBrowserFetchAvailable()) {
-            val browserRes = engine.fetchTextViaBrowser(url, referer)
-            if (browserRes.isSuccess) return browserRes.getOrThrow()
+            val browserRes = engine.fetchTextViaBrowser(url, referer, headers)
+            if (browserRes.isSuccess) {
+                val txt = browserRes.getOrThrow()
+                if (txt.isNotBlank()) return txt
+            }
         }
         http.newCall(buildRequest(url, headers)).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
@@ -1644,47 +1680,79 @@ class MediaDownloadManager(
         }
     }
 
+    private suspend fun fetchTextWithTokenFallback(
+        url: String,
+        headers: Map<String, String>,
+        fallbackQueryToken: String?
+    ): String {
+        return try {
+            fetchText(url, headers)
+        } catch (e: Exception) {
+            val tokenUrl = if (isHttpAuthOrForbiddenError(e)) appendQueryTokenIfMissing(url, fallbackQueryToken) else null
+            if (tokenUrl != null) {
+                fetchText(tokenUrl, headers)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun fetchBytesOnce(
+        url: String,
+        referer: String?,
+        headers: Map<String, String>
+    ): ByteArray {
+        val engine = geckoProvider()
+        // 1. Primary path: fetch through Gecko's own network stack with rewritten Referer/Origin/Cookie/UA
+        if (engine.isBrowserFetchAvailable()) {
+            val res = engine.fetchBytesViaBrowser(url, referer, headers = headers)
+            if (res.isSuccess) {
+                val bytes = res.getOrThrow()
+                if (bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) return bytes
+            }
+        }
+        // 2. Immediate fallback in the same attempt: direct OkHttp with full captured headers
+        http.newCall(buildRequest(url, headers)).execute().use { resp ->
+            if (resp.isSuccessful) {
+                val ct = resp.header("Content-Type")?.lowercase() ?: ""
+                if (isErrorContentType(ct)) {
+                    throw CorruptDownloadException("Segment returned an error page")
+                }
+                val bytes = resp.body?.bytes()
+                if (bytes != null && bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) return bytes
+                throw CorruptDownloadException("Empty or invalid segment body")
+            }
+            throw IllegalStateException("HTTP ${resp.code}")
+        }
+    }
+
     private suspend fun fetchBytesWithRetry(
         url: String,
         headers: Map<String, String>,
-        maxAttempts: Int = 4
+        maxAttempts: Int = 4,
+        fallbackQueryToken: String? = null
     ): ByteArray {
         val referer = headers.entries.firstOrNull { it.key.equals("referer", ignoreCase = true) }?.value
-        val engine = geckoProvider()
         var lastError: Exception? = null
 
         for (attempt in 1..maxAttempts) {
             try {
-                // Primary path: fetch through Firefox's own Gecko network stack
-                // (genuine Firefox TLS/HTTP2 fingerprint + live session cookies)
-                if (engine.isBrowserFetchAvailable()) {
-                    val res = engine.fetchBytesViaBrowser(url, referer)
-                    if (res.isSuccess) {
-                        val bytes = res.getOrThrow()
-                        if (bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) return bytes
-                        lastError = CorruptDownloadException("Segment returned an error page")
-                    } else {
-                        lastError = res.exceptionOrNull() as? Exception
-                            ?: IllegalStateException(res.exceptionOrNull()?.message ?: "Browser fetch failed")
-                    }
-                } else {
-                    http.newCall(buildRequest(url, headers)).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val ct = resp.header("Content-Type")?.lowercase() ?: ""
-                            if (isErrorContentType(ct)) {
-                                throw CorruptDownloadException("Segment returned an error page")
-                            }
-                            val bytes = resp.body?.bytes()
-                            if (bytes != null && bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) return bytes
-                            throw CorruptDownloadException("Empty or invalid segment body")
-                        }
-                        lastError = IllegalStateException("HTTP ${resp.code}")
-                    }
-                }
+                return fetchBytesOnce(url, referer, headers)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                lastError = e
+                val tokenUrl = if (isHttpAuthOrForbiddenError(e)) appendQueryTokenIfMissing(url, fallbackQueryToken) else null
+                if (tokenUrl != null) {
+                    try {
+                        return fetchBytesOnce(tokenUrl, referer, headers)
+                    } catch (e2: CancellationException) {
+                        throw e2
+                    } catch (e2: Exception) {
+                        lastError = e2
+                    }
+                } else {
+                    lastError = e
+                }
             }
             if (attempt < maxAttempts) {
                 delay(attempt * 800L)

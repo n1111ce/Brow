@@ -7,7 +7,8 @@ data class HlsVariant(
     val bandwidth: Long,
     val resolution: String?,
     val url: String,
-    val audioUrl: String? = null
+    val audioUrl: String? = null,
+    val codecs: String = ""
 ) {
     val shortQuality: String?
         get() {
@@ -17,6 +18,18 @@ data class HlsVariant(
             val h = parts.getOrNull(1)?.toIntOrNull() ?: 0
             val shortSide = if (w > 0 && h > 0) minOf(w, h) else h
             return if (shortSide > 0) "${shortSide}p" else res
+        }
+
+    val isDolbyVision: Boolean
+        get() = Regex("\\b(dvh1|dvhe|dav1)\\b", RegexOption.IGNORE_CASE).containsMatchIn(codecs)
+
+    val pixelCount: Long
+        get() {
+            val res = resolution ?: return 0L
+            val parts = res.lowercase().split("x")
+            val w = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+            val h = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+            return if (w > 0L && h > 0L) w * h else 0L
         }
 }
 
@@ -36,7 +49,8 @@ data class ParsedHlsPlaylist(
     val isMaster: Boolean,
     val variants: List<HlsVariant> = emptyList(),
     val initMapUrl: String? = null,
-    val segments: List<HlsSegment> = emptyList()
+    val segments: List<HlsSegment> = emptyList(),
+    val drmMethod: String? = null
 )
 
 object HlsParser {
@@ -48,6 +62,16 @@ object HlsParser {
         val isAutoSelect: Boolean
     )
 
+    private fun parseEncryptionMethod(line: String): String {
+        return Regex("METHOD=\"?([^,\\s\"]+)\"?", RegexOption.IGNORE_CASE)
+            .find(line)?.groupValues?.get(1) ?: "NONE"
+    }
+
+    private fun isUnsupportedDrmMethod(method: String): Boolean {
+        return !method.equals("NONE", ignoreCase = true) &&
+            !method.equals("AES-128", ignoreCase = true)
+    }
+
     fun parse(playlistText: String, baseUrl: String): ParsedHlsPlaylist {
         val lines = playlistText.lineSequence()
             .map { it.trim() }
@@ -55,10 +79,19 @@ object HlsParser {
             .toList()
 
         if (lines.any { it.startsWith("#EXT-X-STREAM-INF") }) {
+            var sessionDrmMethod: String? = null
+            var hasClearOrAes128SessionKey = false
             // 1. Collect demuxed #EXT-X-MEDIA:TYPE=AUDIO renditions by GROUP-ID (CMAF / modern HLS)
             val audioRenditions = mutableListOf<AudioRendition>()
             for (line in lines) {
-                if (line.startsWith("#EXT-X-MEDIA:")) {
+                if (line.startsWith("#EXT-X-SESSION-KEY:")) {
+                    val m = parseEncryptionMethod(line)
+                    if (isUnsupportedDrmMethod(m)) {
+                        sessionDrmMethod = m
+                    } else {
+                        hasClearOrAes128SessionKey = true
+                    }
+                } else if (line.startsWith("#EXT-X-MEDIA:")) {
                     val attrs = line.substringAfter(":")
                     val type = Regex("TYPE=([^,\\s\"]+)").find(attrs)?.groupValues?.get(1) ?: ""
                     if (type.equals("AUDIO", ignoreCase = true)) {
@@ -106,7 +139,7 @@ object HlsParser {
 
                     // Skip audio-only #EXT-X-STREAM-INF entries (have audio codec only and no resolution/video codec)
                     val hasVideoCodec = codecs.isEmpty() ||
-                        Regex("(avc1|hvc1|hev1|vp09|vp9|vp8|av01|mp4v)").containsMatchIn(codecs)
+                        Regex("(avc1|hvc1|hev1|dvh1|dvhe|vp09|vp9|vp8|av01|mp4v)").containsMatchIn(codecs)
                     val isAudioOnlyVariant = resolution == null && !hasVideoCodec &&
                         Regex("(mp4a|opus|vorbis|ac-3|ec-3)").containsMatchIn(codecs)
 
@@ -139,7 +172,8 @@ object HlsParser {
                                 bandwidth = bandwidth,
                                 resolution = resolution,
                                 url = variantUrl,
-                                audioUrl = matchedAudioUrl?.takeIf { it != variantUrl }
+                                audioUrl = matchedAudioUrl?.takeIf { it != variantUrl },
+                                codecs = codecs
                             )
                         )
                         i = j
@@ -147,14 +181,23 @@ object HlsParser {
                 }
                 i++
             }
+            // Prefer standard SDR/HDR YCbCr streams over Dolby Vision Profile 5 (dvh1/dvhe),
+            // which decodes as solid green/magenta when remuxed without dvcC metadata.
+            val sortedVariants = variants.sortedWith(
+                compareByDescending<HlsVariant> { !it.isDolbyVision }
+                    .thenByDescending { it.pixelCount }
+                    .thenByDescending { it.bandwidth }
+            )
             return ParsedHlsPlaylist(
                 isMaster = true,
-                variants = variants.sortedByDescending { it.bandwidth }
+                variants = sortedVariants,
+                drmMethod = if (!hasClearOrAes128SessionKey) sessionDrmMethod else null
             )
         }
 
         var currentKey: HlsKeyInfo? = null
         var initMapUrl: String? = null
+        var playlistDrmMethod: String? = null
         val segments = mutableListOf<HlsSegment>()
         var seqIndex = 0
 
@@ -168,9 +211,12 @@ object HlsParser {
                     if (uri != null) initMapUrl = resolveUrl(baseUrl, uri)
                 }
                 line.startsWith("#EXT-X-KEY:") -> {
-                    val method = Regex("METHOD=([^,\\s]+)").find(line)?.groupValues?.get(1) ?: "NONE"
+                    val method = parseEncryptionMethod(line)
                     val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.get(1)
                     val iv = Regex("IV=0x([0-9a-fA-F]+)").find(line)?.groupValues?.get(1)
+                    if (isUnsupportedDrmMethod(method)) {
+                        playlistDrmMethod = method
+                    }
                     currentKey = if (method.equals("NONE", ignoreCase = true)) {
                         null
                     } else {
@@ -196,7 +242,8 @@ object HlsParser {
         return ParsedHlsPlaylist(
             isMaster = false,
             initMapUrl = initMapUrl,
-            segments = segments
+            segments = segments,
+            drmMethod = playlistDrmMethod
         )
     }
 

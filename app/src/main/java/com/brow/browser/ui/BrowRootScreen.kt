@@ -1771,6 +1771,14 @@ fun BrowRootScreen(
                             viewModel.toggleDesktopForCurrentSite()
                         }
                     )
+                    ContextMenuActionRow(
+                        icon = Icons.Default.PlayCircle,
+                        label = if (currentSiteChrome) "Disable Chrome Video Mode" else "Enable Chrome Video Mode",
+                        onClick = {
+                            viewModel.dismissContextMenu()
+                            viewModel.toggleChromeForCurrentSite()
+                        }
+                    )
                 }
             }
         }
