@@ -26,18 +26,32 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.TabUnselected
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -195,18 +209,89 @@ fun SettingsSheet(
             modifier = Modifier.fillMaxWidth()
         ) {
             item(key = "header") {
-                Column(modifier = Modifier.padding(bottom = 2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
                         text = "Settings",
                         color = TextPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.3).sp
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp
                     )
-                    Text(
-                        text = "Sync, privacy, playback & updates",
-                        color = TextSecondary,
-                        fontSize = 12.sp
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(SurfaceElevated)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Close, "Close", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            // 0. Privacy Glance Strip — instant visual status at a glance
+            item(key = "privacy_glance") {
+                val vpnConnected = vpnState.status == VpnStatus.CONNECTED
+                val vpnConnecting = vpnState.status == VpnStatus.CONNECTING || vpnState.status == VpnStatus.REGISTERING
+                val vpnTint = when {
+                    vpnConnected -> AccentGreen
+                    vpnConnecting -> AccentGold
+                    vpnState.status == VpnStatus.ERROR -> AccentRed
+                    else -> TextSecondary
+                }
+                val btEnforced = BrowViewModel.STARTUP_SAFE_BROWSING in startupEnforcedSettings
+                val btTint = when {
+                    safeBrowsingState.enabled && safeBrowsingState.isTargetConnected -> AccentGreen
+                    safeBrowsingState.enabled -> AccentRed
+                    btEnforced -> AccentGold
+                    else -> TextSecondary
+                }
+                val btLabel = when {
+                    safeBrowsingState.enabled && safeBrowsingState.isTargetConnected -> "BT Ready"
+                    safeBrowsingState.enabled -> "BT Locked"
+                    btEnforced -> "1-Visit"
+                    else -> "BT Off"
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PrivacyGlanceTile(
+                        icon = Icons.Default.Shield,
+                        label = when {
+                            vpnConnected -> "VPN On"
+                            vpnConnecting -> "Linking…"
+                            else -> "VPN Off"
+                        },
+                        tint = vpnTint,
+                        active = vpnConnected || vpnConnecting,
+                        onClick = { if (vpnConnected) onDisconnectVpn() else onConnectVpn() },
+                        modifier = Modifier.weight(1f)
+                    )
+                    PrivacyGlanceTile(
+                        icon = Icons.Default.Bluetooth,
+                        label = btLabel,
+                        tint = btTint,
+                        active = safeBrowsingState.enabled || btEnforced,
+                        onClick = {
+                            onRequestBluetoothPermission()
+                            showBtPickerDialog = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    PrivacyGlanceTile(
+                        icon = Icons.Default.VerifiedUser,
+                        label = if (adBlockEnabled) "$adBlockedCount Blocked" else "Shields Off",
+                        tint = if (adBlockEnabled) AccentGreen else TextSecondary,
+                        active = adBlockEnabled,
+                        onClick = { onToggleAdBlock(!adBlockEnabled) },
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -229,146 +314,156 @@ fun SettingsSheet(
                 )
             }
 
-            // 1. Private Connection (Cloudflare WARP)
-            item(key = "vpn") {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                    border = BorderStroke(1.dp, SurfaceBorder),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        val isVpnBusy = vpnState.status == VpnStatus.CONNECTING || vpnState.status == VpnStatus.REGISTERING
-                        val isVpnOn = vpnState.status == VpnStatus.CONNECTED || isVpnBusy
-                        val statusColor = when (vpnState.status) {
-                            VpnStatus.CONNECTED -> AccentGreen
-                            VpnStatus.ERROR -> AccentRed
-                            VpnStatus.DISCONNECTED -> TextTertiary
-                            else -> AccentGold
-                        }
+            // 2. PRIVACY (VPN + Kill Switch + Bluetooth Lock with inline Pin-on-Open icons)
+            item(key = "privacy_section") {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                fun togglePinWithHint(key: String, label: String, nextPinned: Boolean) {
+                    if (nextPinned && key == BrowViewModel.STARTUP_SAFE_BROWSING && !safeBrowsingState.hasBluetoothPermission) {
+                        onRequestBluetoothPermission()
+                    }
+                    onToggleStartupEnforcedSetting(key, nextPinned)
+                    Toast.makeText(
+                        ctx,
+                        if (nextPinned) "$label: auto-ON every time you open Brow" else "$label: stays as you set it",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
 
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        SettingsSectionLabel("PRIVACY")
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(statusColor)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        "Private Connection",
-                                        color = TextPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 15.sp
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = if (isVpnBusy) {
-                                        "${vpnState.statusMessage}  ·  ${vpnState.elapsedSeconds}s"
-                                    } else {
-                                        vpnState.statusMessage
-                                    },
-                                    color = if (vpnState.status == VpnStatus.DISCONNECTED) TextSecondary else statusColor,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Switch(
-                                checked = isVpnOn,
-                                onCheckedChange = { enable ->
-                                    if (enable) onConnectVpn() else onDisconnectVpn()
-                                },
-                                colors = browSwitchColors()
+                            Icon(
+                                imageVector = Icons.Default.PushPin,
+                                contentDescription = null,
+                                tint = AccentGreen,
+                                modifier = Modifier.size(11.dp)
                             )
-                        }
-
-                        if (isVpnBusy) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            LinearProgressIndicator(
-                                progress = { (vpnState.connectProgress ?: 0.1f).coerceIn(0.05f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.5.dp)
-                                    .clip(RoundedCornerShape(4.dp)),
-                                color = AccentGold,
-                                trackColor = SurfaceBorder
-                            )
-                        }
-
-                        if (vpnState.status == VpnStatus.CONNECTED && vpnState.exitIp != null) {
-                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "${vpnState.exitCountry ?: "Encrypted"} (${vpnState.exitColo ?: "CF"})  ·  ${vpnState.exitIp}",
-                                color = TextSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-
-                        HorizontalDivider(
-                            color = SurfaceBorder,
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Kill Switch", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "Pause browsing whenever Private Connection is off",
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Switch(
-                                checked = vpnState.killSwitchEnabled,
-                                onCheckedChange = onToggleKillSwitch,
-                                colors = browSwitchColors()
+                                text = "Pin = auto-ON every open",
+                                color = TextTertiary,
+                                fontSize = 10.5.sp
                             )
                         }
                     }
-                }
-            }
 
-            // 2. Safe Browsing (Trusted Bluetooth Device)
-            item(key = "safe_browsing") {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                    border = BorderStroke(1.dp, SurfaceBorder),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Safe Browsing",
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp
-                                )
-                                Text(
-                                    "Lock screen and pause media when your trusted Bluetooth device disconnects",
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                        border = BorderStroke(1.dp, SurfaceBorder),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                            // Private VPN Row
+                            val isVpnBusy = vpnState.status == VpnStatus.CONNECTING || vpnState.status == VpnStatus.REGISTERING
+                            val isVpnOn = vpnState.status == VpnStatus.CONNECTED || isVpnBusy
+                            val vpnColor = when (vpnState.status) {
+                                VpnStatus.CONNECTED -> AccentGreen
+                                VpnStatus.ERROR -> AccentRed
+                                VpnStatus.DISCONNECTED -> AccentPrimary
+                                else -> AccentGold
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                SettingsIconBadge(icon = Icons.Default.Shield, tint = vpnColor)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Private VPN", color = TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = when {
+                                            isVpnBusy -> "Connecting… ${vpnState.elapsedSeconds}s"
+                                            vpnState.status == VpnStatus.CONNECTED && vpnState.exitIp != null ->
+                                                "${vpnState.exitCountry ?: "Encrypted"} · ${vpnState.exitIp}"
+                                            vpnState.status == VpnStatus.CONNECTED -> "Encrypted · Active"
+                                            vpnState.status == VpnStatus.ERROR -> vpnState.statusMessage.ifBlank { "Connection error" }
+                                            else -> "Cloudflare WARP"
+                                        },
+                                        color = if (vpnState.status == VpnStatus.DISCONNECTED) TextSecondary else vpnColor,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Switch(
+                                    checked = isVpnOn,
+                                    onCheckedChange = { enable -> if (enable) onConnectVpn() else onDisconnectVpn() },
+                                    colors = browSwitchColors()
                                 )
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Switch(
+
+                            if (isVpnBusy) {
+                                LinearProgressIndicator(
+                                    progress = { (vpnState.connectProgress ?: 0.1f).coerceIn(0.05f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 8.dp)
+                                        .height(2.5.dp)
+                                        .clip(CircleShape),
+                                    color = AccentGold,
+                                    trackColor = SurfaceBorder
+                                )
+                            }
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+
+                            // Kill Switch Row (with inline Pin-on-Open)
+                            val killPinned = BrowViewModel.STARTUP_KILL_SWITCH in startupEnforcedSettings
+                            SettingToggleRow(
+                                icon = Icons.Default.VpnLock,
+                                iconTint = if (vpnState.killSwitchEnabled) AccentPrimary else TextSecondary,
+                                title = "Kill Switch",
+                                subtitle = if (killPinned && !vpnState.killSwitchEnabled) {
+                                    "Off for this visit only"
+                                } else {
+                                    "Pause browsing if VPN drops"
+                                },
+                                subtitleColor = if (killPinned && !vpnState.killSwitchEnabled) AccentGold else TextSecondary,
+                                checked = vpnState.killSwitchEnabled,
+                                onCheckedChange = onToggleKillSwitch,
+                                isPinnedOnOpen = killPinned,
+                                onTogglePinOnOpen = { togglePinWithHint(BrowViewModel.STARTUP_KILL_SWITCH, "Kill Switch", !killPinned) }
+                            )
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+
+                            // Bluetooth Lock Row (with inline Pin-on-Open + tap row to pick device!)
+                            val btPinned = BrowViewModel.STARTUP_SAFE_BROWSING in startupEnforcedSettings
+                            val deviceLabel = safeBrowsingState.targetDeviceName
+                            val btSub = when {
+                                btPinned && !safeBrowsingState.enabled -> "Off for this visit · Re-locks next open"
+                                !safeBrowsingState.hasBluetoothPermission -> "Tap to allow Bluetooth"
+                                deviceLabel.isNullOrBlank() -> "Tap to pick trusted device"
+                                safeBrowsingState.isTargetConnected -> "$deviceLabel · Connected"
+                                safeBrowsingState.isTargetLinkPresentButNotAudioOutput -> "$deviceLabel · Not active audio"
+                                else -> "$deviceLabel · Disconnected"
+                            }
+                            val btSubColor = when {
+                                btPinned && !safeBrowsingState.enabled -> AccentGold
+                                !safeBrowsingState.hasBluetoothPermission -> AccentGold
+                                deviceLabel.isNullOrBlank() -> AccentPrimary
+                                safeBrowsingState.isTargetConnected -> AccentGreen
+                                safeBrowsingState.isTargetLinkPresentButNotAudioOutput -> AccentGold
+                                else -> AccentRed
+                            }
+                            SettingToggleRow(
+                                icon = Icons.Default.Bluetooth,
+                                iconTint = if (safeBrowsingState.enabled) btSubColor else TextSecondary,
+                                title = "Bluetooth Lock",
+                                subtitle = btSub,
+                                subtitleColor = btSubColor,
                                 checked = safeBrowsingState.enabled,
                                 onCheckedChange = { enable ->
                                     if (enable && !safeBrowsingState.hasBluetoothPermission) {
@@ -376,597 +471,335 @@ fun SettingsSheet(
                                     }
                                     onToggleSafeBrowsing(enable)
                                 },
-                                colors = browSwitchColors()
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        val deviceLabel = safeBrowsingState.targetDeviceName
-                        val statusText = when {
-                            !safeBrowsingState.hasBluetoothPermission -> "Bluetooth permission required"
-                            deviceLabel.isNullOrBlank() -> "No trusted device selected"
-                            safeBrowsingState.isTargetConnected -> "$deviceLabel  ·  Active audio output"
-                            safeBrowsingState.isTargetLinkPresentButNotAudioOutput -> "$deviceLabel  ·  Audio routed to another device"
-                            else -> "$deviceLabel  ·  Disconnected"
-                        }
-                        val statusColor = when {
-                            !safeBrowsingState.hasBluetoothPermission -> AccentGold
-                            deviceLabel.isNullOrBlank() -> TextTertiary
-                            safeBrowsingState.isTargetConnected -> AccentGreen
-                            safeBrowsingState.isTargetLinkPresentButNotAudioOutput -> AccentGold
-                            else -> AccentRed
-                        }
-                        Text(text = statusText, color = statusColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        FilledTonalButton(
-                            onClick = {
-                                onRequestBluetoothPermission()
-                                showBtPickerDialog = true
-                            },
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = SurfaceHover,
-                                contentColor = TextPrimary
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                if (deviceLabel.isNullOrBlank()) "Select Device" else "Change Device",
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        HorizontalDivider(color = SurfaceBorder)
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        val safeBrowsingEnforced = BrowViewModel.STARTUP_SAFE_BROWSING in startupEnforcedSettings
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Always ON when opening Brow",
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 13.5.sp
-                                )
-                                Text(
-                                    "Turning Safe Browsing off only lasts for this session — it turns back on next time you open the app",
-                                    color = TextSecondary,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Switch(
-                                checked = safeBrowsingEnforced,
-                                onCheckedChange = { enforce ->
-                                    if (enforce && !safeBrowsingState.hasBluetoothPermission) {
-                                        onRequestBluetoothPermission()
-                                    }
-                                    onToggleStartupEnforcedSetting(BrowViewModel.STARTUP_SAFE_BROWSING, enforce)
-                                },
-                                colors = browSwitchColors()
-                            )
-                        }
-
-                        if (safeBrowsingEnforced && !safeBrowsingState.enabled) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(AccentGold.copy(alpha = 0.14f))
-                                    .border(1.dp, AccentGold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "Off for this session only · Will re-enable next time you open Brow",
-                                    color = AccentGold,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2b. Startup Defaults (Always ON on open) — expandable pin list for all key protections
-            item(key = "startup_defaults") {
-                var startupExpanded by remember { mutableStateOf(false) }
-                val startupItems = remember {
-                    listOf(
-                        Triple(
-                            BrowViewModel.STARTUP_SAFE_BROWSING,
-                            "Safe Browsing (Bluetooth Lock)",
-                            "Require trusted Bluetooth device every time you open Brow"
-                        ),
-                        Triple(
-                            BrowViewModel.STARTUP_KILL_SWITCH,
-                            "VPN Kill Switch",
-                            "Pause browsing when Private Connection is off on every open"
-                        ),
-                        Triple(
-                            BrowViewModel.STARTUP_AD_BLOCK,
-                            "Ad Blocker",
-                            "Automatically re-enable built-in ad blocking on open"
-                        ),
-                        Triple(
-                            BrowViewModel.STARTUP_BLOCK_POPUPS,
-                            "Block Popups",
-                            "Automatically re-enable popup blocking on open"
-                        ),
-                        Triple(
-                            BrowViewModel.STARTUP_DISABLE_INFINITE_SCROLL,
-                            "Disable Infinite Scroll",
-                            "Automatically re-enable infinite-scroll guard on open"
-                        )
-                    )
-                }
-                val activePinsCount = startupItems.count { it.first in startupEnforcedSettings }
-
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                    border = BorderStroke(
-                        1.dp,
-                        if (activePinsCount > 0) AccentGreen.copy(alpha = 0.45f) else SurfaceBorder
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { startupExpanded = !startupExpanded },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Always ON on App Open",
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp
-                                )
-                                Text(
-                                    if (activePinsCount == 0) {
-                                        "Choose protections that automatically turn back ON every time you open Brow"
-                                    } else {
-                                        "$activePinsCount protection${if (activePinsCount == 1) "" else "s"} auto-enabled on every open"
-                                    },
-                                    color = if (activePinsCount > 0) AccentGreen else TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Icon(
-                                imageVector = if (startupExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = if (startupExpanded) "Collapse" else "Expand",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        if (startupExpanded) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            HorizontalDivider(color = SurfaceBorder)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                startupItems.forEach { (key, title, subtitle) ->
-                                    val isPinned = key in startupEnforcedSettings
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = title,
-                                                color = TextPrimary,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                            Text(
-                                                text = subtitle,
-                                                color = TextSecondary,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Switch(
-                                            checked = isPinned,
-                                            onCheckedChange = { enforce ->
-                                                if (enforce && key == BrowViewModel.STARTUP_SAFE_BROWSING && !safeBrowsingState.hasBluetoothPermission) {
-                                                    onRequestBluetoothPermission()
-                                                }
-                                                onToggleStartupEnforcedSetting(key, enforce)
-                                            },
-                                            colors = browSwitchColors()
-                                        )
-                                    }
+                                isPinnedOnOpen = btPinned,
+                                onTogglePinOnOpen = { togglePinWithHint(BrowViewModel.STARTUP_SAFE_BROWSING, "Bluetooth Lock", !btPinned) },
+                                onRowClick = {
+                                    onRequestBluetoothPermission()
+                                    showBtPickerDialog = true
                                 }
-                            }
+                            )
                         }
                     }
                 }
             }
 
-            // 3. Content Blocking
-            item(key = "adblockers") {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                    border = BorderStroke(1.dp, SurfaceBorder),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+            // 3. SHIELDS (Ad Blocker + Popups + uBlock/AdGuard + Exceptions)
+            item(key = "shields_section") {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                fun togglePinWithHint(key: String, label: String, nextPinned: Boolean) {
+                    onToggleStartupEnforcedSetting(key, nextPinned)
+                    Toast.makeText(
+                        ctx,
+                        if (nextPinned) "$label: auto-ON every time you open Brow" else "$label: stays as you set it",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsSectionLabel("SHIELDS", modifier = Modifier.padding(horizontal = 4.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                        border = BorderStroke(1.dp, SurfaceBorder),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            "Content Blocking",
-                            color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp
-                        )
-
-                        AddonToggleRow(
-                            addon = ublockState,
-                            onToggle = onToggleUblock
-                        )
-
-                        HorizontalDivider(color = SurfaceBorder)
-
-                        AddonToggleRow(
-                            addon = adguardState,
-                            onToggle = onToggleAdguard
-                        )
-
-                        HorizontalDivider(color = SurfaceBorder)
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Built-in Shield",
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    "$adBlockedCount trackers & ads blocked",
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Switch(
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                            val adPinned = BrowViewModel.STARTUP_AD_BLOCK in startupEnforcedSettings
+                            SettingToggleRow(
+                                icon = Icons.Default.Block,
+                                iconTint = if (adBlockEnabled) AccentGreen else TextSecondary,
+                                title = "Ad Blocker",
+                                subtitle = if (adPinned && !adBlockEnabled) {
+                                    "Off for this visit only"
+                                } else {
+                                    "$adBlockedCount ads & trackers blocked"
+                                },
+                                subtitleColor = if (adPinned && !adBlockEnabled) AccentGold else TextSecondary,
                                 checked = adBlockEnabled,
                                 onCheckedChange = onToggleAdBlock,
-                                colors = browSwitchColors()
+                                isPinnedOnOpen = adPinned,
+                                onTogglePinOnOpen = { togglePinWithHint(BrowViewModel.STARTUP_AD_BLOCK, "Ad Blocker", !adPinned) }
                             )
-                        }
 
-                        HorizontalDivider(color = SurfaceBorder)
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Popup Protection",
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    "Block unwanted redirects into new tabs",
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Switch(
+                            val popupPinned = BrowViewModel.STARTUP_BLOCK_POPUPS in startupEnforcedSettings
+                            SettingToggleRow(
+                                icon = Icons.Default.TabUnselected,
+                                iconTint = if (blockPopups) AccentPrimary else TextSecondary,
+                                title = "Block Popups",
+                                subtitle = if (popupPinned && !blockPopups) {
+                                    "Off for this visit only"
+                                } else {
+                                    "Stop unwanted redirect tabs"
+                                },
+                                subtitleColor = if (popupPinned && !blockPopups) AccentGold else TextSecondary,
                                 checked = blockPopups,
                                 onCheckedChange = onToggleBlockPopups,
-                                colors = browSwitchColors()
+                                isPinnedOnOpen = popupPinned,
+                                onTogglePinOnOpen = { togglePinWithHint(BrowViewModel.STARTUP_BLOCK_POPUPS, "Block Popups", !popupPinned) }
                             )
-                        }
 
-                        HorizontalDivider(color = SurfaceBorder)
-                        ExpandableBlockedPopupsSection(
-                            blockedPopups = blockedPopups,
-                            onAllow = onAllowBlockedPopup,
-                            onRemove = onRemoveBlockedPopup,
-                            onClearAll = onClearBlockedPopups
-                        )
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
 
-                        HorizontalDivider(color = SurfaceBorder)
-                        ExpandableDomainListSection(
-                            title = "Allowed popup sites",
-                            emptyText = "No sites allowed yet",
-                            domains = allowedPopupOrigins.sorted(),
-                            onRemoveDomain = onRemoveAllowedPopupOrigin,
-                            onResetAll = onClearAllowedPopupOrigins
-                        )
-
-                        HorizontalDivider(color = SurfaceBorder)
-                        ExpandableDomainListSection(
-                            title = "Custom blocked domains",
-                            emptyText = "No custom blocked domains",
-                            domains = learnedAdDomains.sorted(),
-                            onRemoveDomain = onRemoveLearnedAdDomain,
-                            onResetAll = onClearLearnedAdDomains
-                        )
-                    }
-                }
-            }
-
-            // 4. Browsing & Media
-            item(key = "browsing_playback") {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                    border = BorderStroke(1.dp, SurfaceBorder),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            "Browsing & Media",
-                            color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Desktop Site (All)",
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    if (desktopMode) {
-                                        "Requesting desktop layouts for all web pages"
-                                    } else {
-                                        "Request desktop layouts globally (or long-press blank space per site)"
-                                    },
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Switch(
-                                checked = desktopMode,
-                                onCheckedChange = onToggleDesktopMode,
-                                colors = browSwitchColors()
-                            )
-                        }
-
-                        HorizontalDivider(
-                            color = SurfaceBorder,
-                            modifier = Modifier.padding(vertical = 10.dp)
-                        )
-
-                        ExpandableDomainListSection(
-                            title = "Remembered desktop sites",
-                            emptyText = "Long-press blank space on any page to request desktop version",
-                            domains = desktopSiteDomains.sorted(),
-                            onRemoveDomain = onRemoveDesktopSiteDomain,
-                            onResetAll = onClearDesktopSiteDomains
-                        )
-
-                        HorizontalDivider(
-                            color = SurfaceBorder,
-                            modifier = Modifier.padding(vertical = 10.dp)
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Background Playback",
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    if (allowBackgroundVideo) {
-                                        "Keep audio and video playing when switching tabs or apps"
-                                    } else {
-                                        "Pause media automatically when switching tabs or apps"
-                                    },
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Switch(
-                                checked = allowBackgroundVideo,
-                                onCheckedChange = onToggleAllowBackgroundVideo,
-                                colors = browSwitchColors()
-                            )
-                        }
-
-                        HorizontalDivider(
-                            color = SurfaceBorder,
-                            modifier = Modifier.padding(vertical = 10.dp)
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Classic Pagination",
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    "Prefer numbered pages over endless auto-scrolling",
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Switch(
-                                checked = disableInfiniteScroll,
-                                onCheckedChange = onToggleDisableInfiniteScroll,
-                                colors = browSwitchColors()
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4b. Video & Playlist Archive
-            item(key = "archive") {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                    border = BorderStroke(1.dp, SurfaceBorder),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        ExpandableMediaArchiveSection(
-                            archivedVideos = archivedVideos,
-                            archivedPlaylists = archivedPlaylists,
-                            onOpenUrl = { url ->
-                                onDismiss()
-                                onOpenArchivedUrl(url)
-                            },
-                            onCopyUrl = onCopyArchivedUrl,
-                            onDeleteVideo = onDeleteArchivedVideo,
-                            onDeletePlaylist = onDeleteArchivedPlaylist,
-                            onClearAll = onClearArchive
-                        )
-                    }
-                }
-            }
-
-            // 5. Software Update
-            item(key = "ota") {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                    border = BorderStroke(1.dp, SurfaceBorder),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text("Software Update", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                            color = TextSecondary,
-                            fontSize = 12.sp
-                        )
-                        if (!otaStatusMessage.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(otaStatusMessage, color = TextSecondary, fontSize = 12.sp)
-                        }
-                        if (otaProgress != null) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { otaProgress },
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(2.5.dp)
-                                    .clip(RoundedCornerShape(4.dp)),
-                                color = AccentPrimary,
-                                trackColor = SurfaceBorder
-                            )
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                SettingsIconBadge(
+                                    icon = Icons.Default.Security,
+                                    tint = if (ublockState.isEnabled) AccentRed else TextSecondary
+                                )
+                                Box(modifier = Modifier.weight(1f)) {
+                                    AddonToggleRow(addon = ublockState, onToggle = onToggleUblock)
+                                }
+                            }
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                SettingsIconBadge(
+                                    icon = Icons.Default.VerifiedUser,
+                                    tint = if (adguardState.isEnabled) AccentGreen else TextSecondary
+                                )
+                                Box(modifier = Modifier.weight(1f)) {
+                                    AddonToggleRow(addon = adguardState, onToggle = onToggleAdguard)
+                                }
+                            }
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+                            Box(modifier = Modifier.padding(vertical = 8.dp)) {
+                                ExpandableBlockedPopupsSection(
+                                    blockedPopups = blockedPopups,
+                                    onAllow = onAllowBlockedPopup,
+                                    onRemove = onRemoveBlockedPopup,
+                                    onClearAll = onClearBlockedPopups
+                                )
+                            }
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+                            Box(modifier = Modifier.padding(vertical = 8.dp)) {
+                                ExpandableDomainListSection(
+                                    title = "Allowed popup sites",
+                                    emptyText = "No sites allowed yet",
+                                    domains = allowedPopupOrigins.sorted(),
+                                    onRemoveDomain = onRemoveAllowedPopupOrigin,
+                                    onResetAll = onClearAllowedPopupOrigins
+                                )
+                            }
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+                            Box(modifier = Modifier.padding(vertical = 8.dp)) {
+                                ExpandableDomainListSection(
+                                    title = "Blocked ad domains",
+                                    emptyText = "No custom blocked domains",
+                                    domains = learnedAdDomains.sorted(),
+                                    onRemoveDomain = onRemoveLearnedAdDomain,
+                                    onResetAll = onClearLearnedAdDomains
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(
-                                onClick = onCheckUpdates,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = SurfaceHover,
-                                    contentColor = TextPrimary
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Check for Updates", fontWeight = FontWeight.Medium) }
-                            if (updateInfo?.isUpdateAvailable == true) {
-                                val isUpdating = otaProgress != null
-                                val pct = ((otaProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
-                                Button(
-                                    onClick = onInstallUpdate,
-                                    enabled = !isUpdating,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = TextPrimary,
-                                        contentColor = BgObsidian
-                                    ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
+                    }
+                }
+            }
+
+            // 4. BROWSING (Stop Doomscroll + Background Play + Desktop Sites)
+            item(key = "browsing_section") {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val scrollPinned = BrowViewModel.STARTUP_DISABLE_INFINITE_SCROLL in startupEnforcedSettings
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsSectionLabel("BROWSING", modifier = Modifier.padding(horizontal = 4.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                        border = BorderStroke(1.dp, SurfaceBorder),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                            SettingToggleRow(
+                                icon = Icons.Default.PauseCircle,
+                                iconTint = if (disableInfiniteScroll) AccentPrimary else TextSecondary,
+                                title = "Stop Doomscroll",
+                                subtitle = if (scrollPinned && !disableInfiniteScroll) {
+                                    "Off for this visit only"
+                                } else {
+                                    "Show page numbers instead"
+                                },
+                                subtitleColor = if (scrollPinned && !disableInfiniteScroll) AccentGold else TextSecondary,
+                                checked = disableInfiniteScroll,
+                                onCheckedChange = onToggleDisableInfiniteScroll,
+                                isPinnedOnOpen = scrollPinned,
+                                onTogglePinOnOpen = {
+                                    val next = !scrollPinned
+                                    onToggleStartupEnforcedSetting(BrowViewModel.STARTUP_DISABLE_INFINITE_SCROLL, next)
+                                    Toast.makeText(
+                                        ctx,
+                                        if (next) "Stop Doomscroll: auto-ON every open" else "Stop Doomscroll: stays as you set it",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+
+                            SettingToggleRow(
+                                icon = Icons.Default.PlayCircle,
+                                iconTint = if (allowBackgroundVideo) AccentGreen else TextSecondary,
+                                title = "Background Play",
+                                subtitle = if (allowBackgroundVideo) "Keep playing off-screen" else "Pause when leaving app",
+                                checked = allowBackgroundVideo,
+                                onCheckedChange = onToggleAllowBackgroundVideo
+                            )
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+
+                            SettingToggleRow(
+                                icon = Icons.Default.DesktopWindows,
+                                iconTint = if (desktopMode) AccentPrimary else TextSecondary,
+                                title = "Desktop Mode",
+                                subtitle = if (desktopMode) "Active for all websites" else "Long-press page for per-site",
+                                checked = desktopMode,
+                                onCheckedChange = onToggleDesktopMode
+                            )
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+                            Box(modifier = Modifier.padding(vertical = 8.dp)) {
+                                ExpandableDomainListSection(
+                                    title = "Remembered desktop sites",
+                                    emptyText = "Long-press blank space on a site to save it here",
+                                    domains = desktopSiteDomains.sorted(),
+                                    onRemoveDomain = onRemoveDesktopSiteDomain,
+                                    onResetAll = onClearDesktopSiteDomains
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. LIBRARY & APP (Archive + Updates + Diagnostics)
+            item(key = "library_app_section") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsSectionLabel("LIBRARY & APP", modifier = Modifier.padding(horizontal = 4.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                        border = BorderStroke(1.dp, SurfaceBorder),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                            ExpandableMediaArchiveSection(
+                                archivedVideos = archivedVideos,
+                                archivedPlaylists = archivedPlaylists,
+                                onOpenUrl = { url ->
+                                    onDismiss()
+                                    onOpenArchivedUrl(url)
+                                },
+                                onCopyUrl = onCopyArchivedUrl,
+                                onDeleteVideo = onDeleteArchivedVideo,
+                                onDeletePlaylist = onDeleteArchivedPlaylist,
+                                onClearAll = onClearArchive
+                            )
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 8.dp))
+
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Text(
-                                        if (isUpdating) "Downloading $pct%" else "Install ${updateInfo.latestVersionName}",
-                                        fontWeight = FontWeight.SemiBold
+                                    SettingsIconBadge(
+                                        icon = Icons.Default.SystemUpdate,
+                                        tint = if (updateInfo?.isUpdateAvailable == true) AccentGreen else AccentPrimary
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("App Updates", color = TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = otaStatusMessage?.takeIf { it.isNotBlank() }
+                                                ?: "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                            color = if (updateInfo?.isUpdateAvailable == true) AccentGreen else TextSecondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (updateInfo?.isUpdateAvailable == true) {
+                                        val isUpdating = otaProgress != null
+                                        val pct = ((otaProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(AccentGreen)
+                                                .clickable(enabled = !isUpdating, onClick = onInstallUpdate)
+                                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(
+                                                text = if (isUpdating) "$pct%" else "Install",
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(SurfaceHover)
+                                                .clickable(onClick = onCheckUpdates)
+                                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        ) {
+                                            Text("Check", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                                if (otaProgress != null) {
+                                    LinearProgressIndicator(
+                                        progress = { otaProgress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(3.dp)
+                                            .clip(CircleShape),
+                                        color = AccentGreen,
+                                        trackColor = SurfaceBorder
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-            }
 
-            // 6. Diagnostics
-            item(key = "debug_site") {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                    border = BorderStroke(1.dp, SurfaceBorder),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            "Diagnostics",
-                            color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            "Export an anonymized page structure snapshot with all URLs, text, and identifiers removed.",
-                            color = TextSecondary,
-                            fontSize = 12.sp
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        FilledTonalButton(
-                            onClick = onDebugSite,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = SurfaceHover,
-                                contentColor = TextPrimary
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Export Anonymized Snapshot", fontWeight = FontWeight.Medium)
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 8.dp))
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                SettingsIconBadge(icon = Icons.Default.BugReport, tint = TextSecondary)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Site Diagnostics", color = TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Export anonymous page report", color = TextSecondary, fontSize = 12.sp)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(SurfaceHover)
+                                        .clickable(onClick = onDebugSite)
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text("Export", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         }
                     }
                 }
@@ -1033,6 +866,153 @@ fun SettingsSheet(
             confirmButton = {
                 TextButton(onClick = { showBtPickerDialog = false }) { Text("Done", color = TextPrimary) }
             }
+        )
+    }
+}
+
+@Composable
+private fun PrivacyGlanceTile(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (active) tint.copy(alpha = 0.13f) else SurfaceElevated)
+            .border(
+                width = 1.dp,
+                color = if (active) tint.copy(alpha = 0.55f) else SurfaceBorder,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = label,
+            color = if (active) tint else TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionLabel(
+    title: String,
+    modifier: Modifier = Modifier
+) {
+    Text(
+        text = title,
+        color = TextTertiary,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.sp,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun SettingsIconBadge(
+    icon: ImageVector,
+    tint: Color
+) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(19.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    subtitleColor: Color = TextSecondary,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    isPinnedOnOpen: Boolean? = null,
+    onTogglePinOnOpen: (() -> Unit)? = null,
+    onRowClick: (() -> Unit)? = null
+) {
+    val rowMod = Modifier
+        .fillMaxWidth()
+        .then(if (onRowClick != null) Modifier.clickable(onClick = onRowClick) else Modifier)
+        .padding(vertical = 10.dp)
+
+    Row(
+        modifier = rowMod,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SettingsIconBadge(icon = icon, tint = iconTint)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = TextPrimary,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                color = subtitleColor,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (isPinnedOnOpen != null && onTogglePinOnOpen != null) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (isPinnedOnOpen) AccentGreen.copy(alpha = 0.16f) else SurfaceHover)
+                    .border(
+                        width = 1.dp,
+                        color = if (isPinnedOnOpen) AccentGreen.copy(alpha = 0.65f) else SurfaceBorder,
+                        shape = RoundedCornerShape(9.dp)
+                    )
+                    .clickable(onClick = onTogglePinOnOpen),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PushPin,
+                    contentDescription = if (isPinnedOnOpen) "Auto-ON every open" else "Pin to auto-ON on open",
+                    tint = if (isPinnedOnOpen) AccentGreen else TextTertiary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = browSwitchColors()
         )
     }
 }
