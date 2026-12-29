@@ -849,8 +849,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun reloadActiveTabAfterExtensionConfigSync() {
         if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            geckoEngine.clearTabSessionCache()
             viewModelScope.launch {
-                kotlinx.coroutines.delay(50)
+                kotlinx.coroutines.delay(90)
                 if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
                     getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
                 }

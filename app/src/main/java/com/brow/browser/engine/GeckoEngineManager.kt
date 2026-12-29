@@ -170,15 +170,15 @@ class GeckoEngineManager(
     private fun ensureGeckoMediaConfigFile(): String? {
         return try {
             val file = File(appContext.filesDir, "brow-gecko-config.yaml")
-            // Keep media.hls.enabled = false (matching Desktop Chrome): GeckoView's built-in
-            // GeckoHlsPlayer uses raw HttpURLConnection without cookies, Referer, Origin, or
-            // session userAgentOverride, causing HTTP 403 / decoy streams on protected video CDNs.
-            // With media.hls.enabled = false and MSE enabled, web players (hls.js, Video.js, JWPlayer,
-            // Plyr, Shaka) automatically use MSE over fetch/XHR with full session cookies & headers.
+            // Keep media.hls.enabled = true and media.eme.enabled = true so HTMLMediaElement.canPlayType
+            // for Apple HLS (application/vnd.apple.mpegurl), HEVC, AV1, MSE, and Widevine EME match
+            // Chrome & Samsung Internet on Android (while content.js provides a 1-tap Built-in Player
+            // fallback if any cookie-gated native HLS stream fails).
             val yaml = """
                 prefs:
                   media.hevc.enabled: true
-                  media.hls.enabled: false
+                  media.hls.enabled: true
+                  media.eme.enabled: true
                   media.av1.enabled: true
                   media.mediasource.enabled: true
                   media.mediasource.mp4.enabled: true
@@ -720,6 +720,13 @@ class GeckoEngineManager(
         _latestPageThumbnail.value = null
         try {
             nativePort?.postMessage(JSONObject().put("type", "resetMedia"))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun clearTabSessionCache() {
+        try {
+            nativePort?.postMessage(JSONObject().put("type", "clearTabSessionCache"))
         } catch (_: Exception) {
         }
     }

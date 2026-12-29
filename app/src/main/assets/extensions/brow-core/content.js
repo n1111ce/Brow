@@ -284,6 +284,7 @@
   // Privacy-Preserving Debug Site Anonymizer
   // Scrubs ALL site names, URLs, domains, text, IDs, class names, and JS variables.
   function buildAnonymizedDebugReport() {
+    const isTop = window === window.top;
     const classMap = new Map();
     const idMap = new Map();
     let clsSeq = 1;
@@ -303,8 +304,19 @@
       if (!raw) return "";
       const s = String(raw).trim();
       if (s.startsWith("data:")) return "[DATA_URI]";
+      if (s.startsWith("blob:")) return "[BLOB_URI]";
       if (s.startsWith("javascript:")) return "[JS_URI]";
       if (s.startsWith("#")) return "[ANCHOR]";
+      const schemeMatch = s.match(/^([a-z][a-z0-9+.-]{1,18}):/i);
+      if (schemeMatch) {
+        const sch = schemeMatch[1].toLowerCase();
+        if (sch !== "http" && sch !== "https") {
+          return `[SCHEME:${sch}]`;
+        }
+      }
+      if (/play\.google\.com\/store\/apps\/details/i.test(s) || /market:\/\//i.test(s)) {
+        return "[PLAY_STORE_APP_LINK]";
+      }
       try {
         const u = new URL(s, location.href);
         const originType = u.origin === location.origin ? "SAME_ORIGIN" : "CROSS_ORIGIN";
@@ -316,11 +328,115 @@
       }
     }
 
+    // 0. Anonymized Engine, Fingerprint & Media Capability Telemetry
+    const pageWin = window.wrappedJSObject || window;
+    const pNav = pageWin.navigator || navigator;
+    const ua = String((pNav && pNav.userAgent) || "");
+    const uaKind =
+      ua.indexOf("Chrome/") !== -1 && ua.indexOf("Firefox/") === -1
+        ? (ua.indexOf("Mobile") !== -1 || ua.indexOf("Android") !== -1 ? "CHROME_MOBILE" : "CHROME_DESKTOP")
+        : (ua.indexOf("Mobile") !== -1 || ua.indexOf("Android") !== -1 ? "FIREFOX_MOBILE" : "FIREFOX_DESKTOP");
+
+    let engineLine = "";
+    let codecLine = "";
+    let probedApisLine = "None";
+    let videoDiagnosticsLine = "None";
+    let specialLinksLine = "None";
+    try {
+      const docStyle = (document.documentElement && document.documentElement.style) || {};
+      const evalLen = pageWin.eval ? String(pageWin.eval.toString()).length : -1;
+      engineLine = [
+        `uaKind=${uaKind}`,
+        `shim=${!!pageWin.__browChromeShimApplied}`,
+        `winChrome=${typeof pageWin.chrome !== "undefined"}`,
+        `vendor="${pNav.vendor || ""}"`,
+        `platform="${pNav.platform || ""}"`,
+        `productSub="${pNav.productSub || ""}"`,
+        `pdfViewer=${!!pNav.pdfViewerEnabled}`,
+        `uaData=${"userAgentData" in pNav}`,
+        `oscpuInNav=${"oscpu" in pNav}`,
+        `buildIdInNav=${"buildID" in pNav}`,
+        `installTriggerInWin=${"InstallTrigger" in pageWin}`,
+        `mozInnerInWin=${"mozInnerScreenX" in pageWin}`,
+        `mozAppearanceInStyle=${("MozAppearance" in docStyle) || ("mozAppearance" in docStyle)}`,
+        `webkitTempStorage=${"webkitTemporaryStorage" in pNav}`,
+        `webkitFS=${typeof pageWin.webkitRequestFileSystem === "function"}`,
+        `navConn=${"connection" in pNav}`,
+        `evalLen=${evalLen}`,
+        `swCtrl=${!!(navigator.serviceWorker && navigator.serviceWorker.controller)}`
+      ].join(", ");
+    } catch (e) {
+      engineLine = "probe_error";
+    }
+
+    try {
+      const testVid = document.createElement("video");
+      const MS = pageWin.MediaSource || window.MediaSource;
+      const msCheck = (m) => (MS && typeof MS.isTypeSupported === "function" ? MS.isTypeSupported(m) : false);
+      codecLine = [
+        `hls="${testVid.canPlayType("application/vnd.apple.mpegurl")}"`,
+        `mp4Avc="${testVid.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"')}"`,
+        `mp4Hvc1="${testVid.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')}"`,
+        `mp4Hev1="${testVid.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"')}"`,
+        `mkv="${testVid.canPlayType("video/x-matroska")}"`,
+        `webmVp9="${testVid.canPlayType('video/webm; codecs="vp9"')}"`,
+        `mseAvc=${msCheck('video/mp4; codecs="avc1.42E01E, mp4a.40.2"')}`,
+        `mseHvc1=${msCheck('video/mp4; codecs="hvc1.1.6.L93.B0"')}`,
+        `mseVp9=${msCheck('video/webm; codecs="vp9"')}`
+      ].join(", ");
+    } catch (e) {
+      codecLine = "codec_probe_error";
+    }
+
+    try {
+      const rawProbes = pageWin.__browMediaProbes;
+      if (rawProbes && typeof rawProbes.length === "number" && rawProbes.length > 0) {
+        const items = [];
+        for (let i = 0; i < Math.min(rawProbes.length, 45); i++) {
+          items.push(String(rawProbes[i]));
+        }
+        probedApisLine = items.join(" | ");
+      }
+    } catch (e) {}
+
+    try {
+      const vids = Array.from(document.querySelectorAll("video"));
+      if (vids.length > 0) {
+        videoDiagnosticsLine = vids.slice(0, 8).map((v, idx) => {
+          const r = v.getBoundingClientRect();
+          const errCode = v.error ? v.error.code : 0;
+          const srcKind = anonUrl(v.currentSrc || v.src || "");
+          return `v${idx}(${Math.round(r.width)}x${Math.round(r.height)}, intrinsic=${v.videoWidth}x${v.videoHeight}, ready=${v.readyState}, net=${v.networkState}, err=${errCode}, src=${srcKind || "NONE"})`;
+        }).join(" ; ");
+      }
+    } catch (e) {}
+
+    try {
+      const specialSet = new Set();
+      document.querySelectorAll("a[href]").forEach((a) => {
+        const rawHref = a.getAttribute("href") || "";
+        const tag = anonUrl(rawHref);
+        if (
+          tag.startsWith("[SCHEME:") ||
+          tag === "[PLAY_STORE_APP_LINK]" ||
+          tag.endsWith(":.apk]") ||
+          tag.endsWith(":.m3u8]") ||
+          tag.endsWith(":.mp4]") ||
+          tag.endsWith(":.mkv]")
+        ) {
+          specialSet.add(tag);
+        }
+      });
+      const bodySample = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : "";
+      const gateTextHit = !!(bodySample && EXTERNAL_PLAYER_TEXT_RE.test(bodySample));
+      specialLinksLine = `gateTextMatched=${gateTextHit}, specialAnchors=${specialSet.size ? Array.from(specialSet).join(", ") : "None"}`;
+    } catch (e) {}
+
     // 1. Viewport, Stylesheets, and Horizontal Overflow Telemetry
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const docSw = document.documentElement.scrollWidth;
-    const docCw = document.documentElement.clientWidth;
+    const docSw = document.documentElement ? document.documentElement.scrollWidth : 0;
+    const docCw = document.documentElement ? document.documentElement.clientWidth : 0;
     const viewportMeta = document.querySelector('meta[name="viewport"]')?.getAttribute("content") || "NONE";
 
     let totalSheets = 0;
@@ -342,24 +458,27 @@
 
     // Find elements overflowing viewport width
     const overflowElements = [];
-    document.querySelectorAll("*").forEach((el) => {
-      if (overflowElements.length >= 12) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width > vw + 2) {
-        const cs = getComputedStyle(el);
-        overflowElements.push(
-          `<${el.tagName.toLowerCase()} cls="${Array.from(el.classList).slice(0, 3).map(anonClass).join(" ")}"> ` +
-          `rectW=${Math.round(rect.width)}px vw=${vw}px pos=${cs.position} display=${cs.display} overflowX=${cs.overflowX}`
-        );
-      }
-    });
+    if (isTop) {
+      document.querySelectorAll("*").forEach((el) => {
+        if (overflowElements.length >= 12) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > vw + 2) {
+          const cs = getComputedStyle(el);
+          overflowElements.push(
+            `<${el.tagName.toLowerCase()} cls="${Array.from(el.classList).slice(0, 3).map(anonClass).join(" ")}"> ` +
+            `rectW=${Math.round(rect.width)}px vw=${vw}px pos=${cs.position} display=${cs.display} overflowX=${cs.overflowX}`
+          );
+        }
+      });
+    }
 
-    // 2. Structural Anonymized DOM Snapshot (max depth & node cap for readability)
-    let nodeBudget = 450;
+    // 2. Structural Anonymized DOM Snapshot (deep depth=30 so nested SPA hero/player trees are never truncated)
+    let nodeBudget = isTop ? 850 : 320;
+    const maxDepth = 30;
     const SKIP_TAGS = new Set(["SCRIPT", "NOSCRIPT", "SVG", "PATH", "STYLE"]);
 
     function serializeNode(node, depth) {
-      if (nodeBudget <= 0 || depth > 14) return "";
+      if (!node || nodeBudget <= 0 || depth > maxDepth) return "";
       if (node.nodeType === Node.TEXT_NODE) {
         const t = (node.textContent || "").trim();
         if (!t) return "";
@@ -408,14 +527,23 @@
           if (cs.position !== "static") hints.push(`pos:${cs.position}`);
           if (cs.display !== "block" && cs.display !== "inline") hints.push(`d:${cs.display}`);
           if (rect.width > vw + 2) hints.push(`OVERFLOW:${Math.round(rect.width)}px`);
-          if (rect.height > vh * 0.5 && depth > 1) hints.push(`h:${Math.round(rect.height)}px`);
+          if ((rect.height > vh * 0.45 && depth > 1) || tag === "IFRAME" || tag === "VIDEO") {
+            hints.push(`sz:${Math.round(rect.width)}x${Math.round(rect.height)}px`);
+          }
           if (hints.length > 0) attrs.push(`layout="${hints.join(";")}"`);
         }
       } catch (e) {}
 
-      const indent = "  ".repeat(depth);
+      const indent = "  ".repeat(Math.min(depth, 18));
       const openTag = `<${tag.toLowerCase()}${attrs.length ? " " + attrs.join(" ") : ""}>`;
       const children = [];
+      if (node.shadowRoot) {
+        for (const sChild of node.shadowRoot.childNodes) {
+          if (nodeBudget <= 0) break;
+          const s = serializeNode(sChild, depth + 1);
+          if (s) children.push(s);
+        }
+      }
       for (const child of node.childNodes) {
         if (nodeBudget <= 0) break;
         const s = serializeNode(child, depth + 1);
@@ -429,14 +557,23 @@
     }
 
     const lines = [
-      "=== BROW SANITIZED SITE DEBUG SNAPSHOT ===",
+      isTop ? "=== BROW SANITIZED SITE DEBUG SNAPSHOT (TOP_FRAME) ===" : "=== BROW SANITIZED SUBFRAME SNAPSHOT (IFRAME) ===",
       `Viewport: ${vw}x${vh} | DPR: ${window.devicePixelRatio} | scrollWidth: ${docSw} | clientWidth: ${docCw}`,
       `Viewport Meta: ${viewportMeta}`,
       `Stylesheets: <link> count=${linkStylesheets}, document.styleSheets=${totalSheets}, accessible=${accessibleSheets} (${totalRules} rules), crossOrigin=${blockedOrCrossOriginSheets}`,
       `Media Elements: video=${document.querySelectorAll("video").length}, source=${document.querySelectorAll("source").length}, iframe=${document.querySelectorAll("iframe").length}`,
-      "",
-      "--- Overflowing Elements (> viewport width) ---",
-      ...(overflowElements.length ? overflowElements : ["None"]),
+      `Engine State: ${engineLine}`,
+      `Codec Matrix: ${codecLine}`,
+      `Page Probed Media APIs: ${probedApisLine}`,
+      `Video Elements Detail: ${videoDiagnosticsLine}`,
+      `Gate & Link Signals: ${specialLinksLine}`,
+      ...(isTop
+        ? [
+            "",
+            "--- Overflowing Elements (> viewport width) ---",
+            ...(overflowElements.length ? overflowElements : ["None"])
+          ]
+        : []),
       "",
       "--- Anonymized DOM Structure ---",
       serializeNode(document.body || document.documentElement, 0)
@@ -1759,9 +1896,19 @@
           }
         } catch (e) {}
         lastReportedFullscreen = false;
-      } else if (msg.type === "debugSite" && window === window.top) {
-        const report = buildAnonymizedDebugReport();
-        cPort.postMessage({ type: "debugSiteResult", report: report });
+      } else if (msg.type === "clearSessionCache") {
+        try {
+          if (window.sessionStorage) window.sessionStorage.clear();
+        } catch (e) {}
+      } else if (msg.type === "debugSite") {
+        if (window === window.top || (window.innerWidth >= 40 && window.innerHeight >= 30)) {
+          const report = buildAnonymizedDebugReport();
+          cPort.postMessage({
+            type: "debugSiteResult",
+            debugReqId: msg.debugReqId || "",
+            report: report
+          });
+        }
       }
     });
   } catch (e) {}

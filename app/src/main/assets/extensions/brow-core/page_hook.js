@@ -78,8 +78,27 @@
         }
       }
       try { delete window.InstallTrigger; } catch (e) {}
-      try { delete window.mozInnerScreenX; } catch (e) {}
-      try { delete window.mozInnerScreenY; } catch (e) {}
+      try { delete window.netscape; } catch (e) {}
+      if (window.Window && window.Window.prototype) {
+        try { delete window.Window.prototype.InstallTrigger; } catch (e) {}
+        try { delete window.Window.prototype.mozInnerScreenX; } catch (e) {}
+        try { delete window.Window.prototype.mozInnerScreenY; } catch (e) {}
+        try { delete window.Window.prototype.mozPaintCount; } catch (e) {}
+      }
+      const stripMozStyle = function (proto) {
+        if (!proto) return;
+        try {
+          const names = Object.getOwnPropertyNames(proto);
+          for (let i = 0; i < names.length; i++) {
+            const n = names[i];
+            if (n.indexOf("Moz") === 0 || n.indexOf("moz") === 0 || n.indexOf("-moz-") === 0) {
+              try { delete proto[n]; } catch (e) {}
+            }
+          }
+        } catch (e) {}
+      };
+      stripMozStyle(window.CSS2Properties && window.CSS2Properties.prototype);
+      stripMozStyle(window.CSSStyleDeclaration && window.CSSStyleDeclaration.prototype);
       if (typeof window.chrome === "undefined") {
         Object.defineProperty(window, "chrome", {
           configurable: true,

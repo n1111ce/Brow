@@ -130,8 +130,121 @@ function resolveChromeHeaderProfile(details) {
     userAgent: useDesktop ? CHROME_DESKTOP_UA : CHROME_MOBILE_UA,
     secChUa: CHROME_SEC_CH_UA,
     secChUaMobile: useDesktop ? "?0" : "?1",
-    secChUaPlatform: useDesktop ? '"Linux"' : '"Android"'
+    secChUaPlatform: useDesktop ? '"Linux"' : '"Android"',
+    useDesktop: useDesktop
   };
+}
+
+const acceptChOrigins = new Set();
+let registeredChromeScript = null;
+let chromeScriptSyncSeq = 0;
+
+async function syncDynamicChromeContentScript() {
+  if (!browser.contentScripts || typeof browser.contentScripts.register !== "function") return;
+  const seq = ++chromeScriptSyncSeq;
+  const cfgPayload = {
+    chromeCompatMode: !!chromeCompatMode,
+    desktopMode: !!desktopMode,
+    chromeDomains: chromeDomains.slice(),
+    desktopDomains: desktopDomains.slice()
+  };
+  const code =
+    "(function(){try{var c=" +
+    JSON.stringify(cfgPayload) +
+    ";window.__browChromeCfg=c;if(typeof window.__browApplyChromeCfg==='function'){window.__browApplyChromeCfg(c);}}catch(e){}})();";
+  try {
+    const nextReg = await browser.contentScripts.register({
+      matches: ["<all_urls>"],
+      js: [{ code: code }],
+      runAt: "document_start",
+      allFrames: true,
+      matchAboutBlank: true
+    });
+    if (seq !== chromeScriptSyncSeq) {
+      try { await nextReg.unregister(); } catch (e) {}
+      return;
+    }
+    const prev = registeredChromeScript;
+    registeredChromeScript = nextReg;
+    if (prev) {
+      try { await prev.unregister(); } catch (e) {}
+    }
+  } catch (e) {}
+}
+
+syncDynamicChromeContentScript();
+
+let pendingDebugSession = null;
+
+function triggerMultiFrameDebugSite() {
+  if (contentPorts.size === 0 && !activeContentPort) {
+    postToNative({ type: "debugSiteResult", report: "No active web page open to debug." });
+    return;
+  }
+  const activeTabId =
+    activeContentPort &&
+    activeContentPort.sender &&
+    activeContentPort.sender.tab &&
+    typeof activeContentPort.sender.tab.id === "number"
+      ? activeContentPort.sender.tab.id
+      : -1;
+
+  const targetPorts = [];
+  contentPorts.forEach((p) => {
+    const pTabId =
+      p && p.sender && p.sender.tab && typeof p.sender.tab.id === "number"
+        ? p.sender.tab.id
+        : -1;
+    if (activeTabId < 0 || pTabId === activeTabId) {
+      targetPorts.push(p);
+    }
+  });
+  if (targetPorts.length === 0 && activeContentPort) {
+    targetPorts.push(activeContentPort);
+  }
+
+  const debugReqId = "dbg_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+  if (pendingDebugSession && pendingDebugSession.timer) {
+    clearTimeout(pendingDebugSession.timer);
+  }
+  const session = {
+    reqId: debugReqId,
+    expected: targetPorts.length,
+    results: [],
+    done: false,
+    timer: null
+  };
+  const finalize = () => {
+    if (session.done) return;
+    session.done = true;
+    if (session.timer) clearTimeout(session.timer);
+    if (pendingDebugSession === session) pendingDebugSession = null;
+    if (session.results.length === 0) {
+      postToNative({ type: "debugSiteResult", report: "No active web page open to debug." });
+      return;
+    }
+    session.results.sort((a, b) => {
+      if (a.isTopFrame !== b.isTopFrame) return a.isTopFrame ? -1 : 1;
+      return (a.frameId || 0) - (b.frameId || 0);
+    });
+    const combined = session.results.map((r) => r.report).join("\n\n========================================\n\n");
+    postToNative({ type: "debugSiteResult", report: combined });
+  };
+  session.finalize = finalize;
+  session.timer = setTimeout(finalize, 650);
+  pendingDebugSession = session;
+
+  let sentCount = 0;
+  for (const p of targetPorts) {
+    try {
+      p.postMessage({ type: "debugSite", debugReqId: debugReqId });
+      sentCount++;
+    } catch (e) {}
+  }
+  session.expected = sentCount;
+  if (sentCount === 0) {
+    finalize();
+  }
 }
 
 function broadcastContentConfig() {
@@ -148,16 +261,28 @@ function connectNative() {
     port.onMessage.addListener((msg) => {
       if (!msg) return;
       if (msg.type === "config") {
+        let chromeCfgChanged = false;
         if (typeof msg.adBlockEnabled === "boolean") adBlockEnabled = msg.adBlockEnabled;
         if (typeof msg.killSwitchActive === "boolean") killSwitchActive = msg.killSwitchActive;
         if (typeof msg.vpnConnected === "boolean") vpnConnected = msg.vpnConnected;
-        if (typeof msg.chromeCompatMode === "boolean") chromeCompatMode = msg.chromeCompatMode;
-        if (typeof msg.desktopMode === "boolean") desktopMode = msg.desktopMode;
+        if (typeof msg.chromeCompatMode === "boolean" && msg.chromeCompatMode !== chromeCompatMode) {
+          chromeCompatMode = msg.chromeCompatMode;
+          chromeCfgChanged = true;
+        }
+        if (typeof msg.desktopMode === "boolean" && msg.desktopMode !== desktopMode) {
+          desktopMode = msg.desktopMode;
+          chromeCfgChanged = true;
+        }
         if (Array.isArray(msg.chromeDomains)) {
           chromeDomains = msg.chromeDomains.map((d) => normalizeDomainHost(d)).filter(Boolean);
+          chromeCfgChanged = true;
         }
         if (Array.isArray(msg.desktopDomains)) {
           desktopDomains = msg.desktopDomains.map((d) => normalizeDomainHost(d)).filter(Boolean);
+          chromeCfgChanged = true;
+        }
+        if (chromeCfgChanged) {
+          syncDynamicChromeContentScript();
         }
         if (typeof msg.disableInfiniteScroll === "boolean") {
           disableInfiniteScroll = msg.disableInfiniteScroll;
@@ -166,21 +291,19 @@ function connectNative() {
         if (Array.isArray(msg.customBlockedDomains)) {
           customBlockedDomains = msg.customBlockedDomains.map((d) => String(d).toLowerCase());
         }
+      } else if (msg.type === "clearTabSessionCache") {
+        contentPorts.forEach((p) => {
+          try {
+            p.postMessage({ type: "clearSessionCache" });
+          } catch (e) {}
+        });
       } else if (msg.type === "resetMedia") {
         seenMedia.clear();
         frameLatestMedia.clear();
         tabLatestMedia.clear();
         tabRecentMedia.clear();
       } else if (msg.type === "debugSite") {
-        if (activeContentPort) {
-          try {
-            activeContentPort.postMessage({ type: "debugSite" });
-          } catch (e) {
-            postToNative({ type: "debugSiteResult", report: "No active web page open to debug." });
-          }
-        } else {
-          postToNative({ type: "debugSiteResult", report: "No active web page open to debug." });
-        }
+        triggerMultiFrameDebugSite();
       } else if (msg.type === "pauseAllMedia") {
         const shouldMute = msg.mute !== false;
         contentPorts.forEach((p) => {
@@ -1182,6 +1305,23 @@ browser.webRequest.onBeforeSendHeaders.addListener(
       if (!hasChUa) reqHeaders.push({ name: "Sec-CH-UA", value: chromeProfile.secChUa });
       if (!hasChMobile) reqHeaders.push({ name: "Sec-CH-UA-Mobile", value: chromeProfile.secChUaMobile });
       if (!hasChPlatform) reqHeaders.push({ name: "Sec-CH-UA-Platform", value: chromeProfile.secChUaPlatform });
+      const reqOriginForCh = extractUrlOrigin(url);
+      if (reqOriginForCh && acceptChOrigins.has(reqOriginForCh)) {
+        const fullList = '"Chromium";v="134.0.0.0", "Not:A-Brand";v="24.0.0.0", "Google Chrome";v="134.0.0.0"';
+        const extraCh = {
+          "Sec-CH-UA-Full-Version-List": fullList,
+          "Sec-CH-UA-Full-Version": '"134.0.0.0"',
+          "Sec-CH-UA-Platform-Version": chromeProfile.useDesktop ? '"6.8.0"' : '"14.0.0"',
+          "Sec-CH-UA-Model": chromeProfile.useDesktop ? '""' : '"K"',
+          "Sec-CH-UA-Arch": chromeProfile.useDesktop ? '"x86"' : '"arm"',
+          "Sec-CH-UA-Bitness": '"64"'
+        };
+        for (const hk of Object.keys(extraCh)) {
+          if (!reqHeaders.some((h) => h.name.toLowerCase() === hk.toLowerCase())) {
+            reqHeaders.push({ name: hk, value: extraCh[hk] });
+          }
+        }
+      }
       headersModified = true;
     }
 
@@ -1259,6 +1399,15 @@ browser.webRequest.onHeadersReceived.addListener(
         const m = String(h.value || "").match(/\/(\d+)\s*$/);
         if (m) totalRangeSize = parseInt(m[1], 10);
       }
+      if (name === "accept-ch" && h.value) {
+        const chOrigin = extractUrlOrigin(url);
+        if (chOrigin) {
+          acceptChOrigins.add(chOrigin);
+          if (acceptChOrigins.size > 150) {
+            acceptChOrigins.delete(acceptChOrigins.values().next().value);
+          }
+        }
+      }
     }
     const effectiveSize = totalRangeSize > 0 ? totalRangeSize : contentLength;
     const hasContentRange = totalRangeSize > 0;
@@ -1313,7 +1462,20 @@ browser.runtime.onConnect.addListener((cPort) => {
     } catch (e) {}
     cPort.onMessage.addListener((msg) => {
       if (msg && msg.type === "debugSiteResult" && msg.report) {
-        postToNative({ type: "debugSiteResult", report: msg.report });
+        const frameId = (cPort.sender && typeof cPort.sender.frameId === "number") ? cPort.sender.frameId : 0;
+        const isTopFrame = frameId === 0;
+        if (pendingDebugSession && (!msg.debugReqId || msg.debugReqId === pendingDebugSession.reqId)) {
+          pendingDebugSession.results.push({
+            frameId: frameId,
+            isTopFrame: isTopFrame,
+            report: msg.report
+          });
+          if (pendingDebugSession.results.length >= pendingDebugSession.expected) {
+            pendingDebugSession.finalize();
+          }
+        } else if (isTopFrame) {
+          postToNative({ type: "debugSiteResult", report: msg.report });
+        }
       }
     });
     cPort.onDisconnect.addListener(() => {
