@@ -179,6 +179,9 @@ class GeckoEngineManager(
                   media.hevc.enabled: true
                   media.hls.enabled: true
                   media.eme.enabled: true
+                  media.eme.require-app-approval: false
+                  media.mediadrm-widevinecdm.visible: true
+                  media.eme.encrypted-media-encryption-scheme.enabled: true
                   media.av1.enabled: true
                   media.mediasource.enabled: true
                   media.mediasource.mp4.enabled: true

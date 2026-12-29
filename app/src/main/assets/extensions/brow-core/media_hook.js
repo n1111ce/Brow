@@ -155,24 +155,9 @@
           return res;
         }, targetWin);
       }
-
-      // 3. navigator.requestMediaKeySystemAccess (EME / Widevine)
-      const navProto = targetWin.Navigator && targetWin.Navigator.prototype;
-      if (navProto && typeof navProto.requestMediaKeySystemAccess === "function") {
-        const origEme = navProto.requestMediaKeySystemAccess;
-        navProto.requestMediaKeySystemAccess = expFn(function (keySystem, configs) {
-          const p = origEme.apply(this, arguments);
-          if (p && typeof p.then === "function") {
-            p.then(
-              expFn(function () { recordProbe("EME", keySystem, "OK"); }, targetWin),
-              expFn(function (err) {
-                recordProbe("EME", keySystem, "ERR:" + ((err && err.name) || "rejected"));
-              }, targetWin)
-            );
-          }
-          return p;
-        }, targetWin);
-      }
+      // Note: Never wrap Navigator.prototype.requestMediaKeySystemAccess via exportFunction across
+      // Xray compartments — WebIDL MediaKeySystemConfiguration[] dictionary conversion fails on
+      // cross-compartment arguments and causes Widevine DRM players to report "Protected content disabled".
     } catch (e) {}
   }
 
