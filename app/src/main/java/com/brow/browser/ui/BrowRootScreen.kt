@@ -847,6 +847,8 @@ fun BrowRootScreen(
                         if (recent.muteInExport) add("Muted")
                         if (recent.trimStartMs > 0L) add("+${com.brow.browser.data.DownloadTask.formatTrimSeconds(recent.trimStartMs)}")
                         if (recent.trimEndMs > 0L) add("-${com.brow.browser.data.DownloadTask.formatTrimSeconds(recent.trimEndMs)}")
+                        val rot = com.brow.browser.data.DownloadTask.normalizeRotationDegrees(recent.rotationDegrees)
+                        if (rot != 0) add("↻ ${rot}°")
                     }.joinToString(" · ")
                     Text(
                         text = if (metaSummary.isNotEmpty()) metaSummary else recent.title,
@@ -917,8 +919,8 @@ fun BrowRootScreen(
             },
             onCancelPlaylistExport = { viewModel.cancelPlaylistExport() },
             onDismissPlaylistExport = { viewModel.dismissPlaylistExport() },
-            onUpdateTaskExportMetadata = { id, mute, startMs, endMs ->
-                viewModel.updateTaskExportMetadata(id, mute, startMs, endMs)
+            onUpdateTaskExportMetadata = { id, mute, startMs, endMs, rotationDeg ->
+                viewModel.updateTaskExportMetadata(id, mute, startMs, endMs, rotationDeg)
             },
             onArchiveVideo = { task, del -> viewModel.archiveVideo(task, del) },
             onArchivePlaylist = { pl, del -> viewModel.archivePlaylist(pl, del) },
@@ -961,8 +963,8 @@ fun BrowRootScreen(
             },
             onCancelPlaylistExport = { viewModel.cancelPlaylistExport() },
             onDismissPlaylistExport = { viewModel.dismissPlaylistExport() },
-            onUpdateTaskExportMetadata = { id, mute, startMs, endMs ->
-                viewModel.updateTaskExportMetadata(id, mute, startMs, endMs)
+            onUpdateTaskExportMetadata = { id, mute, startMs, endMs, rotationDeg ->
+                viewModel.updateTaskExportMetadata(id, mute, startMs, endMs, rotationDeg)
             },
             onArchiveVideo = { task, del -> viewModel.archiveVideo(task, del) },
             onArchivePlaylist = { pl, del -> viewModel.archivePlaylist(pl, del) },
@@ -1159,18 +1161,27 @@ fun BrowRootScreen(
         var muteInExport by remember(picker.media.id, picker.initialMuteInExport) { mutableStateOf(picker.initialMuteInExport) }
         var trimStartMs by remember(picker.media.id, picker.initialTrimStartMs) { mutableStateOf(picker.initialTrimStartMs) }
         var trimEndMs by remember(picker.media.id, picker.initialTrimEndMs) { mutableStateOf(picker.initialTrimEndMs) }
+        var rotationDegrees by remember(picker.media.id, picker.initialRotationDegrees) {
+            mutableStateOf(com.brow.browser.data.DownloadTask.normalizeRotationDegrees(picker.initialRotationDegrees))
+        }
         var trimExpanded by remember(picker.media.id) { mutableStateOf(false) }
         val chosenVariant = picker.variants.getOrNull(selectedVariantIdx)
         val playlistSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-        // Drive live looping trimmed playback on the background <video> as soon as the user trims or mutes
-        LaunchedEffect(picker.media.id, trimExpanded, trimStartMs, trimEndMs, muteInExport) {
-            if (trimExpanded || trimStartMs > 0L || trimEndMs > 0L || muteInExport) {
+        var previewActivated by remember(picker.media.id) { mutableStateOf(false) }
+
+        // Drive live looping trimmed/rotated playback on the background <video> as soon as the user trims, mutes, or rotates
+        LaunchedEffect(picker.media.id, trimExpanded, trimStartMs, trimEndMs, muteInExport, rotationDegrees) {
+            if (trimExpanded || trimStartMs > 0L || trimEndMs > 0L || muteInExport || rotationDegrees != 0) {
+                previewActivated = true
+            }
+            if (previewActivated) {
                 viewModel.updateTrimPreview(
                     active = true,
                     trimStartMs = trimStartMs,
                     trimEndMs = trimEndMs,
                     muteInExport = muteInExport,
+                    rotationDegrees = rotationDegrees,
                     pageUrl = picker.pageUrl
                 )
             }
@@ -1185,7 +1196,7 @@ fun BrowRootScreen(
             onDismissRequest = { viewModel.dismissPlaylistDownloadPicker() },
             sheetState = playlistSheetState,
             containerColor = SurfaceSlate,
-            scrimColor = if (trimExpanded) Color.Black.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.65f)
+            scrimColor = if (trimExpanded || rotationDegrees != 0) Color.Black.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.65f)
         ) {
             Column(
                 modifier = Modifier
@@ -1286,7 +1297,7 @@ fun BrowRootScreen(
                     }
                 }
 
-                // Large Green/Red Sound Toggle + Large Red/Green Scissors Trim + Touch-Swipe Editor
+                // Large Sound Toggle + Scissors Trim + Clockwise Rotate + Touch-Swipe Editor
                 ExportSoundAndTrimControls(
                     muteInExport = muteInExport,
                     onMuteChange = { muteInExport = it },
@@ -1295,6 +1306,10 @@ fun BrowRootScreen(
                     onTrimChange = { s, e ->
                         trimStartMs = s
                         trimEndMs = e
+                    },
+                    rotationDegrees = rotationDegrees,
+                    onRotateClockwise = {
+                        rotationDegrees = com.brow.browser.data.DownloadTask.nextClockwiseRotation(rotationDegrees)
                     },
                     durationMs = picker.durationMs,
                     trimExpanded = trimExpanded,
@@ -1339,7 +1354,8 @@ fun BrowRootScreen(
                                     chosenVariant = chosenVariant,
                                     muteInExport = muteInExport,
                                     trimStartMs = trimStartMs,
-                                    trimEndMs = trimEndMs
+                                    trimEndMs = trimEndMs,
+                                    rotationDegrees = rotationDegrees
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -1405,7 +1421,8 @@ fun BrowRootScreen(
                                             chosenVariant = chosenVariant,
                                             muteInExport = muteInExport,
                                             trimStartMs = trimStartMs,
-                                            trimEndMs = trimEndMs
+                                            trimEndMs = trimEndMs,
+                                            rotationDegrees = rotationDegrees
                                         )
                                     }
                                 )

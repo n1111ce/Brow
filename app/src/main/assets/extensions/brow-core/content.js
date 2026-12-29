@@ -1606,6 +1606,8 @@
           st.video.removeEventListener("ended", st.onEnded);
           if (typeof st.originalMuted === "boolean") st.video.muted = st.originalMuted;
           if (typeof st.originalLoop === "boolean") st.video.loop = st.originalLoop;
+          if (typeof st.originalTransform === "string") st.video.style.transform = st.originalTransform;
+          if (typeof st.originalTransformOrigin === "string") st.video.style.transformOrigin = st.originalTransformOrigin;
         }
       } catch (e) {}
     }
@@ -1633,6 +1635,8 @@
     const trimStartMs = Math.max(0, typeof msg.trimStartMs === "number" ? msg.trimStartMs : 0);
     const trimEndMs = Math.max(0, typeof msg.trimEndMs === "number" ? msg.trimEndMs : 0);
     const muteInExport = !!msg.muteInExport;
+    const rawRot = typeof msg.rotationDegrees === "number" ? Math.round(msg.rotationDegrees) : 0;
+    const rotationDegrees = ((rawRot % 360) + 360) % 360;
 
     // If switching to a different video element, cleanly teardown the old one first
     if (trimPreviewState && trimPreviewState.video !== targetVideo) {
@@ -1648,6 +1652,8 @@
     if (!trimPreviewState) {
       const originalMuted = !!targetVideo.muted;
       const originalLoop = !!targetVideo.loop;
+      const originalTransform = targetVideo.style.transform || "";
+      const originalTransformOrigin = targetVideo.style.transformOrigin || "";
 
       const enforceBounds = () => {
         const st = trimPreviewState;
@@ -1692,6 +1698,8 @@
         lastEndMs: -1,
         originalMuted: originalMuted,
         originalLoop: originalLoop,
+        originalTransform: originalTransform,
+        originalTransformOrigin: originalTransformOrigin,
         intervalId: intervalId,
         onEnforce: enforceBounds,
         onEnded: onEnded
@@ -1711,6 +1719,24 @@
       targetVideo.muted = muteInExport ? true : st.originalMuted;
       // Ensure continuous repeat while testing trim cuts
       targetVideo.loop = true;
+      // Live clockwise rotation preview
+      if (rotationDegrees !== 0) {
+        targetVideo.style.transformOrigin = "center center";
+        let scale = 1;
+        if (rotationDegrees === 90 || rotationDegrees === 270) {
+          const w = targetVideo.offsetWidth || targetVideo.clientWidth || 0;
+          const h = targetVideo.offsetHeight || targetVideo.clientHeight || 0;
+          if (w > 0 && h > 0) {
+            scale = Math.min(w / h, h / w);
+          }
+        }
+        targetVideo.style.transform = scale !== 1
+          ? `rotate(${rotationDegrees}deg) scale(${scale.toFixed(4)})`
+          : `rotate(${rotationDegrees}deg)`;
+      } else {
+        targetVideo.style.transform = st.originalTransform || "";
+        targetVideo.style.transformOrigin = st.originalTransformOrigin || "";
+      }
     } catch (e) {}
 
     // Smart seek feedback when the user adjusts start or end handles:

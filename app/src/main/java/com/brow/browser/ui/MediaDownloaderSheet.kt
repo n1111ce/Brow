@@ -5,6 +5,8 @@ import android.net.Uri
 import android.os.Build
 import android.util.Size
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -14,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -57,6 +61,7 @@ import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -86,6 +91,7 @@ import kotlin.math.roundToLong
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,9 +99,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -165,7 +173,7 @@ fun MediaDownloaderSheet(
     ) -> Unit,
     onCancelPlaylistExport: () -> Unit,
     onDismissPlaylistExport: () -> Unit,
-    onUpdateTaskExportMetadata: (taskId: String, muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long) -> Unit = { _, _, _, _ -> },
+    onUpdateTaskExportMetadata: (taskId: String, muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long, rotationDegrees: Int) -> Unit = { _, _, _, _, _ -> },
     onArchiveVideo: (DownloadTask, deleteOriginalFile: Boolean) -> Unit,
     onArchivePlaylist: (String, deleteOriginalFiles: Boolean) -> Unit,
     onRetryTask: (DownloadTask) -> Unit,
@@ -1567,8 +1575,8 @@ fun MediaDownloaderSheet(
     if (editingTask != null) {
         ClipExportMetadataDialog(
             task = editingTask,
-            onSave = { mute, startMs, endMs ->
-                onUpdateTaskExportMetadata(editingTask.id, mute, startMs, endMs)
+            onSave = { mute, startMs, endMs, rotationDeg ->
+                onUpdateTaskExportMetadata(editingTask.id, mute, startMs, endMs, rotationDeg)
                 editExportMetaTask = null
             },
             onDismiss = { editExportMetaTask = null }
@@ -1647,7 +1655,8 @@ private fun DownloadTaskCard(
                 }
                 VideoThumbnailBox(
                     thumbnailUrl = task.thumbnailUrl,
-                    localVideoUri = if (task.status == DownloadStatus.COMPLETED) task.savedUri else null
+                    localVideoUri = if (task.status == DownloadStatus.COMPLETED) task.savedUri else null,
+                    rotationDegrees = task.normalizedRotationDegrees
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -1840,7 +1849,8 @@ private fun DownloadTaskCard(
 @Composable
 internal fun VideoThumbnailBox(
     thumbnailUrl: String?,
-    localVideoUri: String?
+    localVideoUri: String?,
+    rotationDegrees: Int = 0
 ) {
     val context = LocalContext.current
     var localBitmap by remember(localVideoUri) { mutableStateOf<Bitmap?>(null) }
@@ -1857,6 +1867,17 @@ internal fun VideoThumbnailBox(
         }
     }
 
+    val normRot = DownloadTask.normalizeRotationDegrees(rotationDegrees)
+    val isQuarterTurn = normRot == 90 || normRot == 270
+    val mediaMod = Modifier
+        .requiredSize(
+            width = if (isQuarterTurn) 48.dp else 76.dp,
+            height = if (isQuarterTurn) 76.dp else 48.dp
+        )
+        .graphicsLayer {
+            rotationZ = normRot.toFloat()
+        }
+
     Box(
         modifier = Modifier
             .size(width = 76.dp, height = 48.dp)
@@ -1871,7 +1892,7 @@ internal fun VideoThumbnailBox(
                     bitmap = localBitmap!!.asImageBitmap(),
                     contentDescription = "Video thumbnail",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = mediaMod
                 )
             }
             !thumbnailUrl.isNullOrBlank() -> {
@@ -1879,7 +1900,7 @@ internal fun VideoThumbnailBox(
                     model = thumbnailUrl,
                     contentDescription = "Video thumbnail",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = mediaMod
                 )
             }
             else -> {
@@ -2069,7 +2090,8 @@ internal fun PlaylistGridCard(
 internal fun PlaylistCoverThumbnail(
     thumbnailUrl: String?,
     localVideoUri: String?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
 ) {
     val context = LocalContext.current
     var localBitmap by remember(localVideoUri) { mutableStateOf<Bitmap?>(null) }
@@ -2107,7 +2129,7 @@ internal fun PlaylistCoverThumbnail(
     }
 
     Box(
-        modifier = modifier.background(SurfaceSlate),
+        modifier = modifier.background(if (contentScale == ContentScale.Fit) Color.Transparent else SurfaceSlate),
         contentAlignment = Alignment.Center
     ) {
         when {
@@ -2115,7 +2137,7 @@ internal fun PlaylistCoverThumbnail(
                 Image(
                     bitmap = localBitmap!!.asImageBitmap(),
                     contentDescription = "Playlist cover",
-                    contentScale = ContentScale.Crop,
+                    contentScale = contentScale,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -2123,7 +2145,7 @@ internal fun PlaylistCoverThumbnail(
                 AsyncImage(
                     model = thumbnailUrl,
                     contentDescription = "Playlist cover",
-                    contentScale = ContentScale.Crop,
+                    contentScale = contentScale,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -2152,19 +2174,23 @@ internal fun ExportSoundAndTrimControls(
     trimStartMs: Long,
     trimEndMs: Long,
     onTrimChange: (startMs: Long, endMs: Long) -> Unit,
+    rotationDegrees: Int = 0,
+    onRotateClockwise: (() -> Unit)? = null,
     durationMs: Long = 0L,
     trimExpanded: Boolean,
     onToggleTrimExpanded: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val hasTrim = trimStartMs > 0L || trimEndMs > 0L
+    val normRotation = DownloadTask.normalizeRotationDegrees(rotationDegrees)
+    val isRotated = normRotation != 0
     val trimSummary = when {
         trimStartMs > 0L && trimEndMs > 0L ->
             "+${DownloadTask.formatTrimSeconds(trimStartMs)} / -${DownloadTask.formatTrimSeconds(trimEndMs)}"
         trimStartMs > 0L ->
-            "Cut start +${DownloadTask.formatTrimSeconds(trimStartMs)}"
+            "+${DownloadTask.formatTrimSeconds(trimStartMs)}"
         trimEndMs > 0L ->
-            "Cut end -${DownloadTask.formatTrimSeconds(trimEndMs)}"
+            "-${DownloadTask.formatTrimSeconds(trimEndMs)}"
         else -> "No Trim"
     }
 
@@ -2172,10 +2198,10 @@ internal fun ExportSoundAndTrimControls(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Two large, thumb-friendly toggle tiles side-by-side
+        // Large, thumb-friendly toggle tiles side-by-side (Sound, Trim, Rotate)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 1. Large Sound Toggle Tile (Green when sound ON -> Red crossed when muted)
             val soundColor = if (muteInExport) AccentRed else AccentGreen
@@ -2193,7 +2219,7 @@ internal fun ExportSoundAndTrimControls(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -2205,15 +2231,16 @@ internal fun ExportSoundAndTrimControls(
                         },
                         contentDescription = if (muteInExport) "Muted in export" else "Sound on in export",
                         tint = soundColor,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(30.dp)
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = if (muteInExport) "Muted" else "Sound On",
                         color = soundColor,
-                        fontSize = 12.5.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -2243,7 +2270,7 @@ internal fun ExportSoundAndTrimControls(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -2251,17 +2278,64 @@ internal fun ExportSoundAndTrimControls(
                         imageVector = Icons.Default.ContentCut,
                         contentDescription = if (hasTrim) "Trim active" else "No trim",
                         tint = trimColor,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(30.dp)
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = trimSummary,
                         color = trimColor,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+
+            // 3. Large Clockwise Rotate Tile (rotates 90° CW per tap)
+            if (onRotateClockwise != null) {
+                val rotateColor = if (isRotated) AccentPrimary else TextSecondary
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isRotated) {
+                            AccentPrimary.copy(alpha = 0.16f)
+                        } else {
+                            SurfaceElevated
+                        }
+                    ),
+                    border = BorderStroke(
+                        width = if (isRotated) 1.5.dp else 1.dp,
+                        color = if (isRotated) AccentPrimary.copy(alpha = 0.72f) else SurfaceBorder
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(82.dp)
+                        .clickable(onClick = onRotateClockwise)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.RotateRight,
+                            contentDescription = "Rotate clockwise",
+                            tint = rotateColor,
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (isRotated) "${normRotation}°" else "Rotate",
+                            color = rotateColor,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -2574,15 +2648,22 @@ private fun TrimNudgePill(
 @Composable
 internal fun ClipExportMetadataDialog(
     task: DownloadTask,
-    onSave: (muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long) -> Unit,
+    onSave: (muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long, rotationDegrees: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     var mute by remember(task.id) { mutableStateOf(task.muteInExport) }
     var trimStartMs by remember(task.id) { mutableStateOf(task.trimStartMs) }
     var trimEndMs by remember(task.id) { mutableStateOf(task.trimEndMs) }
+    var rotationDegrees by remember(task.id) { mutableIntStateOf(task.normalizedRotationDegrees) }
+    var displayRotation by remember(task.id) { mutableFloatStateOf(task.normalizedRotationDegrees.toFloat()) }
     var trimExpanded by remember(task.id) {
         mutableStateOf(task.trimStartMs > 0L || task.trimEndMs > 0L)
     }
+    val animatedRotation by animateFloatAsState(
+        targetValue = displayRotation,
+        animationSpec = tween(durationMillis = 180),
+        label = "clip_meta_rotate"
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2606,6 +2687,51 @@ internal fun ClipExportMetadataDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Live visual orientation preview that rotates clockwise in realtime on each tap
+                if (!task.savedUri.isNullOrBlank() || !task.thumbnailUrl.isNullOrBlank()) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(136.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black)
+                            .border(1.dp, SurfaceBorder, RoundedCornerShape(12.dp))
+                            .clipToBounds(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val isQuarterTurn = rotationDegrees == 90 || rotationDegrees == 270
+                        val previewW = if (isQuarterTurn) maxHeight else maxWidth
+                        val previewH = if (isQuarterTurn) maxWidth else maxHeight
+                        PlaylistCoverThumbnail(
+                            thumbnailUrl = task.thumbnailUrl,
+                            localVideoUri = task.savedUri,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .requiredSize(width = previewW, height = previewH)
+                                .graphicsLayer {
+                                    rotationZ = animatedRotation
+                                }
+                        )
+                        if (rotationDegrees != 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(AccentPrimary.copy(alpha = 0.88f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "↻ ${rotationDegrees}°",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
                 ExportSoundAndTrimControls(
                     muteInExport = mute,
                     onMuteChange = { mute = it },
@@ -2615,17 +2741,24 @@ internal fun ClipExportMetadataDialog(
                         trimStartMs = s
                         trimEndMs = e
                     },
+                    rotationDegrees = rotationDegrees,
+                    onRotateClockwise = {
+                        rotationDegrees = DownloadTask.nextClockwiseRotation(rotationDegrees)
+                        displayRotation += 90f
+                    },
                     durationMs = task.durationMs,
                     trimExpanded = trimExpanded,
                     onToggleTrimExpanded = { trimExpanded = !trimExpanded }
                 )
 
-                if (mute || trimStartMs > 0L || trimEndMs > 0L) {
+                if (mute || trimStartMs > 0L || trimEndMs > 0L || rotationDegrees != 0) {
                     TextButton(
                         onClick = {
                             mute = false
                             trimStartMs = 0L
                             trimEndMs = 0L
+                            rotationDegrees = 0
+                            displayRotation = 0f
                         },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                     ) {
@@ -2636,7 +2769,7 @@ internal fun ClipExportMetadataDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(mute, trimStartMs, trimEndMs) },
+                onClick = { onSave(mute, trimStartMs, trimEndMs, rotationDegrees) },
                 colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = Color.White),
                 shape = RoundedCornerShape(10.dp)
             ) {

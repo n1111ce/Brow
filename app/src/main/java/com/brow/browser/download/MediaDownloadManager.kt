@@ -309,10 +309,12 @@ class MediaDownloadManager(
         taskId: String,
         muteInExport: Boolean,
         trimStartMs: Long,
-        trimEndMs: Long
+        trimEndMs: Long,
+        rotationDegrees: Int = 0
     ) {
         val safeStart = trimStartMs.coerceAtLeast(0L)
         val safeEnd = trimEndMs.coerceAtLeast(0L)
+        val safeRotation = DownloadTask.normalizeRotationDegrees(rotationDegrees)
         var changed = false
         _downloads.update { list ->
             list.map { task ->
@@ -321,7 +323,8 @@ class MediaDownloadManager(
                     task.copy(
                         muteInExport = muteInExport,
                         trimStartMs = safeStart,
-                        trimEndMs = safeEnd
+                        trimEndMs = safeEnd,
+                        rotationDegrees = safeRotation
                     )
                 } else {
                     task
@@ -540,7 +543,8 @@ class MediaDownloadManager(
         replaceTaskId: String? = null,
         muteInExport: Boolean = false,
         trimStartMs: Long = 0L,
-        trimEndMs: Long = 0L
+        trimEndMs: Long = 0L,
+        rotationDegrees: Int = 0
     ) {
         // Auto-route MPEG-DASH manifests (.mpd) and manifestless multi-segment MSE captures
         if (media.kind == MediaKind.DASH || media.url.substringBefore("?").endsWith(".mpd", ignoreCase = true)) {
@@ -552,7 +556,8 @@ class MediaDownloadManager(
                 replaceTaskId = replaceTaskId,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs,
-                trimEndMs = trimEndMs
+                trimEndMs = trimEndMs,
+                rotationDegrees = rotationDegrees
             )
             return
         }
@@ -565,7 +570,8 @@ class MediaDownloadManager(
                 replaceTaskId = replaceTaskId,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs,
-                trimEndMs = trimEndMs
+                trimEndMs = trimEndMs,
+                rotationDegrees = rotationDegrees
             )
             return
         }
@@ -601,7 +607,8 @@ class MediaDownloadManager(
                 audioUrl = splitAudioUrl,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs.coerceAtLeast(0L),
-                trimEndMs = trimEndMs.coerceAtLeast(0L)
+                trimEndMs = trimEndMs.coerceAtLeast(0L),
+                rotationDegrees = DownloadTask.normalizeRotationDegrees(rotationDegrees)
             )
         )
         persistDownloadsHistory()
@@ -665,7 +672,8 @@ class MediaDownloadManager(
                             playlistName = resolvedPlaylist,
                             muteInExport = muteInExport,
                             trimStartMs = trimStartMs,
-                            trimEndMs = trimEndMs
+                            trimEndMs = trimEndMs,
+                            rotationDegrees = rotationDegrees
                         )
                         return@launch
                     }
@@ -679,7 +687,8 @@ class MediaDownloadManager(
                             playlistName = resolvedPlaylist,
                             muteInExport = muteInExport,
                             trimStartMs = trimStartMs,
-                            trimEndMs = trimEndMs
+                            trimEndMs = trimEndMs,
+                            rotationDegrees = rotationDegrees
                         )
                         return@launch
                     }
@@ -764,7 +773,8 @@ class MediaDownloadManager(
         audioPlaylistUrl: String? = null,
         muteInExport: Boolean = false,
         trimStartMs: Long = 0L,
-        trimEndMs: Long = 0L
+        trimEndMs: Long = 0L,
+        rotationDegrees: Int = 0
     ) {
         val taskId = replaceTaskId ?: UUID.randomUUID().toString()
         userCancelledIds.remove(taskId)
@@ -795,7 +805,8 @@ class MediaDownloadManager(
                 audioUrl = audioPlaylistUrl ?: media.audioUrl,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs.coerceAtLeast(0L),
-                trimEndMs = trimEndMs.coerceAtLeast(0L)
+                trimEndMs = trimEndMs.coerceAtLeast(0L),
+                rotationDegrees = DownloadTask.normalizeRotationDegrees(rotationDegrees)
             )
         )
         persistDownloadsHistory()
@@ -1043,7 +1054,8 @@ class MediaDownloadManager(
         replaceTaskId: String? = null,
         muteInExport: Boolean = false,
         trimStartMs: Long = 0L,
-        trimEndMs: Long = 0L
+        trimEndMs: Long = 0L,
+        rotationDegrees: Int = 0
     ) {
         val taskId = replaceTaskId ?: UUID.randomUUID().toString()
         userCancelledIds.remove(taskId)
@@ -1072,7 +1084,8 @@ class MediaDownloadManager(
                 sourceMedia = enrichedMedia,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs.coerceAtLeast(0L),
-                trimEndMs = trimEndMs.coerceAtLeast(0L)
+                trimEndMs = trimEndMs.coerceAtLeast(0L),
+                rotationDegrees = DownloadTask.normalizeRotationDegrees(rotationDegrees)
             )
         )
         persistDownloadsHistory()
@@ -1249,7 +1262,8 @@ class MediaDownloadManager(
         replaceTaskId: String? = null,
         muteInExport: Boolean = false,
         trimStartMs: Long = 0L,
-        trimEndMs: Long = 0L
+        trimEndMs: Long = 0L,
+        rotationDegrees: Int = 0
     ) {
         val taskId = replaceTaskId ?: UUID.randomUUID().toString()
         userCancelledIds.remove(taskId)
@@ -1279,7 +1293,8 @@ class MediaDownloadManager(
                 audioUrl = media.audioUrl,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs.coerceAtLeast(0L),
-                trimEndMs = trimEndMs.coerceAtLeast(0L)
+                trimEndMs = trimEndMs.coerceAtLeast(0L),
+                rotationDegrees = DownloadTask.normalizeRotationDegrees(rotationDegrees)
             )
         )
         persistDownloadsHistory()
@@ -1488,7 +1503,8 @@ class MediaDownloadManager(
                     audioPlaylistUrl = task.audioUrl,
                     muteInExport = task.muteInExport,
                     trimStartMs = task.trimStartMs,
-                    trimEndMs = task.trimEndMs
+                    trimEndMs = task.trimEndMs,
+                    rotationDegrees = task.rotationDegrees
                 )
             }
             MediaKind.DASH -> {
@@ -1500,7 +1516,8 @@ class MediaDownloadManager(
                     replaceTaskId = task.id,
                     muteInExport = task.muteInExport,
                     trimStartMs = task.trimStartMs,
-                    trimEndMs = task.trimEndMs
+                    trimEndMs = task.trimEndMs,
+                    rotationDegrees = task.rotationDegrees
                 )
             }
             MediaKind.VIDEO -> {
@@ -1512,7 +1529,8 @@ class MediaDownloadManager(
                     replaceTaskId = task.id,
                     muteInExport = task.muteInExport,
                     trimStartMs = task.trimStartMs,
-                    trimEndMs = task.trimEndMs
+                    trimEndMs = task.trimEndMs,
+                    rotationDegrees = task.rotationDegrees
                 )
             }
         }
@@ -2179,6 +2197,7 @@ class MediaDownloadManager(
                             put("muteInExport", task.muteInExport)
                             put("trimStartMs", task.trimStartMs)
                             put("trimEndMs", task.trimEndMs)
+                            put("rotationDegrees", task.normalizedRotationDegrees)
                         }
                     )
                 }
@@ -2260,7 +2279,8 @@ class MediaDownloadManager(
                     audioUrl = obj.optString("audioUrl", "").ifBlank { null },
                     muteInExport = obj.optBoolean("muteInExport", false),
                     trimStartMs = obj.optLong("trimStartMs", 0L).coerceAtLeast(0L),
-                    trimEndMs = obj.optLong("trimEndMs", 0L).coerceAtLeast(0L)
+                    trimEndMs = obj.optLong("trimEndMs", 0L).coerceAtLeast(0L),
+                    rotationDegrees = DownloadTask.normalizeRotationDegrees(obj.optInt("rotationDegrees", 0))
                 )
                 restored.add(task)
                 if (wasActive) {
@@ -2663,6 +2683,7 @@ class MediaDownloadManager(
                         put("muteInExport", t.muteInExport)
                         put("trimStartMs", t.trimStartMs)
                         put("trimEndMs", t.trimEndMs)
+                        put("rotationDegrees", t.normalizedRotationDegrees)
                     }
                 )
             }
@@ -2797,7 +2818,8 @@ class MediaDownloadManager(
                         pageUrl = o.optString("pageUrl", "").ifBlank { null },
                         muteInExport = o.optBoolean("muteInExport", false),
                         trimStartMs = o.optLong("trimStartMs", 0L).coerceAtLeast(0L),
-                        trimEndMs = o.optLong("trimEndMs", 0L).coerceAtLeast(0L)
+                        trimEndMs = o.optLong("trimEndMs", 0L).coerceAtLeast(0L),
+                        rotationDegrees = DownloadTask.normalizeRotationDegrees(o.optInt("rotationDegrees", 0))
                     )
                 )
                 addedVideos++

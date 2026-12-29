@@ -886,6 +886,7 @@ class GeckoEngineManager(
         trimStartMs: Long = 0L,
         trimEndMs: Long = 0L,
         muteInExport: Boolean = false,
+        rotationDegrees: Int = 0,
         pageUrl: String = ""
     ) {
         try {
@@ -896,6 +897,7 @@ class GeckoEngineManager(
                     put("trimStartMs", trimStartMs.coerceAtLeast(0L))
                     put("trimEndMs", trimEndMs.coerceAtLeast(0L))
                     put("muteInExport", muteInExport)
+                    put("rotationDegrees", com.brow.browser.data.DownloadTask.normalizeRotationDegrees(rotationDegrees))
                     put("pageUrl", pageUrl)
                 }
             )

@@ -337,6 +337,7 @@ function connectNative() {
               trimStartMs: typeof msg.trimStartMs === "number" ? msg.trimStartMs : 0,
               trimEndMs: typeof msg.trimEndMs === "number" ? msg.trimEndMs : 0,
               muteInExport: !!msg.muteInExport,
+              rotationDegrees: typeof msg.rotationDegrees === "number" ? msg.rotationDegrees : 0,
               pageUrl: msg.pageUrl || ""
             });
           } catch (e) {}

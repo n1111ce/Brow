@@ -206,6 +206,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val initialMuteInExport: Boolean = false,
         val initialTrimStartMs: Long = 0L,
         val initialTrimEndMs: Long = 0L,
+        val initialRotationDegrees: Int = 0,
         val initialVariantIdx: Int = 0
     )
 
@@ -217,6 +218,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val muteInExport: Boolean,
         val trimStartMs: Long,
         val trimEndMs: Long,
+        val rotationDegrees: Int = 0,
         val chosenVariantIdx: Int,
         val addedAt: Long = System.currentTimeMillis()
     )
@@ -622,7 +624,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         chosenVariant: HlsVariant? = null,
         muteInExport: Boolean = false,
         trimStartMs: Long = 0L,
-        trimEndMs: Long = 0L
+        trimEndMs: Long = 0L,
+        rotationDegrees: Int = 0
     ) {
         val picker = _playlistDownloadPicker.value ?: return
         val created = downloadManager.createPlaylist(playlistName)
@@ -630,6 +633,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             Toast.makeText(app, "Enter a valid playlist name", Toast.LENGTH_SHORT).show()
             return
         }
+        val safeRotation = com.brow.browser.data.DownloadTask.normalizeRotationDegrees(rotationDegrees)
         _playlistDownloadPicker.value = null
         geckoEngine.updateTrimPreview(active = false)
         val taskId = java.util.UUID.randomUUID().toString()
@@ -653,7 +657,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 audioPlaylistUrl = v?.audioUrl,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs,
-                trimEndMs = trimEndMs
+                trimEndMs = trimEndMs,
+                rotationDegrees = safeRotation
             )
         } else {
             downloadManager.startDirectDownload(
@@ -664,7 +669,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 replaceTaskId = taskId,
                 muteInExport = muteInExport,
                 trimStartMs = trimStartMs,
-                trimEndMs = trimEndMs
+                trimEndMs = trimEndMs,
+                rotationDegrees = safeRotation
             )
         }
         recentPlaylistAddDismissJob?.cancel()
@@ -676,6 +682,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             muteInExport = muteInExport,
             trimStartMs = trimStartMs,
             trimEndMs = trimEndMs,
+            rotationDegrees = safeRotation,
             chosenVariantIdx = chosenIdx
         )
         recentPlaylistAddDismissJob = viewModelScope.launch {
@@ -710,6 +717,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             initialMuteInExport = recent.muteInExport,
             initialTrimStartMs = recent.trimStartMs,
             initialTrimEndMs = recent.trimEndMs,
+            initialRotationDegrees = recent.rotationDegrees,
             initialVariantIdx = recent.chosenVariantIdx
         )
     }
@@ -718,9 +726,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         taskId: String,
         muteInExport: Boolean,
         trimStartMs: Long,
-        trimEndMs: Long
+        trimEndMs: Long,
+        rotationDegrees: Int = 0
     ) {
-        downloadManager.updateTaskExportMetadata(taskId, muteInExport, trimStartMs, trimEndMs)
+        downloadManager.updateTaskExportMetadata(taskId, muteInExport, trimStartMs, trimEndMs, rotationDegrees)
     }
 
     fun updateTrimPreview(
@@ -728,6 +737,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         trimStartMs: Long = 0L,
         trimEndMs: Long = 0L,
         muteInExport: Boolean = false,
+        rotationDegrees: Int = 0,
         pageUrl: String = ""
     ) {
         geckoEngine.updateTrimPreview(
@@ -735,6 +745,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             trimStartMs = trimStartMs,
             trimEndMs = trimEndMs,
             muteInExport = muteInExport,
+            rotationDegrees = rotationDegrees,
             pageUrl = pageUrl
         )
     }

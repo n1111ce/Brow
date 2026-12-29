@@ -137,10 +137,14 @@ data class DownloadTask(
     val audioUrl: String? = null,
     val muteInExport: Boolean = false,
     val trimStartMs: Long = 0L,
-    val trimEndMs: Long = 0L
+    val trimEndMs: Long = 0L,
+    val rotationDegrees: Int = 0
 ) {
+    val normalizedRotationDegrees: Int
+        get() = normalizeRotationDegrees(rotationDegrees)
+
     val hasExportEdits: Boolean
-        get() = muteInExport || trimStartMs > 0L || trimEndMs > 0L
+        get() = muteInExport || trimStartMs > 0L || trimEndMs > 0L || normalizedRotationDegrees != 0
 
     fun effectiveExportDurationMs(knownDurationMs: Long = durationMs): Long {
         if (knownDurationMs <= 0L) return 0L
@@ -159,6 +163,8 @@ data class DownloadTask(
         if (trimParts.isNotEmpty()) {
             parts.add("Trim ${trimParts.joinToString("/")}")
         }
+        val rot = normalizedRotationDegrees
+        if (rot != 0) parts.add("↻ ${rot}°")
         return parts.joinToString(" · ")
     }
 
@@ -167,6 +173,18 @@ data class DownloadTask(
             val sec = ms.coerceAtLeast(0L) / 1000.0
             return if (sec % 1.0 == 0.0) "${sec.toLong()}s" else String.format("%.1fs", sec)
         }
+
+        fun normalizeRotationDegrees(degrees: Int): Int {
+            val norm = ((degrees % 360) + 360) % 360
+            return when {
+                norm in 45..134 -> 90
+                norm in 135..224 -> 180
+                norm in 225..314 -> 270
+                else -> 0
+            }
+        }
+
+        fun nextClockwiseRotation(degrees: Int): Int = (normalizeRotationDegrees(degrees) + 90) % 360
     }
 }
 

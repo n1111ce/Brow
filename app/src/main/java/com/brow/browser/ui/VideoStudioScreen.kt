@@ -2,6 +2,7 @@ package com.brow.browser.ui
 
 import android.content.res.Configuration
 import android.net.Uri
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Theaters
@@ -93,8 +96,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -110,6 +115,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.brow.browser.R
 import com.brow.browser.data.DownloadStatus
 import com.brow.browser.data.DownloadTask
 import com.brow.browser.data.PlaylistExportState
@@ -145,7 +151,7 @@ fun VideoStudioScreen(
     onStartPlaylistExport: (String, List<DownloadTask>, ExportAspectRatio, ExportQuality, ExportBitrateTier) -> Unit,
     onCancelPlaylistExport: () -> Unit,
     onDismissPlaylistExport: () -> Unit,
-    onUpdateTaskExportMetadata: (taskId: String, muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long) -> Unit = { _, _, _, _ -> },
+    onUpdateTaskExportMetadata: (taskId: String, muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long, rotationDegrees: Int) -> Unit = { _, _, _, _, _ -> },
     onArchiveVideo: (DownloadTask, deleteOriginalFile: Boolean) -> Unit,
     onArchivePlaylist: (String, deleteOriginalFiles: Boolean) -> Unit,
     onClose: () -> Unit
@@ -700,10 +706,20 @@ fun VideoStudioScreen(
                                             task.id,
                                             !task.muteInExport,
                                             task.trimStartMs,
-                                            task.trimEndMs
+                                            task.trimEndMs,
+                                            task.normalizedRotationDegrees
                                         )
                                     },
                                     onOpenTrim = { editExportMetaTaskId = task.id },
+                                    onRotate = {
+                                        onUpdateTaskExportMetadata(
+                                            task.id,
+                                            task.muteInExport,
+                                            task.trimStartMs,
+                                            task.trimEndMs,
+                                            DownloadTask.nextClockwiseRotation(task.rotationDegrees)
+                                        )
+                                    },
                                     onMoveUp = {
                                         if (idx > 0) {
                                             val ids = orderedClips.map { it.id }.toMutableList()
@@ -1010,7 +1026,7 @@ fun VideoStudioScreen(
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
-                                        if (clip.muteInExport || clip.trimStartMs > 0L || clip.trimEndMs > 0L) {
+                                        if (clip.hasExportEdits) {
                                             Row(
                                                 modifier = Modifier
                                                     .align(Alignment.BottomEnd)
@@ -1033,6 +1049,14 @@ fun VideoStudioScreen(
                                                         Icons.Default.ContentCut,
                                                         null,
                                                         tint = AccentGreen,
+                                                        modifier = Modifier.size(10.dp)
+                                                    )
+                                                }
+                                                if (clip.normalizedRotationDegrees != 0) {
+                                                    Icon(
+                                                        Icons.Default.RotateRight,
+                                                        null,
+                                                        tint = AccentPrimary,
                                                         modifier = Modifier.size(10.dp)
                                                     )
                                                 }
@@ -1185,13 +1209,13 @@ fun VideoStudioScreen(
 
     // ── Dialogs ─────────────────────────────────────────────────────────────
 
-    // Edit Trim / Mute Dialog (shares phone-first touch-swipe timeline!)
+    // Edit Trim / Mute / Rotate Dialog (shares phone-first touch-swipe timeline!)
     val editTask = editExportMetaTaskId?.let { id -> allPlayable.firstOrNull { it.id == id } }
     if (editTask != null) {
         ClipExportMetadataDialog(
             task = editTask,
-            onSave = { mute, startMs, endMs ->
-                onUpdateTaskExportMetadata(editTask.id, mute, startMs, endMs)
+            onSave = { mute, startMs, endMs, rotationDeg ->
+                onUpdateTaskExportMetadata(editTask.id, mute, startMs, endMs, rotationDeg)
                 editExportMetaTaskId = null
             },
             onDismiss = { editExportMetaTaskId = null }
@@ -1816,10 +1840,17 @@ private fun StudioPlayerStage(
                         Modifier.fillMaxSize()
                     }
 
-                    Box(modifier = frameMod) {
+                    val rotationDeg = currentTask?.normalizedRotationDegrees ?: 0
+                    BoxWithConstraints(
+                        modifier = frameMod.clipToBounds(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val isQuarterTurn = rotationDeg == 90 || rotationDeg == 270
+                        val playerW = if (isQuarterTurn) maxHeight else maxWidth
+                        val playerH = if (isQuarterTurn) maxWidth else maxHeight
                         AndroidView(
                             factory = { ctx ->
-                                PlayerView(ctx).apply {
+                                (LayoutInflater.from(ctx).inflate(R.layout.studio_player_view, null, false) as PlayerView).apply {
                                     player = exoPlayer
                                     useController = false
                                     layoutParams = ViewGroup.LayoutParams(
@@ -1835,12 +1866,16 @@ private fun StudioPlayerStage(
                                     AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 }
                             },
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .requiredSize(width = playerW, height = playerH)
+                                .graphicsLayer {
+                                    rotationZ = rotationDeg.toFloat()
+                                }
                         )
                     }
                 }
 
-                // Top-start live status badges (Play All progress, Trimmed, Muted)
+                // Top-start live status badges (Play All progress, Trimmed, Muted, Rotated)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -1891,6 +1926,17 @@ private fun StudioPlayerStage(
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text("MUTED", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    val activeRot = currentTask?.normalizedRotationDegrees ?: 0
+                    if (activeRot != 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(AccentPrimary.copy(alpha = 0.88f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("↻ ${activeRot}°", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -2060,7 +2106,7 @@ private fun StudioPlayerStage(
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// FAST, ZERO-CLUTTER CLIP CARD (1-Tap Mute + 1-Tap Trim + Reorder)
+// FAST, ZERO-CLUTTER CLIP CARD (1-Tap Mute + 1-Tap Trim + 1-Tap Rotate + Reorder)
 // ════════════════════════════════════════════════════════════════════════════
 
 @kotlin.OptIn(ExperimentalFoundationApi::class)
@@ -2078,14 +2124,18 @@ private fun StudioClipCard(
     onLongClick: () -> Unit,
     onToggleMute: () -> Unit,
     onOpenTrim: () -> Unit,
+    onRotate: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onArchive: () -> Unit
 ) {
     val hasTrim = task.trimStartMs > 0L || task.trimEndMs > 0L
+    val rotDeg = task.normalizedRotationDegrees
+    val hasRotation = rotDeg != 0
     val effDurMs = task.effectiveExportDurationMs()
     val soundColor = if (task.muteInExport) AccentRed else AccentGreen
     val trimColor = if (hasTrim) AccentGreen else AccentRed
+    val rotateColor = if (hasRotation) AccentPrimary else TextSecondary
 
     Card(
         colors = CardDefaults.cardColors(
@@ -2109,7 +2159,7 @@ private fun StudioClipCard(
                 .fillMaxWidth()
                 .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (selectionMode) {
                 Icon(
@@ -2120,18 +2170,27 @@ private fun StudioClipCard(
                 )
             }
 
-            // Thumbnail with order number
+            // Thumbnail with order number (rotates in realtime)
             Box(
                 modifier = Modifier
-                    .width(74.dp)
-                    .height(50.dp)
+                    .width(68.dp)
+                    .height(48.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(BgObsidian)
+                    .background(BgObsidian),
+                contentAlignment = Alignment.Center
             ) {
+                val isQuarterTurn = rotDeg == 90 || rotDeg == 270
                 PlaylistCoverThumbnail(
                     thumbnailUrl = task.thumbnailUrl,
                     localVideoUri = task.savedUri,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .requiredSize(
+                            width = if (isQuarterTurn) 48.dp else 68.dp,
+                            height = if (isQuarterTurn) 68.dp else 48.dp
+                        )
+                        .graphicsLayer {
+                            rotationZ = rotDeg.toFloat()
+                        }
                 )
                 Box(
                     modifier = Modifier
@@ -2194,14 +2253,19 @@ private fun StudioClipCard(
                         )
                     }
                 }
-                if (hasTrim || similarityTag != null) {
+                if (hasTrim || hasRotation || similarityTag != null) {
                     Text(
                         text = buildList {
                             if (task.trimStartMs > 0L) add("+${DownloadTask.formatTrimSeconds(task.trimStartMs)}")
                             if (task.trimEndMs > 0L) add("-${DownloadTask.formatTrimSeconds(task.trimEndMs)}")
+                            if (hasRotation) add("↻ ${rotDeg}°")
                             if (similarityTag != null) add(similarityTag)
                         }.joinToString(" · "),
-                        color = if (hasTrim) AccentGreen else AccentGold,
+                        color = when {
+                            hasTrim -> AccentGreen
+                            hasRotation -> AccentPrimary
+                            else -> AccentGold
+                        },
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -2213,7 +2277,7 @@ private fun StudioClipCard(
             // 1-Tap Green/Red Sound Toggle right on the clip row!
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(soundColor.copy(alpha = 0.14f))
                     .border(1.dp, soundColor.copy(alpha = 0.6f), RoundedCornerShape(9.dp))
@@ -2228,14 +2292,14 @@ private fun StudioClipCard(
                     },
                     contentDescription = if (task.muteInExport) "Unmute in export" else "Mute in export",
                     tint = soundColor,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
 
             // 1-Tap Red/Green Scissors Trim button!
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(trimColor.copy(alpha = 0.12f))
                     .border(1.dp, trimColor.copy(alpha = 0.6f), RoundedCornerShape(9.dp))
@@ -2246,6 +2310,31 @@ private fun StudioClipCard(
                     imageVector = Icons.Default.ContentCut,
                     contentDescription = "Trim clip",
                     tint = trimColor,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            // 1-Tap Clockwise Rotate button!
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(
+                        if (hasRotation) AccentPrimary.copy(alpha = 0.16f)
+                        else SurfaceElevated
+                    )
+                    .border(
+                        1.dp,
+                        if (hasRotation) AccentPrimary.copy(alpha = 0.65f) else SurfaceBorder,
+                        RoundedCornerShape(9.dp)
+                    )
+                    .clickable(onClick = onRotate),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.RotateRight,
+                    contentDescription = "Rotate clockwise",
+                    tint = rotateColor,
                     modifier = Modifier.size(17.dp)
                 )
             }

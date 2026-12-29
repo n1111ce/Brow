@@ -5,10 +5,12 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -175,15 +177,27 @@ class PlaylistExporter(
                         outH,
                         Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
                     )
-                    val effects = Effects(emptyList(), listOf(cropEffect))
 
                     val editedItems = validTasks.map { task ->
                         val uri = Uri.parse(task.savedUri!!)
                         val knownDur = resolvedDurations[task.id] ?: task.durationMs
                         val mediaItem = buildClippedMediaItem(uri, task, knownDur)
+                        val videoEffects = buildList<Effect> {
+                            val cwRot = task.normalizedRotationDegrees
+                            if (cwRot != 0) {
+                                // Media3 ScaleAndRotateTransformation uses counter-clockwise degrees.
+                                val ccwRot = ((360 - cwRot) % 360).toFloat()
+                                add(
+                                    ScaleAndRotateTransformation.Builder()
+                                        .setRotationDegrees(ccwRot)
+                                        .build()
+                                )
+                            }
+                            add(cropEffect)
+                        }
                         EditedMediaItem.Builder(mediaItem)
                             .setRemoveAudio(task.muteInExport)
-                            .setEffects(effects)
+                            .setEffects(Effects(emptyList(), videoEffects))
                             .build()
                     }
 
