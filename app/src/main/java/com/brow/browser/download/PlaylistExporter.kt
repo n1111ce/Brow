@@ -172,17 +172,11 @@ class PlaylistExporter(
                     val tempFile = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
                     activeTempFile = tempFile
 
-                    val cropEffect = Presentation.createForWidthAndHeight(
-                        outW,
-                        outH,
-                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-                    )
-
                     val editedItems = validTasks.map { task ->
                         val uri = Uri.parse(task.savedUri!!)
                         val knownDur = resolvedDurations[task.id] ?: task.durationMs
                         val mediaItem = buildClippedMediaItem(uri, task, knownDur)
-                        val videoEffects = buildList<Effect> {
+                        val itemVideoEffects = buildList<Effect> {
                             val cwRot = task.normalizedRotationDegrees
                             if (cwRot != 0) {
                                 // Media3 ScaleAndRotateTransformation uses counter-clockwise degrees.
@@ -193,16 +187,24 @@ class PlaylistExporter(
                                         .build()
                                 )
                             }
-                            add(cropEffect)
                         }
-                        EditedMediaItem.Builder(mediaItem)
+                        val itemBuilder = EditedMediaItem.Builder(mediaItem)
                             .setRemoveAudio(task.muteInExport)
-                            .setEffects(Effects(emptyList(), videoEffects))
-                            .build()
+                        if (itemVideoEffects.isNotEmpty()) {
+                            itemBuilder.setEffects(Effects(emptyList(), itemVideoEffects))
+                        }
+                        itemBuilder.build()
                     }
 
-                    val sequence = EditedMediaItemSequence(editedItems)
-                    val composition = Composition.Builder(listOf(sequence)).build()
+                    val cropEffect = Presentation.createForWidthAndHeight(
+                        outW,
+                        outH,
+                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                    )
+                    val sequence = EditedMediaItemSequence.Builder(editedItems).build()
+                    val composition = Composition.Builder(listOf(sequence))
+                        .setEffects(Effects(emptyList(), listOf(cropEffect)))
+                        .build()
 
                     val videoSettings = VideoEncoderSettings.Builder()
                         .setBitrate(videoBitrateBps)
@@ -386,6 +388,20 @@ class PlaylistExporter(
             val alignedW = ((rawW + 4) / 8) * 8
             val alignedH = ((rawH + 4) / 8) * 8
             return alignedW.coerceAtLeast(160) to alignedH.coerceAtLeast(160)
+        }
+
+        fun recommendedAspectRatio(tasks: List<DownloadTask>): ExportAspectRatio {
+            val ratios = tasks.mapNotNull { task ->
+                val w = task.effectiveVideoWidth
+                val h = task.effectiveVideoHeight
+                if (w > 0 && h > 0) w.toDouble() / h.toDouble() else null
+            }
+            if (ratios.isEmpty()) return ExportAspectRatio.RATIO_16_9
+            val avgLogRatio = ratios.sumOf { kotlin.math.ln(it) } / ratios.size
+            val targetRatio = kotlin.math.exp(avgLogRatio)
+            return ExportAspectRatio.entries.minByOrNull { preset ->
+                kotlin.math.abs(kotlin.math.ln(targetRatio / (preset.ratioW.toDouble() / preset.ratioH.toDouble())))
+            } ?: ExportAspectRatio.RATIO_16_9
         }
 
         fun estimateSizeBytes(

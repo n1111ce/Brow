@@ -1242,13 +1242,15 @@ fun MediaDownloaderSheet(
 
                     // Export Combined Long Video Dialog (Aspect Ratio Crop + Quality + Live Predicted Size)
                     if (showExportDialog) {
-                        var chosenAspect by remember { mutableStateOf(ExportAspectRatio.RATIO_16_9) }
-                        var chosenQuality by remember { mutableStateOf(ExportQuality.Q_1080P) }
-                        var chosenTier by remember { mutableStateOf(ExportBitrateTier.BALANCED) }
-
                         val exportableTasks = remember(sortedTasks) {
                             sortedTasks.filter { it.status == DownloadStatus.COMPLETED && !it.savedUri.isNullOrBlank() }
                         }
+                        var chosenAspect by remember(activePl) {
+                            mutableStateOf(PlaylistExporter.recommendedAspectRatio(exportableTasks))
+                        }
+                        var chosenQuality by remember { mutableStateOf(ExportQuality.Q_1080P) }
+                        var chosenTier by remember { mutableStateOf(ExportBitrateTier.BALANCED) }
+
                         val combinedDurationMs = remember(exportableTasks) {
                             exportableTasks.sumOf { it.effectiveExportDurationMs() }
                         }
@@ -1691,7 +1693,7 @@ private fun DownloadTaskCard(
                                 )
                             }
                         }
-                        val arLabel = approxAspectRatioLabel(task.videoWidth, task.videoHeight)
+                        val arLabel = approxAspectRatioLabel(task.effectiveVideoWidth, task.effectiveVideoHeight)
                         if (arLabel != null) {
                             Spacer(modifier = Modifier.width(5.dp))
                             Box(

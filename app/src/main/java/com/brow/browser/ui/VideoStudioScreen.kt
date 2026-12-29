@@ -183,8 +183,9 @@ fun VideoStudioScreen(
     var selectionMode by remember(activeScope) { mutableStateOf(false) }
     var selectedTaskIds by remember(activeScope) { mutableStateOf<Set<String>>(emptySet()) }
 
-    // Export settings & live crop preview
-    var chosenAspect by remember { mutableStateOf(ExportAspectRatio.RATIO_9_16) }
+    // Export settings & live crop preview (auto-matches clips' effective post-rotation orientation unless overridden)
+    var chosenAspect by remember(activeScope) { mutableStateOf(ExportAspectRatio.RATIO_16_9) }
+    var userPickedAspect by remember(activeScope) { mutableStateOf(false) }
     var chosenQuality by remember { mutableStateOf(ExportQuality.Q_1080P) }
     var chosenTier by remember { mutableStateOf(ExportBitrateTier.BALANCED) }
     var previewCropEnabled by remember { mutableStateOf(false) }
@@ -226,6 +227,14 @@ fun VideoStudioScreen(
     val exportQueue = remember(orderedClips, selectedTaskIds) {
         if (selectedTaskIds.isNotEmpty()) orderedClips.filter { it.id in selectedTaskIds }
         else orderedClips
+    }
+    val recommendedAspect = remember(exportQueue) {
+        PlaylistExporter.recommendedAspectRatio(exportQueue)
+    }
+    LaunchedEffect(activeScope, recommendedAspect, userPickedAspect) {
+        if (!userPickedAspect) {
+            chosenAspect = recommendedAspect
+        }
     }
 
     // Active playback queue & state
@@ -998,18 +1007,28 @@ fun VideoStudioScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 itemsIndexed(exportQueue, key = { _, t -> "exp_${t.id}" }) { idx, clip ->
+                                    val clipRot = clip.normalizedRotationDegrees
+                                    val isQuarterTurn = clipRot == 90 || clipRot == 270
                                     Box(
                                         modifier = Modifier
                                             .width(70.dp)
                                             .height(48.dp)
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(SurfaceElevated)
-                                            .border(1.dp, SurfaceBorder, RoundedCornerShape(8.dp))
+                                            .border(1.dp, SurfaceBorder, RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         PlaylistCoverThumbnail(
                                             thumbnailUrl = clip.thumbnailUrl,
                                             localVideoUri = clip.savedUri,
-                                            modifier = Modifier.fillMaxSize()
+                                            modifier = Modifier
+                                                .requiredSize(
+                                                    width = if (isQuarterTurn) 48.dp else 70.dp,
+                                                    height = if (isQuarterTurn) 70.dp else 48.dp
+                                                )
+                                                .graphicsLayer {
+                                                    rotationZ = clipRot.toFloat()
+                                                }
                                         )
                                         Box(
                                             modifier = Modifier
@@ -1078,7 +1097,10 @@ fun VideoStudioScreen(
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(if (isSel) TextPrimary else SurfaceElevated)
                                             .border(1.dp, if (isSel) TextPrimary else SurfaceBorder, RoundedCornerShape(10.dp))
-                                            .clickable { chosenAspect = ratio }
+                                            .clickable {
+                                                userPickedAspect = true
+                                                chosenAspect = ratio
+                                            }
                                             .padding(horizontal = 12.dp, vertical = 7.dp)
                                     ) {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {

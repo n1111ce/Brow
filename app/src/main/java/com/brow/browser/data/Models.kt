@@ -143,6 +143,12 @@ data class DownloadTask(
     val normalizedRotationDegrees: Int
         get() = normalizeRotationDegrees(rotationDegrees)
 
+    val effectiveVideoWidth: Int
+        get() = if (normalizedRotationDegrees == 90 || normalizedRotationDegrees == 270) videoHeight else videoWidth
+
+    val effectiveVideoHeight: Int
+        get() = if (normalizedRotationDegrees == 90 || normalizedRotationDegrees == 270) videoWidth else videoHeight
+
     val hasExportEdits: Boolean
         get() = muteInExport || trimStartMs > 0L || trimEndMs > 0L || normalizedRotationDegrees != 0
 

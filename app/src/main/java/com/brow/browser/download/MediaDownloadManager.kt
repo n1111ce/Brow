@@ -142,7 +142,9 @@ class MediaDownloadManager(
         quality: ExportQuality,
         bitrateTier: ExportBitrateTier
     ) {
-        playlistExporter.startExport(playlistName, tasks, aspectRatio, quality, bitrateTier)
+        val latestById = _downloads.value.associateBy { it.id }
+        val freshTasks = tasks.map { latestById[it.id] ?: it }
+        playlistExporter.startExport(playlistName, freshTasks, aspectRatio, quality, bitrateTier)
     }
 
     fun cancelPlaylistExport() = playlistExporter.cancelExport()
