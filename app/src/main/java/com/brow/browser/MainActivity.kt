@@ -196,6 +196,7 @@ class MainActivity : ComponentActivity() {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
                 != PackageManager.PERMISSION_GRANTED
             ) {
+                viewModel.suppressNextForegroundEnforce()
                 bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
                 return
             }
@@ -206,6 +207,7 @@ class MainActivity : ComponentActivity() {
     private fun requestVpnConnect() {
         val prepareIntent = viewModel.vpnManager.prepareVpnIntent()
         if (prepareIntent != null) {
+            viewModel.suppressNextForegroundEnforce()
             vpnPermissionLauncher.launch(prepareIntent)
         } else {
             viewModel.vpnManager.connect()

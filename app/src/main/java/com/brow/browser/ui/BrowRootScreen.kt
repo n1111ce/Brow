@@ -147,6 +147,7 @@ fun BrowRootScreen(
     val disableInfiniteScroll by viewModel.disableInfiniteScroll.collectAsState()
     val desktopMode by viewModel.desktopMode.collectAsState()
     val desktopSiteDomains by viewModel.desktopSiteDomains.collectAsState()
+    val startupEnforcedSettings by viewModel.startupEnforcedSettings.collectAsState()
     val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
     val playlistDownloadPicker by viewModel.playlistDownloadPicker.collectAsState()
     val recentPlaylistAdd by viewModel.recentPlaylistAdd.collectAsState()
@@ -944,6 +945,7 @@ fun BrowRootScreen(
             allowedPopupOrigins = allowedPopupOrigins,
             blockedPopups = blockedPopups,
             desktopSiteDomains = desktopSiteDomains,
+            startupEnforcedSettings = startupEnforcedSettings,
             archivedVideos = archivedVideos,
             archivedPlaylists = archivedPlaylists,
             updateInfo = updateInfo,
@@ -959,6 +961,7 @@ fun BrowRootScreen(
             onDisconnectVpn = { viewModel.vpnManager.disconnect() },
             onToggleKillSwitch = { viewModel.toggleKillSwitch(it) },
             onToggleSafeBrowsing = { viewModel.safeBrowsingManager.setEnabled(it) },
+            onToggleStartupEnforcedSetting = { key, enabled -> viewModel.toggleStartupEnforcedSetting(key, enabled) },
             onSelectBluetoothDevice = { viewModel.safeBrowsingManager.selectTargetDevice(it) },
             onRequestBluetoothPermission = onRequestBluetoothPermission,
             onToggleAdBlock = { viewModel.toggleAdBlock(it) },

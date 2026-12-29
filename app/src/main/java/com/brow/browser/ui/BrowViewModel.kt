@@ -170,6 +170,15 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     )
     val desktopSiteDomains: StateFlow<Set<String>> = _desktopSiteDomains.asStateFlow()
 
+    // Settings that automatically re-enable every time the user opens Brow (cold launch or returning from background)
+    private val _startupEnforcedSettings = MutableStateFlow(
+        browserPrefs.getStringSet("startup_enforced_settings", emptySet())?.toSet() ?: emptySet()
+    )
+    val startupEnforcedSettings: StateFlow<Set<String>> = _startupEnforcedSettings.asStateFlow()
+
+    private var wasAppBackgroundedSinceLastForeground = false
+    private var suppressNextForegroundEnforce = false
+
     data class DirectDownloadPickerState(
         val media: DetectedMedia,
         val title: String,
@@ -239,6 +248,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val autoInspectedHlsIds = mutableSetOf<String>()
 
     init {
+        applyStartupEnforcedSettings()
         geckoEngine.setDesktopMode(_desktopMode.value)
         geckoEngine.setDesktopDomains(_desktopSiteDomains.value)
         restorePersistedTabs()
@@ -919,9 +929,63 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun suppressNextForegroundEnforce() {
+        suppressNextForegroundEnforce = true
+    }
+
+    fun toggleStartupEnforcedSetting(key: String, enforceOnOpen: Boolean) {
+        val updated = if (enforceOnOpen) {
+            _startupEnforcedSettings.value + key
+        } else {
+            _startupEnforcedSettings.value - key
+        }
+        _startupEnforcedSettings.value = updated
+        browserPrefs.edit().putStringSet("startup_enforced_settings", updated).apply()
+        if (enforceOnOpen) {
+            applySingleStartupEnforcedSetting(key)
+        }
+    }
+
+    fun applyStartupEnforcedSettings() {
+        val keys = _startupEnforcedSettings.value
+        if (keys.isEmpty()) return
+        keys.forEach { applySingleStartupEnforcedSetting(it) }
+    }
+
+    private fun applySingleStartupEnforcedSetting(key: String) {
+        when (key) {
+            STARTUP_SAFE_BROWSING -> {
+                if (!safeBrowsingManager.state.value.enabled) {
+                    safeBrowsingManager.setEnabled(true)
+                }
+            }
+            STARTUP_KILL_SWITCH -> {
+                if (!vpnManager.state.value.killSwitchEnabled) {
+                    toggleKillSwitch(true)
+                }
+            }
+            STARTUP_AD_BLOCK -> {
+                if (!_adBlockEnabled.value) {
+                    toggleAdBlock(true)
+                }
+            }
+            STARTUP_BLOCK_POPUPS -> {
+                if (!adBlockRuleStore.blockPopups.value) {
+                    toggleBlockPopups(true)
+                }
+            }
+            STARTUP_DISABLE_INFINITE_SCROLL -> {
+                if (!_disableInfiniteScroll.value) {
+                    toggleDisableInfiniteScroll(true)
+                }
+            }
+        }
+    }
+
     fun onAppBackgrounded() {
         ensureGeckoPlaybackControllerRegistered()
         _isAppInBackground.value = true
+        wasAppBackgroundedSinceLastForeground = true
         if (safeBrowsingState.value.isLocked) {
             geckoEngine.pauseAndMuteAllMedia()
             com.brow.browser.media.MediaPlaybackController.stopAllPlayback(app)
@@ -938,9 +1002,19 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppForegrounded() {
         ensureGeckoPlaybackControllerRegistered()
         _isAppInBackground.value = false
+        if (wasAppBackgroundedSinceLastForeground) {
+            wasAppBackgroundedSinceLastForeground = false
+            if (suppressNextForegroundEnforce) {
+                suppressNextForegroundEnforce = false
+            } else {
+                applyStartupEnforcedSettings()
+            }
+        }
         com.brow.browser.media.MediaPlaybackController.onAppForegrounded(app)
         if (!safeBrowsingState.value.isLocked) {
             geckoEngine.resumeActiveSession(_activeTabId.value)
+        } else {
+            geckoEngine.pauseAndMuteAllMedia()
         }
     }
 
@@ -1962,5 +2036,13 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             if (remoteTabs.isNotEmpty()) add("${remoteTabs.size} remote tabs")
         }
         return if (parts.isEmpty()) "Everything up to date" else "Synced: ${parts.joinToString(", ")}"
+    }
+
+    companion object {
+        const val STARTUP_SAFE_BROWSING = "safe_browsing"
+        const val STARTUP_KILL_SWITCH = "kill_switch"
+        const val STARTUP_AD_BLOCK = "ad_block"
+        const val STARTUP_BLOCK_POPUPS = "block_popups"
+        const val STARTUP_DISABLE_INFINITE_SCROLL = "disable_infinite_scroll"
     }
 }

@@ -131,6 +131,7 @@ fun SettingsSheet(
     allowedPopupOrigins: Set<String>,
     blockedPopups: List<BlockedPopupEvent>,
     desktopSiteDomains: Set<String>,
+    startupEnforcedSettings: Set<String> = emptySet(),
     archivedVideos: List<ArchivedVideoEntry>,
     archivedPlaylists: List<ArchivedPlaylistEntry>,
     updateInfo: UpdateInfo?,
@@ -146,6 +147,7 @@ fun SettingsSheet(
     onDisconnectVpn: () -> Unit,
     onToggleKillSwitch: (Boolean) -> Unit,
     onToggleSafeBrowsing: (Boolean) -> Unit,
+    onToggleStartupEnforcedSetting: (key: String, enforceOnOpen: Boolean) -> Unit = { _, _ -> },
     onSelectBluetoothDevice: (PairedBtDevice) -> Unit,
     onRequestBluetoothPermission: () -> Unit,
     onToggleAdBlock: (Boolean) -> Unit,
@@ -412,6 +414,182 @@ fun SettingsSheet(
                                 if (deviceLabel.isNullOrBlank()) "Select Device" else "Change Device",
                                 fontWeight = FontWeight.Medium
                             )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = SurfaceBorder)
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        val safeBrowsingEnforced = BrowViewModel.STARTUP_SAFE_BROWSING in startupEnforcedSettings
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Always ON when opening Brow",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 13.5.sp
+                                )
+                                Text(
+                                    "Turning Safe Browsing off only lasts for this session — it turns back on next time you open the app",
+                                    color = TextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Switch(
+                                checked = safeBrowsingEnforced,
+                                onCheckedChange = { enforce ->
+                                    if (enforce && !safeBrowsingState.hasBluetoothPermission) {
+                                        onRequestBluetoothPermission()
+                                    }
+                                    onToggleStartupEnforcedSetting(BrowViewModel.STARTUP_SAFE_BROWSING, enforce)
+                                },
+                                colors = browSwitchColors()
+                            )
+                        }
+
+                        if (safeBrowsingEnforced && !safeBrowsingState.enabled) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AccentGold.copy(alpha = 0.14f))
+                                    .border(1.dp, AccentGold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Off for this session only · Will re-enable next time you open Brow",
+                                    color = AccentGold,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2b. Startup Defaults (Always ON on open) — expandable pin list for all key protections
+            item(key = "startup_defaults") {
+                var startupExpanded by remember { mutableStateOf(false) }
+                val startupItems = remember {
+                    listOf(
+                        Triple(
+                            BrowViewModel.STARTUP_SAFE_BROWSING,
+                            "Safe Browsing (Bluetooth Lock)",
+                            "Require trusted Bluetooth device every time you open Brow"
+                        ),
+                        Triple(
+                            BrowViewModel.STARTUP_KILL_SWITCH,
+                            "VPN Kill Switch",
+                            "Pause browsing when Private Connection is off on every open"
+                        ),
+                        Triple(
+                            BrowViewModel.STARTUP_AD_BLOCK,
+                            "Ad Blocker",
+                            "Automatically re-enable built-in ad blocking on open"
+                        ),
+                        Triple(
+                            BrowViewModel.STARTUP_BLOCK_POPUPS,
+                            "Block Popups",
+                            "Automatically re-enable popup blocking on open"
+                        ),
+                        Triple(
+                            BrowViewModel.STARTUP_DISABLE_INFINITE_SCROLL,
+                            "Disable Infinite Scroll",
+                            "Automatically re-enable infinite-scroll guard on open"
+                        )
+                    )
+                }
+                val activePinsCount = startupItems.count { it.first in startupEnforcedSettings }
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    border = BorderStroke(
+                        1.dp,
+                        if (activePinsCount > 0) AccentGreen.copy(alpha = 0.45f) else SurfaceBorder
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { startupExpanded = !startupExpanded },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Always ON on App Open",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    if (activePinsCount == 0) {
+                                        "Choose protections that automatically turn back ON every time you open Brow"
+                                    } else {
+                                        "$activePinsCount protection${if (activePinsCount == 1) "" else "s"} auto-enabled on every open"
+                                    },
+                                    color = if (activePinsCount > 0) AccentGreen else TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = if (startupExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (startupExpanded) "Collapse" else "Expand",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        if (startupExpanded) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            HorizontalDivider(color = SurfaceBorder)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                startupItems.forEach { (key, title, subtitle) ->
+                                    val isPinned = key in startupEnforcedSettings
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = title,
+                                                color = TextPrimary,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = subtitle,
+                                                color = TextSecondary,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Switch(
+                                            checked = isPinned,
+                                            onCheckedChange = { enforce ->
+                                                if (enforce && key == BrowViewModel.STARTUP_SAFE_BROWSING && !safeBrowsingState.hasBluetoothPermission) {
+                                                    onRequestBluetoothPermission()
+                                                }
+                                                onToggleStartupEnforcedSetting(key, enforce)
+                                            },
+                                            colors = browSwitchColors()
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
