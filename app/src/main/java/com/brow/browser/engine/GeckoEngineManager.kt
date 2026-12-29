@@ -1401,7 +1401,7 @@ class GeckoEngineManager(
 
         val initialDesktop = shouldUseDesktopForUrl(initialUrl)
         val initialUaOverride = resolveUserAgentOverrideForUrl(initialUrl, initialDesktop)
-        val sessionSettings = GeckoSessionSettings.Builder()
+        val sessionSettingsBuilder = GeckoSessionSettings.Builder()
             .useTrackingProtection(true)
             .userAgentMode(
                 if (initialDesktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
@@ -1411,8 +1411,10 @@ class GeckoEngineManager(
                 if (initialDesktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                 else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
             )
-            .userAgentOverride(initialUaOverride)
-            .build()
+        if (initialUaOverride != null) {
+            sessionSettingsBuilder.userAgentOverride(initialUaOverride)
+        }
+        val sessionSettings = sessionSettingsBuilder.build()
 
         val session = GeckoSession(sessionSettings)
 
