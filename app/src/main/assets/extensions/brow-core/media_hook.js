@@ -85,82 +85,6 @@
     }
   }
 
-  function installMediaProbeRecorder(targetWin, isChromeActive, expFn) {
-    try {
-      if (targetWin.__browMediaProbeInstalled) return;
-      try {
-        targetWin.Object.defineProperty(targetWin, "__browMediaProbeInstalled", {
-          value: true,
-          configurable: true,
-          enumerable: false,
-          writable: false
-        });
-      } catch (e) {
-        targetWin.__browMediaProbeInstalled = true;
-      }
-
-      const probes = new targetWin.Array();
-      try {
-        targetWin.Object.defineProperty(targetWin, "__browMediaProbes", {
-          value: probes,
-          configurable: true,
-          enumerable: false,
-          writable: false
-        });
-      } catch (e) {
-        targetWin.__browMediaProbes = probes;
-      }
-
-      const recordProbe = function (tag, query, result) {
-        try {
-          if (probes.length >= 45) return;
-          const cleanQuery = String(query || "")
-            .replace(/https?:\/\/[^\s"'<>]+/gi, "[URL]")
-            .slice(0, 110);
-          const entry = tag + "(" + cleanQuery + ")=>" + String(result);
-          for (let i = 0; i < probes.length; i++) {
-            if (probes[i] === entry) return;
-          }
-          probes.push(entry);
-        } catch (e) {}
-      };
-
-      // 1. HTMLMediaElement.prototype.canPlayType
-      const mediaProto = targetWin.HTMLMediaElement && targetWin.HTMLMediaElement.prototype;
-      if (mediaProto && typeof mediaProto.canPlayType === "function") {
-        const origCanPlay = mediaProto.canPlayType;
-        mediaProto.canPlayType = expFn(function (mime) {
-          let res = origCanPlay.apply(this, arguments);
-          const lower = String(mime || "").trim().toLowerCase();
-          if (
-            isChromeActive &&
-            !res &&
-            (lower.indexOf("application/vnd.apple.mpegurl") === 0 ||
-              lower.indexOf("application/x-mpegurl") === 0 ||
-              lower.indexOf("audio/mpegurl") === 0)
-          ) {
-            res = "maybe";
-          }
-          recordProbe("canPlayType", mime, res || "''");
-          return res;
-        }, targetWin);
-      }
-
-      // 2. MediaSource.isTypeSupported
-      if (targetWin.MediaSource && typeof targetWin.MediaSource.isTypeSupported === "function") {
-        const origIsSup = targetWin.MediaSource.isTypeSupported.bind(targetWin.MediaSource);
-        targetWin.MediaSource.isTypeSupported = expFn(function (mime) {
-          const res = origIsSup(mime);
-          recordProbe("MSE.isTypeSupported", mime, res);
-          return res;
-        }, targetWin);
-      }
-      // Note: Never wrap Navigator.prototype.requestMediaKeySystemAccess via exportFunction across
-      // Xray compartments — WebIDL MediaKeySystemConfiguration[] dictionary conversion fails on
-      // cross-compartment arguments and causes Widevine DRM players to report "Protected content disabled".
-    } catch (e) {}
-  }
-
   function applyChromeRealmPatchToWindow(targetWin) {
     if (!targetWin) return;
     try {
@@ -182,8 +106,6 @@
       }
 
       const isChromeActive = ua.indexOf("Chrome/") !== -1 && ua.indexOf("Firefox/") === -1;
-      installMediaProbeRecorder(targetWin, isChromeActive, expFn);
-
       if (!isChromeActive) return;
       if (targetWin.__browChromeShimApplied) return;
       try {
@@ -455,29 +377,6 @@
             }
             return arguments.length > 1 ? origSupports(a, b) : origSupports(a);
           }, targetWin);
-        }
-      } catch (e) {}
-
-      // Patch newly inserted same-origin / about:blank iframes synchronously when contentWindow is read
-      try {
-        const iframeProto = targetWin.HTMLIFrameElement && targetWin.HTMLIFrameElement.prototype;
-        if (iframeProto) {
-          const cwDesc = targetWin.Object.getOwnPropertyDescriptor(iframeProto, "contentWindow");
-          if (cwDesc && typeof cwDesc.get === "function") {
-            const origGet = cwDesc.get;
-            const newDesc = cloneObj({
-              configurable: true,
-              enumerable: cwDesc.enumerable
-            }, targetWin);
-            newDesc.get = expFn(function () {
-              const childWin = origGet.call(this);
-              try {
-                if (childWin) applyChromeRealmPatchToWindow(childWin);
-              } catch (e) {}
-              return childWin;
-            }, targetWin);
-            targetWin.Object.defineProperty(iframeProto, "contentWindow", newDesc);
-          }
         }
       } catch (e) {}
     } catch (e) {}

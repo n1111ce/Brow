@@ -170,14 +170,13 @@ class GeckoEngineManager(
     private fun ensureGeckoMediaConfigFile(): String? {
         return try {
             val file = File(appContext.filesDir, "brow-gecko-config.yaml")
-            // Keep media.hls.enabled = true and media.eme.enabled = true so HTMLMediaElement.canPlayType
-            // for Apple HLS (application/vnd.apple.mpegurl), HEVC, AV1, MSE, and Widevine EME match
-            // Chrome & Samsung Internet on Android (while content.js provides a 1-tap Built-in Player
-            // fallback if any cookie-gated native HLS stream fails).
+            // Keep media.hls.enabled = false (matching Desktop Chrome) so hls.js/Video.js/JWPlayer
+            // use MSE over fetch/XHR with full cookies & Referer instead of GeckoView's cookie-less
+            // GeckoHlsPlayer, while keeping Widevine EME (media.eme.*) enabled for DRM players.
             val yaml = """
                 prefs:
                   media.hevc.enabled: true
-                  media.hls.enabled: true
+                  media.hls.enabled: false
                   media.eme.enabled: true
                   media.eme.require-app-approval: false
                   media.mediadrm-widevinecdm.visible: true
