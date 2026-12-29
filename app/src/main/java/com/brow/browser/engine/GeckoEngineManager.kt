@@ -99,6 +99,9 @@ class GeckoEngineManager(
     private val _pageFullscreenFlow = MutableSharedFlow<Boolean>(extraBufferCapacity = 4)
     val pageFullscreenFlow: SharedFlow<Boolean> = _pageFullscreenFlow.asSharedFlow()
 
+    private val _activeWebPrompt = MutableStateFlow<WebPromptRequest?>(null)
+    val activeWebPrompt: StateFlow<WebPromptRequest?> = _activeWebPrompt.asStateFlow()
+
     private val _latestPageThumbnail = MutableStateFlow<String?>(null)
     val latestPageThumbnail: StateFlow<String?> = _latestPageThumbnail.asStateFlow()
 
@@ -1212,6 +1215,98 @@ class GeckoEngineManager(
             }
         }
 
+        session.promptDelegate = object : GeckoSession.PromptDelegate {
+            private fun showPrompt(
+                basePrompt: GeckoSession.PromptDelegate.BasePrompt,
+                buildRequest: (onDone: () -> Unit) -> WebPromptRequest
+            ) {
+                val prev = _activeWebPrompt.value
+                if (prev != null) {
+                    try { prev.dismiss() } catch (_: Exception) {}
+                }
+                lateinit var req: WebPromptRequest
+                req = buildRequest {
+                    if (_activeWebPrompt.value?.id == req.id) {
+                        _activeWebPrompt.value = null
+                    }
+                }
+                basePrompt.setDelegate(object : GeckoSession.PromptDelegate.PromptInstanceDelegate {
+                    override fun onPromptDismiss(prompt: GeckoSession.PromptDelegate.BasePrompt) {
+                        if (_activeWebPrompt.value?.id == req.id) {
+                            _activeWebPrompt.value = null
+                        }
+                    }
+                })
+                _activeWebPrompt.value = req
+            }
+
+            override fun onChoicePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                showPrompt(prompt) { onDone ->
+                    WebPromptRequest.Choice(prompt = prompt, result = res, onDone = onDone)
+                }
+                return res
+            }
+
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                showPrompt(prompt) { onDone ->
+                    WebPromptRequest.Alert(prompt = prompt, result = res, onDone = onDone)
+                }
+                return res
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                showPrompt(prompt) { onDone ->
+                    WebPromptRequest.Confirm(prompt = prompt, result = res, onDone = onDone)
+                }
+                return res
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                showPrompt(prompt) { onDone ->
+                    WebPromptRequest.TextInput(prompt = prompt, result = res, onDone = onDone)
+                }
+                return res
+            }
+
+            override fun onDateTimePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.DateTimePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                showPrompt(prompt) { onDone ->
+                    WebPromptRequest.DateTime(prompt = prompt, result = res, onDone = onDone)
+                }
+                return res
+            }
+
+            override fun onColorPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ColorPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                showPrompt(prompt) { onDone ->
+                    WebPromptRequest.ColorPicker(prompt = prompt, result = res, onDone = onDone)
+                }
+                return res
+            }
+        }
+
         sessions[tabId] = session
         if (openImmediately) {
             session.open(runtime)
@@ -1242,5 +1337,117 @@ class GeckoEngineManager(
         const val ADGUARD_ID = "adguardadblocker@adguard.com"
         const val UBLOCK_XPI_URL = "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
         const val ADGUARD_XPI_URL = "https://addons.mozilla.org/firefox/downloads/latest/adguard-adblocker/latest.xpi"
+    }
+}
+
+sealed class WebPromptRequest {
+    abstract val id: String
+    abstract fun dismiss()
+
+    class Choice(
+        override val id: String = UUID.randomUUID().toString(),
+        val prompt: GeckoSession.PromptDelegate.ChoicePrompt,
+        private val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>,
+        private val onDone: () -> Unit
+    ) : WebPromptRequest() {
+        fun confirmSingle(choiceId: String) {
+            if (!prompt.isComplete) result.complete(prompt.confirm(choiceId))
+            onDone()
+        }
+
+        fun confirmMultiple(choiceIds: Array<String>) {
+            if (!prompt.isComplete) result.complete(prompt.confirm(choiceIds))
+            onDone()
+        }
+
+        override fun dismiss() {
+            if (!prompt.isComplete) result.complete(prompt.dismiss())
+            onDone()
+        }
+    }
+
+    class Alert(
+        override val id: String = UUID.randomUUID().toString(),
+        val prompt: GeckoSession.PromptDelegate.AlertPrompt,
+        private val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>,
+        private val onDone: () -> Unit
+    ) : WebPromptRequest() {
+        override fun dismiss() {
+            if (!prompt.isComplete) result.complete(prompt.dismiss())
+            onDone()
+        }
+    }
+
+    class Confirm(
+        override val id: String = UUID.randomUUID().toString(),
+        val prompt: GeckoSession.PromptDelegate.ButtonPrompt,
+        private val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>,
+        private val onDone: () -> Unit
+    ) : WebPromptRequest() {
+        fun confirm(positive: Boolean) {
+            val type = if (positive) {
+                GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE
+            } else {
+                GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE
+            }
+            if (!prompt.isComplete) result.complete(prompt.confirm(type))
+            onDone()
+        }
+
+        override fun dismiss() {
+            if (!prompt.isComplete) result.complete(prompt.dismiss())
+            onDone()
+        }
+    }
+
+    class TextInput(
+        override val id: String = UUID.randomUUID().toString(),
+        val prompt: GeckoSession.PromptDelegate.TextPrompt,
+        private val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>,
+        private val onDone: () -> Unit
+    ) : WebPromptRequest() {
+        fun confirm(text: String) {
+            if (!prompt.isComplete) result.complete(prompt.confirm(text))
+            onDone()
+        }
+
+        override fun dismiss() {
+            if (!prompt.isComplete) result.complete(prompt.dismiss())
+            onDone()
+        }
+    }
+
+    class DateTime(
+        override val id: String = UUID.randomUUID().toString(),
+        val prompt: GeckoSession.PromptDelegate.DateTimePrompt,
+        private val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>,
+        private val onDone: () -> Unit
+    ) : WebPromptRequest() {
+        fun confirm(value: String) {
+            if (!prompt.isComplete) result.complete(prompt.confirm(value))
+            onDone()
+        }
+
+        override fun dismiss() {
+            if (!prompt.isComplete) result.complete(prompt.dismiss())
+            onDone()
+        }
+    }
+
+    class ColorPicker(
+        override val id: String = UUID.randomUUID().toString(),
+        val prompt: GeckoSession.PromptDelegate.ColorPrompt,
+        private val result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>,
+        private val onDone: () -> Unit
+    ) : WebPromptRequest() {
+        fun confirm(hexColor: String) {
+            if (!prompt.isComplete) result.complete(prompt.confirm(hexColor))
+            onDone()
+        }
+
+        override fun dismiss() {
+            if (!prompt.isComplete) result.complete(prompt.dismiss())
+            onDone()
+        }
     }
 }

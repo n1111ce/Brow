@@ -55,6 +55,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val adBlockedCount: StateFlow<Int> = geckoEngine.adBlockedCount
     val detectedMedia: StateFlow<List<DetectedMedia>> = geckoEngine.detectedMedia
     val geckoSurfaceResetToken: StateFlow<Int> = geckoEngine.surfaceResetToken
+    val activeWebPrompt = geckoEngine.activeWebPrompt
     val downloads: StateFlow<List<DownloadTask>> = downloadManager.downloads
     val playlists: StateFlow<List<String>> = downloadManager.playlists
     val playlistExportState = downloadManager.exportState

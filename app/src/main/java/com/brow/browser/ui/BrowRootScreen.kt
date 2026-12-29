@@ -157,6 +157,7 @@ fun BrowRootScreen(
     val archivedPlaylists by viewModel.archivedPlaylists.collectAsState()
     val wifiSyncState by viewModel.wifiSyncState.collectAsState()
     val popupVideo by viewModel.popupVideo.collectAsState()
+    val activeWebPrompt by viewModel.activeWebPrompt.collectAsState()
     val popupExternalPauseToken by viewModel.popupExternalPauseToken.collectAsState()
     val isAppInBackground by viewModel.isAppInBackground.collectAsState()
 
@@ -1432,6 +1433,11 @@ fun BrowRootScreen(
                 }
             }
         )
+    }
+
+    // Native HTML <select> dropdowns, JS alert/confirm/prompt, and date/time pickers
+    if (activeWebPrompt != null && !safeBrowsingState.isLocked) {
+        WebPromptHost(request = activeWebPrompt!!)
     }
 
     // Corrupt or Stopped Download Alert Dialog (informs user and asks to redownload)
