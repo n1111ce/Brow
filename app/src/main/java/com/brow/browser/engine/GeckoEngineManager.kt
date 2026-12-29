@@ -988,15 +988,6 @@ class GeckoEngineManager(
         }
 
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
-            @Suppress("OVERRIDE_DEPRECATION")
-            override fun onLocationChange(
-                session: GeckoSession,
-                url: String?,
-                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>
-            ) {
-                handleLocationUpdate(session, url)
-            }
-
             override fun onLocationChange(
                 session: GeckoSession,
                 url: String?,
