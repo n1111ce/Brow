@@ -6,6 +6,82 @@
   if (window.__browMediaHookInstalled) return;
   window.__browMediaHookInstalled = true;
 
+  // 0. Synchronous Chrome JS environment compatibility shim when Chrome UA mode is active on this session
+  try {
+    const ua = (typeof navigator !== "undefined" && navigator.userAgent) ? navigator.userAgent : "";
+    if (ua.indexOf("Chrome/") !== -1 && ua.indexOf("Firefox/") === -1) {
+      const isMobile = ua.indexOf("Mobile") !== -1 || ua.indexOf("Android") !== -1;
+      const platformName = isMobile ? "Android" : "Windows";
+      const navProto = Object.getPrototypeOf(navigator);
+      if (navProto) {
+        Object.defineProperty(navProto, "vendor", {
+          configurable: true,
+          enumerable: true,
+          get: function () { return "Google Inc."; }
+        });
+        if (!("userAgentData" in navigator)) {
+          const brands = [
+            { brand: "Chromium", version: "134" },
+            { brand: "Not:A-Brand", version: "24" },
+            { brand: "Google Chrome", version: "134" }
+          ];
+          const uaData = {
+            brands: brands,
+            mobile: isMobile,
+            platform: platformName,
+            toJSON: function () {
+              return { brands: brands, mobile: isMobile, platform: platformName };
+            },
+            getHighEntropyValues: function (hints) {
+              const out = {
+                brands: brands,
+                mobile: isMobile,
+                platform: platformName
+              };
+              if (Array.isArray(hints)) {
+                if (hints.indexOf("architecture") !== -1) out.architecture = isMobile ? "arm" : "x86";
+                if (hints.indexOf("bitness") !== -1) out.bitness = "64";
+                if (hints.indexOf("model") !== -1) out.model = isMobile ? "K" : "";
+                if (hints.indexOf("platformVersion") !== -1) out.platformVersion = isMobile ? "14.0.0" : "15.0.0";
+                if (hints.indexOf("uaFullVersion") !== -1) out.uaFullVersion = "134.0.0.0";
+                if (hints.indexOf("fullVersionList") !== -1) {
+                  out.fullVersionList = [
+                    { brand: "Chromium", version: "134.0.0.0" },
+                    { brand: "Not:A-Brand", version: "24.0.0.0" },
+                    { brand: "Google Chrome", version: "134.0.0.0" }
+                  ];
+                }
+              }
+              return Promise.resolve(out);
+            }
+          };
+          Object.defineProperty(navProto, "userAgentData", {
+            configurable: true,
+            enumerable: true,
+            get: function () { return uaData; }
+          });
+        }
+      }
+      if (typeof window.chrome === "undefined") {
+        Object.defineProperty(window, "chrome", {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: {
+            app: {
+              isInstalled: false,
+              InstallState: { DISABLED: "disabled", INSTALLED: "installed", NOT_INSTALLED: "not_installed" },
+              RunningState: { CANNOT_RUN: "cannot_run", READY_TO_RUN: "ready_to_run", RUNNING: "running" }
+            },
+            runtime: {},
+            csi: function () { return {}; },
+            loadTimes: function () { return {}; }
+          }
+        });
+      }
+    }
+  } catch (e) {}
+
   const responseToMeta = new WeakMap();     // Response -> SourceMeta
   const streamToMeta = new WeakMap();       // ReadableStream -> SourceMeta
   const readerToMeta = new WeakMap();       // ReadableStreamDefaultReader -> SourceMeta

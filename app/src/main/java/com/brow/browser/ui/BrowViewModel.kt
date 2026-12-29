@@ -155,6 +155,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastBlockedPopup = MutableStateFlow<BlockedPopupEvent?>(null)
     val lastBlockedPopup: StateFlow<BlockedPopupEvent?> = _lastBlockedPopup.asStateFlow()
 
+    private val _videoCompatPrompt = MutableStateFlow<com.brow.browser.data.VideoCompatGateEvent?>(null)
+    val videoCompatPrompt: StateFlow<com.brow.browser.data.VideoCompatGateEvent?> = _videoCompatPrompt.asStateFlow()
+
     private val browserPrefs = app.getSharedPreferences("brow_browser_prefs", Context.MODE_PRIVATE)
 
     private val _allowBackgroundVideo = MutableStateFlow(browserPrefs.getBoolean("allow_background_video", false))
@@ -170,6 +173,14 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         browserPrefs.getStringSet("desktop_site_domains", emptySet())?.toSet() ?: emptySet()
     )
     val desktopSiteDomains: StateFlow<Set<String>> = _desktopSiteDomains.asStateFlow()
+
+    private val _chromeCompatMode = MutableStateFlow(browserPrefs.getBoolean("chrome_compat_mode", false))
+    val chromeCompatMode: StateFlow<Boolean> = _chromeCompatMode.asStateFlow()
+
+    private val _chromeSiteDomains = MutableStateFlow(
+        browserPrefs.getStringSet("chrome_site_domains", emptySet())?.toSet() ?: emptySet()
+    )
+    val chromeSiteDomains: StateFlow<Set<String>> = _chromeSiteDomains.asStateFlow()
 
     // Settings that automatically re-enable every time the user opens Brow (cold launch or returning from background)
     private val _startupEnforcedSettings = MutableStateFlow(
@@ -244,6 +255,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
 
     private var popupDismissJob: kotlinx.coroutines.Job? = null
+    private var videoCompatDismissJob: kotlinx.coroutines.Job? = null
     private var otaDownloadJob: kotlinx.coroutines.Job? = null
 
     private val autoInspectedHlsIds = mutableSetOf<String>()
@@ -252,6 +264,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         applyStartupEnforcedSettings()
         geckoEngine.setDesktopMode(_desktopMode.value)
         geckoEngine.setDesktopDomains(_desktopSiteDomains.value)
+        geckoEngine.setChromeCompatMode(_chromeCompatMode.value)
+        geckoEngine.setChromeDomains(_chromeSiteDomains.value)
         restorePersistedTabs()
 
         // Auto-persist open tabs & active tab state so tabs survive restarts and OTA upgrades
@@ -363,9 +377,26 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Surface 1-tap Chrome Video Compatibility bar when a video site asks to open/download another player app
+        viewModelScope.launch {
+            geckoEngine.videoCompatGateFlow.collect { event ->
+                if (!geckoEngine.shouldUseChromeForUrl(event.pageUrl)) {
+                    _videoCompatPrompt.value = event
+                    videoCompatDismissJob?.cancel()
+                    videoCompatDismissJob = launch {
+                        kotlinx.coroutines.delay(14000)
+                        if (_videoCompatPrompt.value == event) {
+                            _videoCompatPrompt.value = null
+                        }
+                    }
+                }
+            }
+        }
+
         // Keep GeckoView WebExtensions (uBlock Origin & AdGuard) synced with the active tab
         viewModelScope.launch {
             activeTabId.collect { id ->
+                _videoCompatPrompt.value = null
                 geckoEngine.setActiveTab(id)
             }
         }
@@ -894,6 +925,137 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         Toast.makeText(app, "Reset remembered desktop sites", Toast.LENGTH_SHORT).show()
     }
 
+    fun toggleChromeCompatMode(enabled: Boolean) {
+        browserPrefs.edit().putBoolean("chrome_compat_mode", enabled).apply()
+        _chromeCompatMode.value = enabled
+        geckoEngine.setChromeCompatMode(enabled)
+        if (enabled) {
+            _videoCompatPrompt.value = null
+        }
+        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        }
+        Toast.makeText(
+            app,
+            if (enabled) "Chrome Video Mode enabled for all sites" else "Standard browser identity restored",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun isCurrentSiteChromeMode(): Boolean {
+        val active = getActiveTab() ?: return _chromeCompatMode.value
+        return geckoEngine.shouldUseChromeForUrl(active.url)
+    }
+
+    fun toggleChromeForCurrentSite() {
+        val active = getActiveTab() ?: return
+        val domain = normalizeDesktopDomain(active.siteDomain.ifBlank { BrowRepository.extractDomain(active.url) })
+        if (domain.isBlank() || domain == "other") {
+            toggleChromeCompatMode(!_chromeCompatMode.value)
+            return
+        }
+        val currentlyRemembered = _chromeSiteDomains.value.any { domain == it || domain.endsWith(".$it") }
+        val updated = if (currentlyRemembered) {
+            _chromeSiteDomains.value.filterNot { domain == it || domain.endsWith(".$it") }.toSet()
+        } else {
+            _chromeSiteDomains.value + domain
+        }
+        browserPrefs.edit().putStringSet("chrome_site_domains", updated).apply()
+        _chromeSiteDomains.value = updated
+        geckoEngine.setChromeDomains(updated)
+        if (!currentlyRemembered) {
+            _videoCompatPrompt.value = null
+        }
+        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        }
+        Toast.makeText(
+            app,
+            if (currentlyRemembered) "Standard mode restored for $domain" else "Chrome Video Mode remembered for $domain",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun enableChromeForGatePrompt() {
+        val prompt = _videoCompatPrompt.value
+        _videoCompatPrompt.value = null
+        videoCompatDismissJob?.cancel()
+        val active = getActiveTab()
+        val rawDomain = prompt?.domain?.ifBlank { null }
+            ?: active?.siteDomain?.ifBlank { BrowRepository.extractDomain(active.url) }.orEmpty()
+        val domain = normalizeDesktopDomain(rawDomain)
+        if (domain.isBlank() || domain == "other") {
+            toggleChromeCompatMode(true)
+            return
+        }
+        val updated = _chromeSiteDomains.value + domain
+        browserPrefs.edit().putStringSet("chrome_site_domains", updated).apply()
+        _chromeSiteDomains.value = updated
+        geckoEngine.setChromeDomains(updated)
+        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        }
+        Toast.makeText(app, "Chrome Video Mode enabled for $domain", Toast.LENGTH_SHORT).show()
+    }
+
+    fun dismissVideoCompatPrompt() {
+        videoCompatDismissJob?.cancel()
+        _videoCompatPrompt.value = null
+    }
+
+    fun playDetectedStreamInBuiltInPlayer() {
+        val media = detectedMedia.value.firstOrNull()
+        if (media == null) {
+            Toast.makeText(app, "No stream detected yet — try Chrome Mode first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        _videoCompatPrompt.value = null
+        val active = getActiveTab()
+        geckoEngine.launchBuiltInVideoPlayer(
+            tabId = active?.id,
+            streamUrl = media.url,
+            contentType = media.contentType,
+            titleHint = active?.title.orEmpty(),
+            fallbackPageUrl = media.pageUrl.ifBlank { active?.url.orEmpty() }
+        )
+    }
+
+    fun playUrlInBuiltInPlayer(url: String, titleHint: String? = null) {
+        val active = getActiveTab()
+        geckoEngine.launchBuiltInVideoPlayer(
+            tabId = active?.id,
+            streamUrl = url,
+            titleHint = titleHint ?: active?.title.orEmpty(),
+            fallbackPageUrl = active?.url.orEmpty()
+        )
+    }
+
+    fun removeChromeSiteDomain(domain: String) {
+        val norm = normalizeDesktopDomain(domain)
+        val updated = _chromeSiteDomains.value - norm
+        browserPrefs.edit().putStringSet("chrome_site_domains", updated).apply()
+        _chromeSiteDomains.value = updated
+        geckoEngine.setChromeDomains(updated)
+        val active = getActiveTab()
+        if (active != null && !_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            val activeNorm = normalizeDesktopDomain(active.siteDomain)
+            if (activeNorm == norm || activeNorm.endsWith(".$norm")) {
+                getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+            }
+        }
+        Toast.makeText(app, "Removed $norm from Chrome-mode sites", Toast.LENGTH_SHORT).show()
+    }
+
+    fun clearChromeSiteDomains() {
+        browserPrefs.edit().remove("chrome_site_domains").apply()
+        _chromeSiteDomains.value = emptySet()
+        geckoEngine.setChromeDomains(emptySet())
+        if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
+            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        }
+        Toast.makeText(app, "Reset remembered Chrome-mode sites", Toast.LENGTH_SHORT).show()
+    }
+
     private fun ensureGeckoPlaybackControllerRegistered() {
         if (com.brow.browser.media.MediaPlaybackController.geckoControl == null) {
             com.brow.browser.media.MediaPlaybackController.geckoControl =
@@ -978,6 +1140,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             STARTUP_DISABLE_INFINITE_SCROLL -> {
                 if (!_disableInfiniteScroll.value) {
                     toggleDisableInfiniteScroll(true)
+                }
+            }
+            STARTUP_CHROME_COMPAT -> {
+                if (!_chromeCompatMode.value) {
+                    toggleChromeCompatMode(true)
                 }
             }
         }
@@ -1929,10 +2096,14 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
         root.put("tabs", tabsArr)
 
-        // 4. Remembered desktop sites
+        // 4. Remembered desktop sites & Chrome-mode video sites
         val desktopArr = org.json.JSONArray()
         _desktopSiteDomains.value.forEach { desktopArr.put(it) }
         root.put("desktopSites", desktopArr)
+
+        val chromeArr = org.json.JSONArray()
+        _chromeSiteDomains.value.forEach { chromeArr.put(it) }
+        root.put("chromeSites", chromeArr)
 
         return root
     }
@@ -2014,7 +2185,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         }
         wifiSyncManager.updateRemoteTabs(peerDeviceId, peerDeviceName, remoteTabs)
 
-        // 4. Merge remembered desktop sites
+        // 4. Merge remembered desktop sites & Chrome-mode video sites
         val desktopArr = payload.optJSONArray("desktopSites")
         if (desktopArr != null && desktopArr.length() > 0) {
             val merged = _desktopSiteDomains.value.toMutableSet()
@@ -2026,6 +2197,20 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 browserPrefs.edit().putStringSet("desktop_site_domains", merged).apply()
                 _desktopSiteDomains.value = merged
                 geckoEngine.setDesktopDomains(merged)
+            }
+        }
+
+        val chromeArr = payload.optJSONArray("chromeSites")
+        if (chromeArr != null && chromeArr.length() > 0) {
+            val mergedChrome = _chromeSiteDomains.value.toMutableSet()
+            for (i in 0 until chromeArr.length()) {
+                val d = normalizeDesktopDomain(chromeArr.optString(i, ""))
+                if (d.isNotBlank()) mergedChrome.add(d)
+            }
+            if (mergedChrome.size != _chromeSiteDomains.value.size) {
+                browserPrefs.edit().putStringSet("chrome_site_domains", mergedChrome).apply()
+                _chromeSiteDomains.value = mergedChrome
+                geckoEngine.setChromeDomains(mergedChrome)
             }
         }
 
@@ -2045,5 +2230,6 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         const val STARTUP_AD_BLOCK = "ad_block"
         const val STARTUP_BLOCK_POPUPS = "block_popups"
         const val STARTUP_DISABLE_INFINITE_SCROLL = "disable_infinite_scroll"
+        const val STARTUP_CHROME_COMPAT = "chrome_compat"
     }
 }

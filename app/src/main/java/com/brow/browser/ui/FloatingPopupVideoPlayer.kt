@@ -146,10 +146,10 @@ fun FloatingPopupVideoPlayer(
                     put("Referer", video.pageUrl)
                 }
                 if (keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                    put(
-                        "User-Agent",
-                        "Mozilla/5.0 (Android 14; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"
-                    )
+                    val effectiveUa = geckoEngine.resolveUserAgentOverrideForUrl(
+                        video.pageUrl.ifBlank { video.url }
+                    ) ?: "Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0"
+                    put("User-Agent", effectiveUa)
                 }
             }
 
@@ -333,15 +333,32 @@ fun FloatingPopupVideoPlayer(
         val maxWidthByScreenH = ((containerHDp - 48f) * videoAspectRatio).coerceAtLeast(180f)
         val maxWidthDp = minOf(maxWidthByScreenW, maxWidthByScreenH).coerceAtLeast(minWidthDp)
 
-        var playerWidthDp by remember { mutableFloatStateOf(232f.coerceIn(minWidthDp, maxWidthDp)) }
+        var playerWidthDp by remember(video.id) {
+            val initialW = if (video.startExpanded) maxWidthDp else 232f
+            mutableFloatStateOf(initialW.coerceIn(minWidthDp, maxWidthDp))
+        }
         val clampedWidthDp = playerWidthDp.coerceIn(minWidthDp, maxWidthDp)
         val playerHeightDp = clampedWidthDp / videoAspectRatio
         val playerWPx = with(density) { clampedWidthDp.dp.toPx() }
         val playerHPx = with(density) { playerHeightDp.dp.toPx() }
         val marginPx = with(density) { 8.dp.toPx() }
 
-        var offsetX by remember { mutableFloatStateOf((containerW - playerWPx - marginPx).coerceAtLeast(marginPx)) }
-        var offsetY by remember { mutableFloatStateOf((containerH - playerHPx - with(density) { 84.dp.toPx() }).coerceAtLeast(marginPx)) }
+        var offsetX by remember(video.id) {
+            val initX = if (video.startExpanded) {
+                ((containerW - playerWPx) / 2f).coerceAtLeast(marginPx)
+            } else {
+                (containerW - playerWPx - marginPx).coerceAtLeast(marginPx)
+            }
+            mutableFloatStateOf(initX)
+        }
+        var offsetY by remember(video.id) {
+            val initY = if (video.startExpanded) {
+                ((containerH - playerHPx) / 2f).coerceAtLeast(marginPx)
+            } else {
+                (containerH - playerHPx - with(density) { 84.dp.toPx() }).coerceAtLeast(marginPx)
+            }
+            mutableFloatStateOf(initY)
+        }
 
         // Sync isExpanded indicator for top-right quick-resize button
         isExpanded = clampedWidthDp >= (minWidthDp + maxWidthDp) * 0.55f

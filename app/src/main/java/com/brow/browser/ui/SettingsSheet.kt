@@ -144,10 +144,12 @@ fun SettingsSheet(
     allowBackgroundVideo: Boolean,
     disableInfiniteScroll: Boolean,
     desktopMode: Boolean,
+    chromeCompatMode: Boolean = false,
     learnedAdDomains: Set<String>,
     allowedPopupOrigins: Set<String>,
     blockedPopups: List<BlockedPopupEvent>,
     desktopSiteDomains: Set<String>,
+    chromeSiteDomains: Set<String> = emptySet(),
     startupEnforcedSettings: Set<String> = emptySet(),
     archivedVideos: List<ArchivedVideoEntry>,
     archivedPlaylists: List<ArchivedPlaylistEntry>,
@@ -174,6 +176,7 @@ fun SettingsSheet(
     onToggleAllowBackgroundVideo: (Boolean) -> Unit,
     onToggleDisableInfiniteScroll: (Boolean) -> Unit,
     onToggleDesktopMode: (Boolean) -> Unit,
+    onToggleChromeCompatMode: (Boolean) -> Unit = {},
     onRemoveLearnedAdDomain: (String) -> Unit,
     onClearLearnedAdDomains: () -> Unit,
     onRemoveAllowedPopupOrigin: (String) -> Unit,
@@ -183,6 +186,8 @@ fun SettingsSheet(
     onClearBlockedPopups: () -> Unit,
     onRemoveDesktopSiteDomain: (String) -> Unit,
     onClearDesktopSiteDomains: () -> Unit,
+    onRemoveChromeSiteDomain: (String) -> Unit = {},
+    onClearChromeSiteDomains: () -> Unit = {},
     onOpenArchivedUrl: (String) -> Unit,
     onCopyArchivedUrl: (String) -> Unit,
     onDeleteArchivedVideo: (String) -> Unit,
@@ -680,6 +685,43 @@ fun SettingsSheet(
                                     domains = desktopSiteDomains.sorted(),
                                     onRemoveDomain = onRemoveDesktopSiteDomain,
                                     onResetAll = onClearDesktopSiteDomains
+                                )
+                            }
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+
+                            val chromePinned = BrowViewModel.STARTUP_CHROME_COMPAT in startupEnforcedSettings
+                            SettingToggleRow(
+                                icon = Icons.Default.Movie,
+                                iconTint = if (chromeCompatMode) AccentGreen else TextSecondary,
+                                title = "Chrome Video Mode",
+                                subtitle = if (chromeCompatMode) {
+                                    "Active for all sites · Bypasses external-app prompts"
+                                } else {
+                                    "Fixes sites asking for another app · Long-press page per-site"
+                                },
+                                checked = chromeCompatMode,
+                                onCheckedChange = onToggleChromeCompatMode,
+                                isPinnedOnOpen = chromePinned,
+                                onTogglePinOnOpen = {
+                                    val next = !chromePinned
+                                    onToggleStartupEnforcedSetting(BrowViewModel.STARTUP_CHROME_COMPAT, next)
+                                    Toast.makeText(
+                                        ctx,
+                                        if (next) "Chrome Video Mode: auto-ON every open" else "Chrome Video Mode: stays as you set it",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
+
+                            HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.7f))
+                            Box(modifier = Modifier.padding(vertical = 8.dp)) {
+                                ExpandableDomainListSection(
+                                    title = "Remembered Chrome-mode sites",
+                                    emptyText = "Long-press blank space on a video site to save it here",
+                                    domains = chromeSiteDomains.sorted(),
+                                    onRemoveDomain = onRemoveChromeSiteDomain,
+                                    onResetAll = onClearChromeSiteDomains
                                 )
                             }
                         }

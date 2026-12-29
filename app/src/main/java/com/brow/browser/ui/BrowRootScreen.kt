@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
@@ -142,11 +143,14 @@ fun BrowRootScreen(
     val otaStatusMessage by viewModel.otaStatusMessage.collectAsState()
     val contextMenuData by viewModel.contextMenuData.collectAsState()
     val lastBlockedPopup by viewModel.lastBlockedPopup.collectAsState()
+    val videoCompatPrompt by viewModel.videoCompatPrompt.collectAsState()
     val isFullscreen by viewModel.isFullscreen.collectAsState()
     val allowBackgroundVideo by viewModel.allowBackgroundVideo.collectAsState()
     val disableInfiniteScroll by viewModel.disableInfiniteScroll.collectAsState()
     val desktopMode by viewModel.desktopMode.collectAsState()
     val desktopSiteDomains by viewModel.desktopSiteDomains.collectAsState()
+    val chromeCompatMode by viewModel.chromeCompatMode.collectAsState()
+    val chromeSiteDomains by viewModel.chromeSiteDomains.collectAsState()
     val startupEnforcedSettings by viewModel.startupEnforcedSettings.collectAsState()
     val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
     val playlistDownloadPicker by viewModel.playlistDownloadPicker.collectAsState()
@@ -615,6 +619,52 @@ fun BrowRootScreen(
             }
             HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
         }
+
+        // Subtle 1-Tap Video Compatibility Bar when a site asks to download/open an external video player app
+        if (videoCompatPrompt != null && !showDashboard) {
+            val prompt = videoCompatPrompt!!
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceSlate)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "External player prompt · ${prompt.domain}",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (detectedMedia.isNotEmpty()) {
+                    TextButton(
+                        onClick = { viewModel.playDetectedStreamInBuiltInPlayer() },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text("Play Here", color = AccentGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                TextButton(
+                    onClick = { viewModel.enableChromeForGatePrompt() },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("Chrome Mode", color = AccentPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                ToolbarIcon(
+                    icon = Icons.Default.Close,
+                    tooltip = "Dismiss",
+                    tint = TextTertiary,
+                    size = 24.dp,
+                    iconSize = 15.dp,
+                    onClick = { viewModel.dismissVideoCompatPrompt() }
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+        }
         } // end if (!isImmersiveVideo)
 
         // Main Content Area
@@ -942,10 +992,12 @@ fun BrowRootScreen(
             allowBackgroundVideo = allowBackgroundVideo,
             disableInfiniteScroll = disableInfiniteScroll,
             desktopMode = desktopMode,
+            chromeCompatMode = chromeCompatMode,
             learnedAdDomains = learnedAdDomains,
             allowedPopupOrigins = allowedPopupOrigins,
             blockedPopups = blockedPopups,
             desktopSiteDomains = desktopSiteDomains,
+            chromeSiteDomains = chromeSiteDomains,
             startupEnforcedSettings = startupEnforcedSettings,
             archivedVideos = archivedVideos,
             archivedPlaylists = archivedPlaylists,
@@ -972,6 +1024,7 @@ fun BrowRootScreen(
             onToggleAllowBackgroundVideo = { viewModel.toggleAllowBackgroundVideo(it) },
             onToggleDisableInfiniteScroll = { viewModel.toggleDisableInfiniteScroll(it) },
             onToggleDesktopMode = { viewModel.toggleDesktopMode(it) },
+            onToggleChromeCompatMode = { viewModel.toggleChromeCompatMode(it) },
             onRemoveLearnedAdDomain = { viewModel.removeLearnedAdDomain(it) },
             onClearLearnedAdDomains = { viewModel.clearLearnedAdDomains() },
             onRemoveAllowedPopupOrigin = { viewModel.removeAllowedPopupOrigin(it) },
@@ -981,6 +1034,8 @@ fun BrowRootScreen(
             onClearBlockedPopups = { viewModel.clearBlockedPopups() },
             onRemoveDesktopSiteDomain = { viewModel.removeDesktopSiteDomain(it) },
             onClearDesktopSiteDomains = { viewModel.clearDesktopSiteDomains() },
+            onRemoveChromeSiteDomain = { viewModel.removeChromeSiteDomain(it) },
+            onClearChromeSiteDomains = { viewModel.clearChromeSiteDomains() },
             onOpenArchivedUrl = { url -> viewModel.openUrlInActiveOrNewTab(url) },
             onCopyArchivedUrl = { url -> viewModel.copyUrlToClipboard(url) },
             onDeleteArchivedVideo = { viewModel.deleteArchivedVideo(it) },
@@ -1561,6 +1616,15 @@ fun BrowRootScreen(
         val currentSiteDesktop = remember(activeTab?.url, desktopMode, desktopSiteDomains) {
             viewModel.isCurrentSiteDesktop()
         }
+        val currentSiteChrome = remember(activeTab?.url, chromeCompatMode, chromeSiteDomains) {
+            viewModel.isCurrentSiteChromeMode()
+        }
+        val streamCandidateUrl = remember(data.linkUrl, data.srcUrl) {
+            listOfNotNull(data.linkUrl, data.srcUrl).firstOrNull { u ->
+                (u.startsWith("http://") || u.startsWith("https://")) &&
+                    viewModel.geckoEngine.isVideoFileOrStreamUrl(u)
+            }
+        }
         val contextSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { viewModel.dismissContextMenu() },
@@ -1607,6 +1671,14 @@ fun BrowRootScreen(
                         }
                     )
                     ContextMenuActionRow(
+                        icon = Icons.Default.PlayCircle,
+                        label = if (currentSiteChrome) "Disable Chrome Video Mode" else "Enable Chrome Video Mode",
+                        onClick = {
+                            viewModel.dismissContextMenu()
+                            viewModel.toggleChromeForCurrentSite()
+                        }
+                    )
+                    ContextMenuActionRow(
                         icon = Icons.Default.Refresh,
                         label = "Reload Page",
                         onClick = {
@@ -1641,6 +1713,16 @@ fun BrowRootScreen(
                         )
                     }
                 } else {
+                    if (streamCandidateUrl != null) {
+                        ContextMenuActionRow(
+                            icon = Icons.Default.PlayCircle,
+                            label = "Play in Built-in Player",
+                            onClick = {
+                                viewModel.dismissContextMenu()
+                                viewModel.playUrlInBuiltInPlayer(streamCandidateUrl, data.title)
+                            }
+                        )
+                    }
                     ContextMenuActionRow(
                         icon = Icons.AutoMirrored.Filled.OpenInNew,
                         label = "Open in New Tab",

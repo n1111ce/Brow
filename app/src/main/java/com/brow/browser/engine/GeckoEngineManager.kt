@@ -1,6 +1,8 @@
 package com.brow.browser.engine
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.util.Base64
 import android.util.Log
 import com.brow.browser.data.AdBlockRuleStore
@@ -9,6 +11,7 @@ import com.brow.browser.data.BlockedPopupEvent
 import com.brow.browser.data.BrowRepository
 import com.brow.browser.data.DetectedMedia
 import com.brow.browser.data.MediaKind
+import com.brow.browser.data.VideoCompatGateEvent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +34,9 @@ import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
+import java.io.File
+import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -58,6 +64,8 @@ class GeckoEngineManager(
     private var disableInfiniteScroll: Boolean = true
     private var desktopMode: Boolean = false
     private var desktopDomains: Set<String> = emptySet()
+    private var chromeCompatMode: Boolean = false
+    private var chromeDomains: Set<String> = emptySet()
 
     private val _adBlockedCount = MutableStateFlow(0)
     val adBlockedCount: StateFlow<Int> = _adBlockedCount.asStateFlow()
@@ -86,6 +94,9 @@ class GeckoEngineManager(
 
     private val _popupVideoFlow = MutableSharedFlow<com.brow.browser.data.PopupVideoState>(extraBufferCapacity = 4)
     val popupVideoFlow: SharedFlow<com.brow.browser.data.PopupVideoState> = _popupVideoFlow.asSharedFlow()
+
+    private val _videoCompatGateFlow = MutableSharedFlow<VideoCompatGateEvent>(extraBufferCapacity = 4)
+    val videoCompatGateFlow: SharedFlow<VideoCompatGateEvent> = _videoCompatGateFlow.asSharedFlow()
 
     private val _pageVideoPlayingFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val pageVideoPlayingFlow: SharedFlow<Unit> = _pageVideoPlayingFlow.asSharedFlow()
@@ -131,9 +142,11 @@ class GeckoEngineManager(
             .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
             .build()
 
+        val configPath = ensureGeckoMediaConfigFile()
+
         // CRITICAL: extensionsProcessEnabled(true) + extensionsWebAPIEnabled(true)
-        // are required in GeckoView 135 for uBlock Origin & AdGuard to actually run!
-        val settings = GeckoRuntimeSettings.Builder()
+        // are required in GeckoView for uBlock Origin & AdGuard to actually run!
+        val settingsBuilder = GeckoRuntimeSettings.Builder()
             .contentBlocking(cbSettings)
             .javaScriptEnabled(true)
             .extensionsProcessEnabled(true)
@@ -142,13 +155,38 @@ class GeckoEngineManager(
             .automaticFontSizeAdjustment(false)
             .fontInflation(false)
             .consoleOutput(false)
-            .build()
+        if (configPath != null) {
+            settingsBuilder.configFilePath(configPath)
+        }
+        val settings = settingsBuilder.build()
 
         runtime = GeckoRuntime.create(appContext, settings)
         runtime.webExtensionController.enableExtensionProcessSpawning()
         setupExtensionPromptDelegate()
         installCoreExtension()
         refreshInstalledAddons()
+    }
+
+    private fun ensureGeckoMediaConfigFile(): String? {
+        return try {
+            val file = File(appContext.filesDir, "brow-gecko-config.yaml")
+            val yaml = """
+                prefs:
+                  media.hevc.enabled: true
+                  media.hls.enabled: true
+                  media.av1.enabled: true
+                  media.mediasource.enabled: true
+                  media.mediasource.mp4.enabled: true
+                  media.mediasource.webm.enabled: true
+            """.trimIndent() + "\n"
+            if (!file.exists() || file.readText() != yaml) {
+                file.writeText(yaml)
+            }
+            file.absolutePath
+        } catch (t: Throwable) {
+            Log.w("BrowGecko", "Could not write gecko media config file", t)
+            null
+        }
     }
 
     private fun setupExtensionPromptDelegate() {
@@ -544,7 +582,8 @@ class GeckoEngineManager(
                         title = json.optString("title", "").ifBlank { "Video" },
                         pageUrl = json.optString("pageUrl", ""),
                         headers = headers,
-                        startPositionMs = json.optLong("startPositionMs", 0L)
+                        startPositionMs = json.optLong("startPositionMs", 0L),
+                        startExpanded = json.optBoolean("startExpanded", false)
                     )
                 )
             }
@@ -559,6 +598,20 @@ class GeckoEngineManager(
                         notFound = true
                     )
                 )
+            }
+            "externalPlayerGateDetected" -> {
+                val pageUrl = json.optString("pageUrl", "")
+                val reason = json.optString("reason", "Site requested another video player")
+                val host = normalizeDesktopHost(BrowRepository.extractDomain(pageUrl))
+                if (host.isNotBlank() && host != "other" && !shouldUseChromeForUrl(pageUrl)) {
+                    _videoCompatGateFlow.tryEmit(
+                        VideoCompatGateEvent(
+                            pageUrl = pageUrl,
+                            domain = host,
+                            reason = reason
+                        )
+                    )
+                }
             }
             "pageVideoPlaying" -> {
                 _pageVideoPlayingFlow.tryEmit(Unit)
@@ -661,12 +714,52 @@ class GeckoEngineManager(
             .removePrefix("mobile.")
     }
 
+    private fun isChromeSpoofExcludedHost(host: String): Boolean {
+        if (host.isBlank() || host == "other") return true
+        return host == "mozilla.org" ||
+            host.endsWith(".mozilla.org") ||
+            host == "mozilla.net" ||
+            host.endsWith(".mozilla.net") ||
+            host == "firefox.com" ||
+            host.endsWith(".firefox.com") ||
+            host == "accounts.google.com" ||
+            host.endsWith(".accounts.google.com") ||
+            host == "challenges.cloudflare.com" ||
+            host.endsWith(".challenges.cloudflare.com")
+    }
+
     fun shouldUseDesktopForUrl(url: String?): Boolean {
         if (desktopMode) return true
         if (url.isNullOrBlank()) return false
         val host = normalizeDesktopHost(BrowRepository.extractDomain(url))
         if (host.isBlank() || host == "other") return false
         return desktopDomains.any { host == it || host.endsWith(".$it") }
+    }
+
+    fun shouldUseChromeForUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return chromeCompatMode
+        val host = normalizeDesktopHost(BrowRepository.extractDomain(url))
+        if (isChromeSpoofExcludedHost(host)) return false
+        if (chromeDomains.any { host == it || host.endsWith(".$it") }) return true
+        if (!chromeCompatMode) return false
+        // Keep Google Search & YouTube on native Gecko unless explicitly added per-site
+        if (
+            host == "google.com" ||
+            host.endsWith(".google.com") ||
+            host == "youtube.com" ||
+            host.endsWith(".youtube.com")
+        ) {
+            return false
+        }
+        return true
+    }
+
+    fun resolveUserAgentOverrideForUrl(
+        url: String?,
+        useDesktop: Boolean = shouldUseDesktopForUrl(url)
+    ): String? {
+        if (!shouldUseChromeForUrl(url)) return null
+        return if (useDesktop) CHROME_DESKTOP_UA else CHROME_MOBILE_UA
     }
 
     private fun applyDesktopModeToSession(session: GeckoSession, url: String?) {
@@ -681,12 +774,16 @@ class GeckoEngineManager(
         } else {
             GeckoSessionSettings.VIEWPORT_MODE_MOBILE
         }
+        val uaOverride = resolveUserAgentOverrideForUrl(url, useDesktop)
         try {
             if (session.settings.userAgentMode != uaMode) {
                 session.settings.userAgentMode = uaMode
             }
             if (session.settings.viewportMode != vpMode) {
                 session.settings.viewportMode = vpMode
+            }
+            if (session.settings.userAgentOverride != uaOverride) {
+                session.settings.userAgentOverride = uaOverride
             }
         } catch (_: Exception) {
         }
@@ -697,6 +794,7 @@ class GeckoEngineManager(
         sessions.forEach { (tabId, session) ->
             applyDesktopModeToSession(session, sessionCurrentUrls[tabId])
         }
+        pushConfigToExtension()
     }
 
     fun setDesktopDomains(domains: Set<String>) {
@@ -704,6 +802,23 @@ class GeckoEngineManager(
         sessions.forEach { (tabId, session) ->
             applyDesktopModeToSession(session, sessionCurrentUrls[tabId])
         }
+        pushConfigToExtension()
+    }
+
+    fun setChromeCompatMode(enabled: Boolean) {
+        chromeCompatMode = enabled
+        sessions.forEach { (tabId, session) ->
+            applyDesktopModeToSession(session, sessionCurrentUrls[tabId])
+        }
+        pushConfigToExtension()
+    }
+
+    fun setChromeDomains(domains: Set<String>) {
+        chromeDomains = domains.map { normalizeDesktopHost(it) }.filter { it.isNotBlank() }.toSet()
+        sessions.forEach { (tabId, session) ->
+            applyDesktopModeToSession(session, sessionCurrentUrls[tabId])
+        }
+        pushConfigToExtension()
     }
 
     fun syncVideoPosition(positionMs: Long, videoUrl: String, pageUrl: String) {
@@ -895,17 +1010,340 @@ class GeckoEngineManager(
         try {
             val customArray = JSONArray()
             adBlockRuleStore.blockedDomains.value.forEach { customArray.put(it) }
+            val chromeArray = JSONArray()
+            chromeDomains.forEach { chromeArray.put(it) }
+            val desktopArray = JSONArray()
+            desktopDomains.forEach { desktopArray.put(it) }
             val payload = JSONObject().apply {
                 put("type", "config")
                 put("adBlockEnabled", adBlockEnabled)
                 put("killSwitchActive", killSwitchActive)
                 put("vpnConnected", vpnConnected)
                 put("disableInfiniteScroll", disableInfiniteScroll)
+                put("chromeCompatMode", chromeCompatMode)
+                put("desktopMode", desktopMode)
+                put("chromeDomains", chromeArray)
+                put("desktopDomains", desktopArray)
                 put("customBlockedDomains", customArray)
             }
             port.postMessage(payload)
         } catch (_: Exception) {
         }
+    }
+
+    private fun isInternalBrowserScheme(uri: String): Boolean {
+        val lower = uri.lowercase()
+        return lower.startsWith("http://") ||
+            lower.startsWith("https://") ||
+            lower.startsWith("about:") ||
+            lower.startsWith("blob:") ||
+            lower.startsWith("data:") ||
+            lower.startsWith("javascript:") ||
+            lower.startsWith("moz-extension:") ||
+            lower.startsWith("resource:") ||
+            lower.startsWith("file:") ||
+            lower.startsWith("view-source:")
+    }
+
+    fun isVideoFileOrStreamUrl(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        val lower = raw.lowercase()
+        if (VIDEO_FILE_EXT_REGEX.containsMatchIn(lower)) return true
+        if (lower.contains("/hls/") || lower.contains("mime=video") || lower.contains("mime_type=video")) {
+            return true
+        }
+        return false
+    }
+
+    private fun inferMediaKind(url: String, contentType: String = ""): MediaKind {
+        val lowerUrl = url.lowercase()
+        val lowerCt = contentType.lowercase()
+        return when {
+            lowerCt.contains("mpegurl") || Regex("\\.m3u8(\\?|\$|#)").containsMatchIn(lowerUrl) -> MediaKind.HLS
+            lowerCt.contains("dash+xml") || Regex("\\.mpd(\\?|\$|#)").containsMatchIn(lowerUrl) -> MediaKind.DASH
+            else -> MediaKind.VIDEO
+        }
+    }
+
+    private fun isExternalVideoPlayerTarget(rawUri: String): Boolean {
+        val lower = rawUri.lowercase()
+        return EXTERNAL_PLAYER_KEYWORDS.any { lower.contains(it) } ||
+            lower.contains("type=video/") ||
+            lower.contains("application/vnd.apple.mpegurl") ||
+            lower.contains("application/x-mpegurl")
+    }
+
+    private fun decodeUrlCandidate(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        var candidate = raw.trim()
+        if (candidate.startsWith("http%3A", ignoreCase = true) || candidate.startsWith("https%3A", ignoreCase = true)) {
+            try {
+                candidate = URLDecoder.decode(candidate, "UTF-8").trim()
+            } catch (_: Exception) {
+            }
+        }
+        if (candidate.startsWith("//")) candidate = "https:$candidate"
+        return candidate.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    }
+
+    private fun extractHttpStreamFromExternalUri(rawUri: String): String? {
+        val trimmed = rawUri.trim()
+        val lower = trimmed.lowercase()
+
+        // 1. Direct external video player URI wrappers (vlc://, nplayer-https://, potplayer://, mxplayer://, playit://, etc.)
+        val directPrefixSchemes = listOf(
+            "vlc://",
+            "mxplayer://",
+            "potplayer://",
+            "kmplayer://",
+            "justplayer://",
+            "mpv://",
+            "playit://"
+        )
+        for (prefix in directPrefixSchemes) {
+            if (lower.startsWith(prefix)) {
+                val rest = trimmed.substring(prefix.length).trimStart('/')
+                if (rest.startsWith("http://", ignoreCase = true) || rest.startsWith("https://", ignoreCase = true)) {
+                    return rest
+                }
+                decodeUrlCandidate(rest)?.let { return it }
+                // Also inspect query params like playit://playerv2/video?url=https%3A...
+                try {
+                    val parsed = Uri.parse(trimmed)
+                    for (param in STREAM_QUERY_KEYS) {
+                        decodeUrlCandidate(parsed.getQueryParameter(param))?.let { return it }
+                    }
+                } catch (_: Exception) {
+                }
+                // Bare host/path after vlc://cdn.example.com/video.mkv
+                if (rest.contains(".") && rest.contains("/") && isVideoFileOrStreamUrl("https://$rest")) {
+                    return "https://$rest"
+                }
+            }
+        }
+
+        if (lower.startsWith("nplayer-https://")) {
+            return "https://" + trimmed.substring("nplayer-https://".length)
+        }
+        if (lower.startsWith("nplayer-http://")) {
+            return "http://" + trimmed.substring("nplayer-http://".length)
+        }
+
+        // 2. Callback-style player schemes (vlc-x-callback://, infuse://, outplayer://)
+        if (
+            lower.startsWith("vlc-x-callback://") ||
+            lower.startsWith("infuse://") ||
+            lower.startsWith("outplayer://")
+        ) {
+            try {
+                val parsed = Uri.parse(trimmed)
+                for (param in STREAM_QUERY_KEYS) {
+                    decodeUrlCandidate(parsed.getQueryParameter(param))?.let { return it }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 3. Android intent:// URIs (e.g. intent://cdn.../video.mkv#Intent;scheme=https;type=video/*;package=com.mxtech...;end)
+        if (lower.startsWith("intent://") || lower.startsWith("intent:")) {
+            try {
+                val parsedIntent = Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME)
+                val dataStr = parsedIntent.dataString
+                val mime = parsedIntent.type.orEmpty().lowercase()
+                val pkg = parsedIntent.`package`.orEmpty().lowercase()
+                val isVideoIntent =
+                    mime.startsWith("video/") ||
+                        mime.contains("mpegurl") ||
+                        mime.contains("dash+xml") ||
+                        mime.contains("matroska") ||
+                        isExternalVideoPlayerTarget(pkg) ||
+                        isExternalVideoPlayerTarget(trimmed)
+
+                decodeUrlCandidate(dataStr)?.let { httpData ->
+                    if (isVideoIntent || isVideoFileOrStreamUrl(httpData)) {
+                        return httpData
+                    }
+                }
+
+                // Check Intent String extras (S.url=..., S.video_url=..., S.stream=..., etc.)
+                val extras = parsedIntent.extras
+                if (extras != null) {
+                    for (key in STREAM_QUERY_KEYS) {
+                        val extraVal = extras.getString(key) ?: extras.getString(key.uppercase())
+                        decodeUrlCandidate(extraVal)?.let { candidate ->
+                            if (isVideoIntent || isVideoFileOrStreamUrl(candidate)) {
+                                return candidate
+                            }
+                        }
+                    }
+                }
+
+                // Check query parameters embedded in the intent data URI
+                parsedIntent.data?.let { dUri ->
+                    for (key in STREAM_QUERY_KEYS) {
+                        decodeUrlCandidate(dUri.getQueryParameter(key))?.let { candidate ->
+                            if (isVideoIntent || isVideoFileOrStreamUrl(candidate)) {
+                                return candidate
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        return null
+    }
+
+    fun launchBuiltInVideoPlayer(
+        tabId: String?,
+        streamUrl: String,
+        contentType: String = "",
+        titleHint: String = "",
+        fallbackPageUrl: String = ""
+    ) {
+        if (!streamUrl.startsWith("http://") && !streamUrl.startsWith("https://")) return
+        val pageUrl = (tabId?.let { sessionCurrentUrls[it] }).orEmpty().ifBlank { fallbackPageUrl }
+        val existing = _detectedMedia.value.firstOrNull { it.url == streamUrl }
+        val kind = existing?.kind ?: inferMediaKind(streamUrl, contentType)
+        val headers = existing?.headers.orEmpty()
+
+        val cleanPath = streamUrl.substringBefore("?").substringBefore("#")
+        val urlFileName = cleanPath.substringAfterLast("/", "").takeIf { it.length in 3..80 }
+        val resolvedTitle = titleHint.takeIf { it.isNotBlank() }
+            ?: urlFileName
+            ?: "Video"
+
+        val mediaItem = DetectedMedia(
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            url = streamUrl,
+            kind = kind,
+            contentType = contentType.ifBlank { existing?.contentType.orEmpty() },
+            sizeBytes = existing?.sizeBytes ?: -1L,
+            pageUrl = pageUrl,
+            headers = headers,
+            qualityLabel = existing?.qualityLabel,
+            thumbnailUrl = existing?.thumbnailUrl ?: _latestPageThumbnail.value
+        )
+        _detectedMedia.update { current ->
+            if (current.any { it.url == streamUrl }) current else (listOf(mediaItem) + current).take(40)
+        }
+
+        _popupVideoFlow.tryEmit(
+            com.brow.browser.data.PopupVideoState(
+                id = UUID.randomUUID().toString(),
+                url = streamUrl,
+                kind = kind,
+                title = resolvedTitle,
+                pageUrl = pageUrl,
+                headers = headers,
+                startPositionMs = 0L,
+                startExpanded = true
+            )
+        )
+    }
+
+    private fun handleNonHttpNavigation(
+        tabId: String,
+        session: GeckoSession,
+        uri: String
+    ): Boolean {
+        if (isInternalBrowserScheme(uri)) return false
+        if (isKillSwitchBlocking()) return true
+
+        // 1. If the external intent / player URI embeds a playable HTTP(S) video stream, play it directly in Brow!
+        val extractedStream = extractHttpStreamFromExternalUri(uri)
+        if (extractedStream != null && !adBlockRuleStore.isUrlBlocked(extractedStream)) {
+            launchBuiltInVideoPlayer(tabId = tabId, streamUrl = extractedStream)
+            return true
+        }
+
+        val currentUrl = sessionCurrentUrls[tabId].orEmpty()
+
+        // 2. If the site is trying to kick the user out to install/open an external video player app (e.g. PlayIt, VLC, MX Player, Play Store)
+        if (isExternalVideoPlayerTarget(uri)) {
+            val pageMedia = _detectedMedia.value.firstOrNull()
+            if (pageMedia != null && pageMedia.url.startsWith("http")) {
+                launchBuiltInVideoPlayer(
+                    tabId = tabId,
+                    streamUrl = pageMedia.url,
+                    contentType = pageMedia.contentType
+                )
+            } else if (currentUrl.isNotBlank() && !shouldUseChromeForUrl(currentUrl)) {
+                val host = normalizeDesktopHost(BrowRepository.extractDomain(currentUrl))
+                if (host.isNotBlank() && host != "other") {
+                    _videoCompatGateFlow.tryEmit(
+                        VideoCompatGateEvent(
+                            pageUrl = currentUrl,
+                            domain = host,
+                            reason = "Site tried to open an external video player app"
+                        )
+                    )
+                }
+            }
+            return true
+        }
+
+        // 3. For non-player intent:// links with a safe web browser_fallback_url (not Play Store / ad domain), open the web fallback
+        if (uri.startsWith("intent://", ignoreCase = true) || uri.startsWith("intent:", ignoreCase = true)) {
+            try {
+                val parsedIntent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+                val fallback = decodeUrlCandidate(parsedIntent.getStringExtra("browser_fallback_url"))
+                if (
+                    fallback != null &&
+                    !fallback.contains("play.google.com/store", ignoreCase = true) &&
+                    !adBlockRuleStore.isUrlBlocked(fallback)
+                ) {
+                    applyDesktopModeToSession(session, fallback)
+                    session.loadUri(fallback)
+                    return true
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // Deny unknown custom schemes so GeckoView never replaces the active web page with ERROR_UNKNOWN_PROTOCOL
+        return true
+    }
+
+    private fun extractFileNameFromContentDisposition(contentDisp: String): String {
+        if (contentDisp.isBlank()) return ""
+        val utf8Match = Regex("filename\\*=UTF-8''([^;\\s]+)", RegexOption.IGNORE_CASE).find(contentDisp)
+        if (utf8Match != null) {
+            return try {
+                URLDecoder.decode(utf8Match.groupValues[1].trim('"', '\''), "UTF-8")
+            } catch (_: Exception) {
+                utf8Match.groupValues[1].trim('"', '\'')
+            }
+        }
+        val plainMatch = Regex("filename\\s*=\\s*\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(contentDisp)
+        return plainMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    }
+
+    private fun isPlayableExternalVideoResponse(
+        uri: String,
+        contentType: String,
+        fileName: String
+    ): Boolean {
+        val lowerCt = contentType.lowercase().substringBefore(";").trim()
+        if (
+            lowerCt.startsWith("video/") ||
+            lowerCt == "application/vnd.apple.mpegurl" ||
+            lowerCt == "application/x-mpegurl" ||
+            lowerCt == "audio/mpegurl" ||
+            lowerCt == "audio/x-mpegurl" ||
+            lowerCt == "application/dash+xml" ||
+            lowerCt == "application/mp4" ||
+            lowerCt == "application/x-matroska"
+        ) {
+            return true
+        }
+        if (lowerCt.isBlank() || lowerCt == "application/octet-stream" || lowerCt == "binary/octet-stream") {
+            if (isVideoFileOrStreamUrl(uri) || (fileName.isNotBlank() && VIDEO_FILE_EXT_REGEX.containsMatchIn(fileName))) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun isAuthPopupUrl(uri: String, targetDomain: String): Boolean {
@@ -962,6 +1400,7 @@ class GeckoEngineManager(
         }
 
         val initialDesktop = shouldUseDesktopForUrl(initialUrl)
+        val initialUaOverride = resolveUserAgentOverrideForUrl(initialUrl, initialDesktop)
         val sessionSettings = GeckoSessionSettings.Builder()
             .useTrackingProtection(true)
             .userAgentMode(
@@ -972,6 +1411,7 @@ class GeckoEngineManager(
                 if (initialDesktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                 else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
             )
+            .userAgentOverride(initialUaOverride)
             .build()
 
         val session = GeckoSession(sessionSettings)
@@ -1013,6 +1453,9 @@ class GeckoEngineManager(
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
                 val uri = request.uri
+                if (handleNonHttpNavigation(tabId, session, uri)) {
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
                 if (uri.startsWith("http://") || uri.startsWith("https://")) {
                     if (isKillSwitchBlocking()) {
                         onBlockedByKillSwitch(uri)
@@ -1032,7 +1475,7 @@ class GeckoEngineManager(
                         )
                         return GeckoResult.fromValue(AllowOrDeny.DENY)
                     }
-                    // Apply per-site desktop/mobile user agent before main-frame navigation loads
+                    // Apply per-site desktop/mobile + Chrome compatibility UA before main-frame navigation loads
                     if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) {
                         applyDesktopModeToSession(session, uri)
                     }
@@ -1044,6 +1487,9 @@ class GeckoEngineManager(
                 session: GeckoSession,
                 uri: String
             ): GeckoResult<GeckoSession> {
+                if (handleNonHttpNavigation(tabId, session, uri)) {
+                    return GeckoResult.fromValue(null)
+                }
                 if (uri.startsWith("http://") || uri.startsWith("https://")) {
                     val targetDomain = BrowRepository.extractDomain(uri)
                     val currentUrl = sessionCurrentUrls[tabId] ?: ""
@@ -1093,6 +1539,10 @@ class GeckoEngineManager(
                 uri: String?,
                 error: WebRequestError
             ): GeckoResult<String> {
+                if (!uri.isNullOrBlank() && error.code == WebRequestError.ERROR_UNKNOWN_PROTOCOL) {
+                    handleNonHttpNavigation(tabId, session, uri)
+                    return GeckoResult.fromValue(null)
+                }
                 val reason = when (error.code) {
                     WebRequestError.ERROR_UNKNOWN_HOST -> "DNS lookup failed — host not found (ERROR_UNKNOWN_HOST)"
                     WebRequestError.ERROR_NET_TIMEOUT -> "Connection timed out (ERROR_NET_TIMEOUT)"
@@ -1111,6 +1561,31 @@ class GeckoEngineManager(
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!title.isNullOrBlank()) {
                     onTitleChange(title)
+                }
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                try {
+                    response.body?.close()
+                } catch (_: Exception) {
+                }
+                val respUri = response.uri
+                if (!respUri.startsWith("http://") && !respUri.startsWith("https://")) return
+                val contentType = response.headers.entries
+                    .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+                    ?.value.orEmpty()
+                val contentDisp = response.headers.entries
+                    .firstOrNull { it.key.equals("Content-Disposition", ignoreCase = true) }
+                    ?.value.orEmpty()
+                val fileName = extractFileNameFromContentDisposition(contentDisp)
+                if (isPlayableExternalVideoResponse(respUri, contentType, fileName)) {
+                    onLoadingChange(false)
+                    launchBuiltInVideoPlayer(
+                        tabId = tabId,
+                        streamUrl = respUri,
+                        contentType = contentType,
+                        titleHint = fileName
+                    )
                 }
             }
 
@@ -1337,6 +1812,47 @@ class GeckoEngineManager(
         const val ADGUARD_ID = "adguardadblocker@adguard.com"
         const val UBLOCK_XPI_URL = "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
         const val ADGUARD_XPI_URL = "https://addons.mozilla.org/firefox/downloads/latest/adguard-adblocker/latest.xpi"
+
+        const val CHROME_MOBILE_UA =
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+        const val CHROME_DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+
+        private val VIDEO_FILE_EXT_REGEX =
+            Regex("\\.(mp4|mkv|webm|mov|m4v|avi|flv|ts|m2ts|3gp|m3u8|mpd)(\\?|\$|#|\")", RegexOption.IGNORE_CASE)
+
+        private val STREAM_QUERY_KEYS = listOf(
+            "url",
+            "video_url",
+            "video",
+            "stream",
+            "stream_url",
+            "src",
+            "file",
+            "media",
+            "link",
+            "play",
+            "v",
+            "u"
+        )
+
+        private val EXTERNAL_PLAYER_KEYWORDS = listOf(
+            "org.videolan.vlc",
+            "com.mxtech.videoplayer",
+            "com.playit.videoplayer",
+            "com.brouken.player",
+            "com.kmplayer",
+            "com.olimsoft.android.oplayer",
+            "is.xyz.mpv",
+            "video.player",
+            "player.video",
+            "videoplayer",
+            "mxplayer",
+            "playit",
+            "nplayer",
+            "potplayer",
+            "vlc://"
+        )
     }
 }
 

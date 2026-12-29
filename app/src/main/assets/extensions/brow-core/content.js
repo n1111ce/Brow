@@ -88,7 +88,7 @@
     let absUrl = url.trim();
     if (absUrl.startsWith("//")) absUrl = location.protocol + absUrl;
     if (!absUrl.startsWith("http://") && !absUrl.startsWith("https://")) return;
-    if (!/\.(mp4|webm|mkv|mov|m4v|m3u8|mpd)(\?|$|#)/i.test(absUrl) && !absUrl.includes("/hls/")) {
+    if (!/\.(mp4|webm|mkv|mov|m4v|avi|flv|3gp|m3u8|mpd)(\?|$|#)/i.test(absUrl) && !absUrl.includes("/hls/")) {
       return;
     }
     const q = normalizeQuality(qualityLabel) || inferQualityFromUrl(absUrl);
@@ -550,7 +550,7 @@
     for (let depth = 0; depth < 3 && node; depth++) {
       for (const attr of dataAttrs) {
         const val = node.getAttribute && node.getAttribute(attr);
-        if (val && /\.(m3u8|mpd|mp4|webm|mov|m4v)(\?|$|#)|[?&](mime|mime_type)=video/i.test(val)) {
+        if (val && /\.(m3u8|mpd|mp4|mkv|webm|mov|m4v|avi|flv|3gp)(\?|$|#)|[?&](mime|mime_type)=video/i.test(val)) {
           candidates.push(val);
         }
       }
@@ -600,7 +600,7 @@
         if (!u || !u.startsWith("http")) continue;
         const lower = u.toLowerCase();
         if (/(\.ts|\.m4s|\.m4a|\.cmfv|\.cmfa)(\?|$|#)/i.test(lower)) continue;
-        if (/\.(m3u8|mpd|mp4|webm|mov|m4v)(\?|$|#)/i.test(lower)) {
+        if (/\.(m3u8|mpd|mp4|mkv|webm|mov|m4v|avi|flv|3gp)(\?|$|#)/i.test(lower)) {
           return u;
         }
       }
@@ -1163,11 +1163,24 @@
     }, true);
   })();
 
-  // Capture-phase media events fire for all <video> elements in this frame
+  // Capture-phase media events fire for all <video> and <source> elements in this frame
   let lastPlayNotifyMs = 0;
-  ["pause", "play", "playing", "loadedmetadata", "loadeddata", "resize", "emptied", "ended"].forEach((evtName) => {
+  ["pause", "play", "playing", "loadedmetadata", "loadeddata", "resize", "emptied", "ended", "error"].forEach((evtName) => {
     document.addEventListener(evtName, (e) => {
-      if (e.target && e.target.tagName === "VIDEO") {
+      const target = e.target;
+      if (!target) return;
+      if (evtName === "error" && (target.tagName === "VIDEO" || target.tagName === "SOURCE")) {
+        const vid = target.tagName === "VIDEO" ? target : target.closest("video");
+        if (vid && vid.isConnected) {
+          const direct = resolveDirectVideoSrc(vid);
+          if (direct) {
+            reportVideo(direct, null);
+            revealPillsForVideo(vid);
+          }
+        }
+        return;
+      }
+      if (target.tagName === "VIDEO") {
         scheduleButtonUpdate();
         if (evtName === "loadedmetadata" || evtName === "loadeddata" || evtName === "playing") {
           syncPageThumbnail();
@@ -1184,17 +1197,75 @@
       }
     }, true);
   });
+
+  // Detect "open in another app / download a video player / browser not supported" gates when running on Firefox UA
+  const reportedGateUrls = new Set();
+  const EXTERNAL_PLAYER_LINK_RE =
+    /^(vlc:\/\/|mxplayer:\/\/|playit:\/\/|nplayer-https?:\/\/|potplayer:\/\/|kmplayer:\/\/)|^intent:\/\/.*(video|vlc|mxtech|playit|kmplayer|mpegurl|matroska)|play\.google\.com\/store\/apps\/details\?[^"']*id=(org\.videolan\.vlc|com\.mxtech\.videoplayer|com\.playit\.videoplayer|com\.kmplayer|com\.brouken\.player|video\.player)/i;
+  const EXTERNAL_PLAYER_TEXT_RE =
+    /(?:download|install|open\s+(?:the\s+|this\s+)?videos?\s+in|watch\s+(?:it\s+|them\s+|this\s+video\s+)?in)\s+(?:a\s+|an\s+|another\s+|our\s+)?(?:different\s+app|another\s+app|external\s+(?:app|player)|video\s+player|media\s+player|mx\s*player|vlc\s*player|playit\s*app)|(?:your\s+browser\s+(?:is\s+not|isn't|does\s+not|doesn't)\s+support(?:ed)?\s+(?:this\s+)?video|please\s+use\s+(?:google\s+)?chrome\s+to\s+(?:watch|play)|open\s+(?:this\s+video\s+)?in\s+(?:google\s+)?chrome)/i;
+
+  function scanForExternalPlayerGate() {
+    try {
+      const ua = (navigator && navigator.userAgent) || "";
+      if (ua.indexOf("Chrome/") !== -1 && ua.indexOf("Firefox/") === -1) return;
+      const keyUrl = window === window.top ? location.href : (document.referrer || location.href);
+      if (!keyUrl || !keyUrl.startsWith("http") || reportedGateUrls.has(keyUrl)) return;
+      if (window !== window.top && (window.innerWidth < 180 || window.innerHeight < 100)) return;
+
+      let gateReason = "";
+      const links = document.querySelectorAll("a[href]");
+      for (let i = 0; i < Math.min(links.length, 160); i++) {
+        const a = links[i];
+        const href = a.getAttribute("href") || "";
+        if (!href || !EXTERNAL_PLAYER_LINK_RE.test(href)) continue;
+        const r = a.getBoundingClientRect();
+        if (r.width >= 20 && r.height >= 14) {
+          gateReason = "Site asks for an external video player app";
+          break;
+        }
+      }
+
+      if (!gateReason && document.body) {
+        const textSample = (document.body.innerText || "").slice(0, 12000);
+        if (textSample && EXTERNAL_PLAYER_TEXT_RE.test(textSample)) {
+          gateReason = "Site asks to open in another app or video player";
+        }
+      }
+
+      if (gateReason) {
+        reportedGateUrls.add(keyUrl);
+        browser.runtime.sendMessage({
+          type: "externalPlayerGateDetected",
+          pageUrl: window === window.top ? location.href : "",
+          reason: gateReason
+        });
+      }
+    } catch (e) {}
+  }
+
+  let gateScanTimer = null;
+  function scheduleGateScan() {
+    if (gateScanTimer) return;
+    gateScanTimer = setTimeout(() => {
+      gateScanTimer = null;
+      scanForExternalPlayerGate();
+    }, 900);
+  }
+
   document.addEventListener("fullscreenchange", scheduleButtonUpdate, true);
   document.addEventListener("webkitfullscreenchange", scheduleButtonUpdate, true);
   window.addEventListener("scroll", scheduleButtonUpdate, { passive: true, capture: true });
   window.addEventListener("resize", scheduleButtonUpdate, { passive: true });
   setTimeout(scheduleButtonUpdate, 700);
   setTimeout(restoreHiddenPagination, 800);
+  setTimeout(scanForExternalPlayerGate, 1100);
 
-  // Also refresh buttons, thumbnails & pagination on DOM or poster attribute mutations
+  // Also refresh buttons, thumbnails, gate checks & pagination on DOM or poster attribute mutations
   const uiObserver = new MutationObserver(() => {
     scheduleButtonUpdate();
     syncPageThumbnail();
+    scheduleGateScan();
     if (disableInfiniteScroll) restoreHiddenPagination();
   });
   uiObserver.observe(document.documentElement, {

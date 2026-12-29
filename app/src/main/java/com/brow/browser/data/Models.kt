@@ -296,5 +296,13 @@ data class PopupVideoState(
     val pageUrl: String,
     val headers: Map<String, String> = emptyMap(),
     val startPositionMs: Long = 0L,
-    val notFound: Boolean = false
+    val notFound: Boolean = false,
+    val startExpanded: Boolean = false
 )
+
+data class VideoCompatGateEvent(
+    val pageUrl: String,
+    val domain: String,
+    val reason: String
+)
+

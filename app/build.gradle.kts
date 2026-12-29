@@ -88,8 +88,8 @@ android {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 
-    // Firefox GeckoView engine
-    implementation("org.mozilla.geckoview:geckoview:135.0.20250216192613")
+    // Firefox GeckoView engine (140+ adds Android hardware HEVC/H.265 & updated ExoPlayer HLS)
+    implementation("org.mozilla.geckoview:geckoview:140.0.20250707120347")
 
     // WireGuard native tunnel for Cloudflare WARP
     implementation("com.wireguard.android:tunnel:1.0.20260102")
@@ -122,11 +122,13 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.apache.commons:commons-compress:1.27.1")
 
-    // Media3 ExoPlayer & Transformer (MP4 + HLS + DASH + Playlist Export/Crop)
+    // Media3 ExoPlayer & Transformer (MP4 + MKV + HLS + DASH + SmoothStreaming + Playlist Export/Crop)
     val media3Version = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-smoothstreaming:$media3Version")
+    implementation("androidx.media3:media3-extractor:$media3Version")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-transformer:$media3Version")

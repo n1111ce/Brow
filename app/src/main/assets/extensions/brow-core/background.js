@@ -5,8 +5,18 @@ let adBlockEnabled = true;
 let killSwitchActive = false;
 let vpnConnected = true;
 let disableInfiniteScroll = true;
+let chromeCompatMode = false;
+let desktopMode = false;
+let chromeDomains = [];
+let desktopDomains = [];
 let blockedCount = 0;
 let customBlockedDomains = [];
+
+const CHROME_MOBILE_UA =
+  "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
+const CHROME_DESKTOP_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+const CHROME_SEC_CH_UA = '"Chromium";v="134", "Not:A-Brand";v="24", "Google Chrome";v="134"';
 
 // Track captured request headers and response Content-Types for media downloads & popup player
 const recentHeaders = new Map();
@@ -15,7 +25,91 @@ const seenMedia = new Set();
 const frameLatestMedia = new Map(); // "${tabId}:${frameId}" -> mediaObj
 const tabLatestMedia = new Map();   // tabId -> mediaObj
 const tabRecentMedia = new Map();   // tabId -> Array<mediaObj> (newest first)
+const tabTopUrls = new Map();       // tabId -> top-level main_frame URL
 const globalRecentMedia = [];       // Fallback for Service Worker requests (tabId === -1)
+
+function normalizeDomainHost(rawHost) {
+  return String(rawHost || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^(www\.|m\.|mobile\.)/, "");
+}
+
+function extractNormalizedHost(urlStr) {
+  if (!urlStr || typeof urlStr !== "string") return "";
+  try {
+    return normalizeDomainHost(new URL(urlStr).hostname);
+  } catch (e) {
+    return "";
+  }
+}
+
+function hostMatchesList(host, list) {
+  if (!host || !Array.isArray(list) || list.length === 0) return false;
+  for (let i = 0; i < list.length; i++) {
+    const d = list[i];
+    if (host === d || host.endsWith("." + d)) return true;
+  }
+  return false;
+}
+
+function isChromeExcludedUrl(urlStr) {
+  if (!urlStr) return true;
+  if (urlStr.includes("/cdn-cgi/challenge-platform/")) return true;
+  const host = extractNormalizedHost(urlStr);
+  if (!host) return true;
+  return (
+    host === "mozilla.org" ||
+    host.endsWith(".mozilla.org") ||
+    host === "mozilla.net" ||
+    host.endsWith(".mozilla.net") ||
+    host === "firefox.com" ||
+    host.endsWith(".firefox.com") ||
+    host === "accounts.google.com" ||
+    host.endsWith(".accounts.google.com") ||
+    host === "challenges.cloudflare.com" ||
+    host.endsWith(".challenges.cloudflare.com")
+  );
+}
+
+function resolveChromeHeaderProfile(details) {
+  const reqUrl = (details && details.url) || "";
+  if (isChromeExcludedUrl(reqUrl)) return null;
+
+  const tabId = (details && typeof details.tabId === "number") ? details.tabId : -1;
+  const topUrl =
+    (details && details.type === "main_frame" ? reqUrl : "") ||
+    (tabId >= 0 ? tabTopUrls.get(tabId) : "") ||
+    (details && (details.documentUrl || details.originUrl)) ||
+    reqUrl;
+
+  if (isChromeExcludedUrl(topUrl)) return null;
+
+  const topHost = extractNormalizedHost(topUrl);
+  const reqHost = extractNormalizedHost(reqUrl);
+  const explicitMatch =
+    hostMatchesList(topHost, chromeDomains) || hostMatchesList(reqHost, chromeDomains);
+
+  if (!explicitMatch) {
+    if (!chromeCompatMode) return null;
+    if (
+      topHost === "google.com" ||
+      topHost.endsWith(".google.com") ||
+      topHost === "youtube.com" ||
+      topHost.endsWith(".youtube.com")
+    ) {
+      return null;
+    }
+  }
+
+  const useDesktop = desktopMode || hostMatchesList(topHost, desktopDomains);
+  return {
+    userAgent: useDesktop ? CHROME_DESKTOP_UA : CHROME_MOBILE_UA,
+    secChUa: CHROME_SEC_CH_UA,
+    secChUaMobile: useDesktop ? "?0" : "?1",
+    secChUaPlatform: useDesktop ? '"Windows"' : '"Android"'
+  };
+}
 
 function broadcastContentConfig() {
   contentPorts.forEach((p) => {
@@ -34,6 +128,14 @@ function connectNative() {
         if (typeof msg.adBlockEnabled === "boolean") adBlockEnabled = msg.adBlockEnabled;
         if (typeof msg.killSwitchActive === "boolean") killSwitchActive = msg.killSwitchActive;
         if (typeof msg.vpnConnected === "boolean") vpnConnected = msg.vpnConnected;
+        if (typeof msg.chromeCompatMode === "boolean") chromeCompatMode = msg.chromeCompatMode;
+        if (typeof msg.desktopMode === "boolean") desktopMode = msg.desktopMode;
+        if (Array.isArray(msg.chromeDomains)) {
+          chromeDomains = msg.chromeDomains.map((d) => normalizeDomainHost(d)).filter(Boolean);
+        }
+        if (Array.isArray(msg.desktopDomains)) {
+          desktopDomains = msg.desktopDomains.map((d) => normalizeDomainHost(d)).filter(Boolean);
+        }
         if (typeof msg.disableInfiniteScroll === "boolean") {
           disableInfiniteScroll = msg.disableInfiniteScroll;
           broadcastContentConfig();
@@ -850,6 +952,7 @@ browser.webRequest.onBeforeRequest.addListener(
     if (details.type === "main_frame") {
       seenMedia.clear();
       if (typeof details.tabId === "number" && details.tabId >= 0) {
+        tabTopUrls.set(details.tabId, url);
         tabThumbnails.delete(details.tabId);
         tabLatestMedia.delete(details.tabId);
         tabRecentMedia.delete(details.tabId);
@@ -865,15 +968,48 @@ browser.webRequest.onBeforeRequest.addListener(
   ["blocking"]
 );
 
-// 2. Capture exact browser request headers (Referer, Cookie, User-Agent, Origin, Authorization)
+// 2. Apply Chrome Compatibility headers (User-Agent + Sec-CH-UA Client Hints) when enabled,
+//    then capture exact browser request headers (Referer, Cookie, User-Agent, Origin, Authorization)
 //    and report HLS/DASH right here so headers are guaranteed populated (prevents HTTP 403!)
 browser.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
     const url = details.url || "";
+    let headersModified = false;
+    const reqHeaders = details.requestHeaders ? details.requestHeaders.slice() : [];
+
+    const chromeProfile = resolveChromeHeaderProfile(details);
+    if (chromeProfile && reqHeaders.length > 0) {
+      let hasUa = false;
+      let hasChUa = false;
+      let hasChMobile = false;
+      let hasChPlatform = false;
+      for (let i = 0; i < reqHeaders.length; i++) {
+        const lowerName = reqHeaders[i].name.toLowerCase();
+        if (lowerName === "user-agent") {
+          reqHeaders[i] = { name: reqHeaders[i].name, value: chromeProfile.userAgent };
+          hasUa = true;
+        } else if (lowerName === "sec-ch-ua") {
+          reqHeaders[i] = { name: reqHeaders[i].name, value: chromeProfile.secChUa };
+          hasChUa = true;
+        } else if (lowerName === "sec-ch-ua-mobile") {
+          reqHeaders[i] = { name: reqHeaders[i].name, value: chromeProfile.secChUaMobile };
+          hasChMobile = true;
+        } else if (lowerName === "sec-ch-ua-platform") {
+          reqHeaders[i] = { name: reqHeaders[i].name, value: chromeProfile.secChUaPlatform };
+          hasChPlatform = true;
+        }
+      }
+      if (!hasUa) reqHeaders.push({ name: "User-Agent", value: chromeProfile.userAgent });
+      if (!hasChUa) reqHeaders.push({ name: "Sec-CH-UA", value: chromeProfile.secChUa });
+      if (!hasChMobile) reqHeaders.push({ name: "Sec-CH-UA-Mobile", value: chromeProfile.secChUaMobile });
+      if (!hasChPlatform) reqHeaders.push({ name: "Sec-CH-UA-Platform", value: chromeProfile.secChUaPlatform });
+      headersModified = true;
+    }
+
     const kind = classifyMediaUrl(url, "");
     if (kind || details.type === "media" || details.type === "xmlhttprequest" || details.type === "other") {
       const captured = {};
-      for (const h of details.requestHeaders || []) {
+      for (const h of reqHeaders) {
         const name = h.name.toLowerCase();
         if (
           name === "referer" ||
@@ -912,10 +1048,10 @@ browser.webRequest.onBeforeSendHeaders.addListener(
         );
       }
     }
-    return {};
+    return headersModified ? { requestHeaders: reqHeaders } : {};
   },
   { urls: ["<all_urls>"] },
-  ["requestHeaders"]
+  ["blocking", "requestHeaders"]
 );
 
 // 3. Detect media from HTTP response headers (Content-Type, Content-Length & Content-Range)
@@ -1107,6 +1243,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   } else if (msg.type === "popupVideoRequest") {
     const directUrl = (msg.url && (msg.url.startsWith("http://") || msg.url.startsWith("https://"))) ? msg.url : "";
     const startMs = typeof msg.startPositionMs === "number" ? msg.startPositionMs : 0;
+    const startExpanded = !!msg.startExpanded;
     if (directUrl) {
       const ct = recentContentTypes.get(directUrl) || "";
       const kind = classifyMediaUrl(directUrl, ct) || "VIDEO";
@@ -1118,7 +1255,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         pageUrl: msg.pageUrl || senderUrl || hdrs.Referer || "",
         headers: hdrs,
         title: msg.title || "Video",
-        startPositionMs: startMs
+        startPositionMs: startMs,
+        startExpanded: startExpanded
       });
     } else {
       const matched = resolveBestStreamForVideo(tabId, frameId, msg);
@@ -1130,7 +1268,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
           pageUrl: matched.pageUrl || msg.pageUrl || senderUrl || "",
           headers: matched.headers || {},
           title: msg.title || "Video",
-          startPositionMs: startMs
+          startPositionMs: startMs,
+          startExpanded: startExpanded
         });
       } else {
         postToNative({
@@ -1138,6 +1277,14 @@ browser.runtime.onMessage.addListener((msg, sender) => {
           title: msg.title || "Video"
         });
       }
+    }
+  } else if (msg.type === "externalPlayerGateDetected") {
+    if (isActiveTab) {
+      postToNative({
+        type: "externalPlayerGateDetected",
+        pageUrl: msg.pageUrl || (tabId >= 0 ? tabTopUrls.get(tabId) : "") || senderUrl || "",
+        reason: msg.reason || "Site requested another app or video player"
+      });
     }
   } else if (msg.type === "pageVideoPlaying") {
     postToNative({ type: "pageVideoPlaying" });
