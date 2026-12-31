@@ -107,8 +107,8 @@ class GeckoEngineManager(
     private val _pageUrlSyncFlow = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 8)
     val pageUrlSyncFlow: SharedFlow<Pair<String, String>> = _pageUrlSyncFlow.asSharedFlow()
 
-    private val _pageFullscreenFlow = MutableSharedFlow<Boolean>(extraBufferCapacity = 4)
-    val pageFullscreenFlow: SharedFlow<Boolean> = _pageFullscreenFlow.asSharedFlow()
+    private val _pageFullscreenFlow = MutableSharedFlow<Pair<Boolean, String>>(extraBufferCapacity = 4)
+    val pageFullscreenFlow: SharedFlow<Pair<Boolean, String>> = _pageFullscreenFlow.asSharedFlow()
 
     private val _activeWebPrompt = MutableStateFlow<WebPromptRequest?>(null)
     val activeWebPrompt: StateFlow<WebPromptRequest?> = _activeWebPrompt.asStateFlow()
@@ -562,7 +562,9 @@ class GeckoEngineManager(
                 }
             }
             "pageFullscreenChange" -> {
-                _pageFullscreenFlow.tryEmit(json.optBoolean("fullScreen", false))
+                _pageFullscreenFlow.tryEmit(
+                    json.optBoolean("fullScreen", false) to json.optString("pageUrl", "")
+                )
             }
             "popupVideoPlayer" -> {
                 val url = json.optString("url", "")

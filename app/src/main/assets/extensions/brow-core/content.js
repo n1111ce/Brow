@@ -1790,7 +1790,11 @@
     setInterval(syncTopUrl, 600);
   }
 
-  let lastReportedFullscreen = false;
+  // Only top-frame tracks explicit CSS pseudo-fullscreen fallbacks (e.g. Video.js/JWPlayer/Plyr).
+  // Real DOM fullscreen (including inside nested iframes) is handled natively per-tab by GeckoView ContentDelegate.onFullScreen.
+  let lastReportedCssFullscreen = false;
+  let suppressCssFullscreenUntilCleared = false;
+
   const detectCssVideoFullscreen = () => {
     if (window !== window.top) return false;
     try {
@@ -1798,61 +1802,81 @@
       const vh = window.innerHeight || document.documentElement.clientHeight || 0;
       if (vw < 200 || vh < 200) return false;
       const knownFsEl = document.querySelector(
-        ".vjs-fullscreen, .jw-flag-fullscreen, .plyr--fullscreen-fallback, .fp-fullscreen, [data-fullscreen='true']"
+        ".vjs-fullscreen, .jw-flag-fullscreen, .plyr--fullscreen-fallback, .fp-fullscreen"
       );
       if (knownFsEl) {
         const r = knownFsEl.getBoundingClientRect();
         if (r.width >= vw * 0.9 && r.height >= vh * 0.85) return true;
-      }
-      const videos = document.querySelectorAll("video");
-      for (let i = 0; i < videos.length; i++) {
-        const v = videos[i];
-        const vr = v.getBoundingClientRect();
-        if (vr.width < vw * 0.88 || vr.height < vh * 0.82) continue;
-        // Walk up to check if the video or its player wrapper is fixed full-viewport
-        let el = v;
-        for (let depth = 0; el && depth < 6; depth++) {
-          const cs = getComputedStyle(el);
-          if (cs && cs.position === "fixed") {
-            const er = el.getBoundingClientRect();
-            const z = parseInt(cs.zIndex || "0", 10);
-            if (er.width >= vw * 0.92 && er.height >= vh * 0.88 && (isNaN(z) || z >= 10)) {
-              return true;
-            }
-          }
-          el = el.parentElement;
-        }
       }
     } catch (e) {}
     return false;
   };
 
   const syncFullscreenState = () => {
+    if (window !== window.top) return;
     try {
       const domFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
-      const cssFs = domFs ? false : detectCssVideoFullscreen();
-      const nextFs = domFs || cssFs;
-      if (nextFs !== lastReportedFullscreen) {
-        lastReportedFullscreen = nextFs;
+      const rawCssFs = domFs ? false : detectCssVideoFullscreen();
+      if (!rawCssFs) {
+        suppressCssFullscreenUntilCleared = false;
+      }
+      const nextCssFs = !domFs && rawCssFs && !suppressCssFullscreenUntilCleared;
+      if (nextCssFs !== lastReportedCssFullscreen) {
+        lastReportedCssFullscreen = nextCssFs;
         browser.runtime.sendMessage({
           type: "pageFullscreenChange",
-          fullScreen: nextFs
+          fullScreen: nextCssFs,
+          pageUrl: location.href || ""
         });
       }
     } catch (e) {}
   };
 
-  document.addEventListener("fullscreenchange", syncFullscreenState, true);
-  document.addEventListener("webkitfullscreenchange", syncFullscreenState, true);
   if (window === window.top) {
+    document.addEventListener("fullscreenchange", () => {
+      const domFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      if (!domFs) {
+        suppressCssFullscreenUntilCleared = true;
+        if (lastReportedCssFullscreen) {
+          lastReportedCssFullscreen = false;
+        }
+        try {
+          browser.runtime.sendMessage({
+            type: "pageFullscreenChange",
+            fullScreen: false,
+            pageUrl: location.href || ""
+          });
+        } catch (e) {}
+      }
+    }, true);
+    document.addEventListener("webkitfullscreenchange", () => {
+      const domFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      if (!domFs) {
+        suppressCssFullscreenUntilCleared = true;
+        if (lastReportedCssFullscreen) {
+          lastReportedCssFullscreen = false;
+        }
+        try {
+          browser.runtime.sendMessage({
+            type: "pageFullscreenChange",
+            fullScreen: false,
+            pageUrl: location.href || ""
+          });
+        } catch (e) {}
+      }
+    }, true);
     setInterval(syncFullscreenState, 650);
   }
   window.addEventListener("pagehide", () => {
     stopTrimPreview(true);
-    if (lastReportedFullscreen) {
-      lastReportedFullscreen = false;
+    if (window === window.top && lastReportedCssFullscreen) {
+      lastReportedCssFullscreen = false;
       try {
-        browser.runtime.sendMessage({ type: "pageFullscreenChange", fullScreen: false });
+        browser.runtime.sendMessage({
+          type: "pageFullscreenChange",
+          fullScreen: false,
+          pageUrl: location.href || ""
+        });
       } catch (e) {}
     }
   });
@@ -1921,7 +1945,8 @@
             document.webkitExitFullscreen();
           }
         } catch (e) {}
-        lastReportedFullscreen = false;
+        lastReportedCssFullscreen = false;
+        suppressCssFullscreenUntilCleared = true;
       } else if (msg.type === "clearSessionCache") {
         try {
           if (window.sessionStorage) window.sessionStorage.clear();

@@ -1502,10 +1502,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       url: msg.url,
       title: msg.title || ""
     });
-  } else if (msg.type === "pageFullscreenChange" && isActiveTab) {
+  } else if (msg.type === "pageFullscreenChange" && isTopFrame && isActiveTab) {
     postToNative({
       type: "pageFullscreenChange",
-      fullScreen: !!msg.fullScreen
+      fullScreen: !!msg.fullScreen,
+      pageUrl: msg.pageUrl || senderUrl || ""
     });
   } else if (msg.type === "pageThumbnail" && msg.url && tabId >= 0) {
     // Always accept the newest valid thumbnail so stale/failed placeholders are replaced immediately

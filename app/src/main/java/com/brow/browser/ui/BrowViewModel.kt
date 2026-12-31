@@ -253,8 +253,16 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     private val _isAppInBackground = MutableStateFlow(false)
     val isAppInBackground: StateFlow<Boolean> = _isAppInBackground.asStateFlow()
 
+    private var _nativeFullscreen: Boolean = false
+    private var _cssFullscreen: Boolean = false
     private val _isFullscreen = MutableStateFlow(false)
     val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
+
+    private fun clearFullscreenState() {
+        _nativeFullscreen = false
+        _cssFullscreen = false
+        _isFullscreen.value = false
+    }
 
     private var popupDismissJob: kotlinx.coroutines.Job? = null
     private var videoCompatDismissJob: kotlinx.coroutines.Job? = null
@@ -426,11 +434,22 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Universal fullscreen sync (backup for DOM fullscreen inside iframes & CSS pseudo-fullscreen players)
+        // CSS pseudo-fullscreen fallback (only for explicit player fallback classes on the active tab's top frame)
         viewModelScope.launch {
-            geckoEngine.pageFullscreenFlow.collect { fullScreen ->
-                if (!_showDashboard.value && _activeTabId.value != null) {
-                    _isFullscreen.value = fullScreen
+            geckoEngine.pageFullscreenFlow.collect { (fullScreen, pageUrl) ->
+                if (!fullScreen) {
+                    _cssFullscreen = false
+                    _isFullscreen.value = _nativeFullscreen
+                } else if (!_showDashboard.value && _activeTabId.value != null) {
+                    val activeUrl = getActiveTab()?.url.orEmpty()
+                    val matchesActiveTab = pageUrl.isBlank() ||
+                        activeUrl.isBlank() ||
+                        pageUrl == activeUrl ||
+                        pageUrl.substringBefore("#") == activeUrl.substringBefore("#")
+                    if (matchesActiveTab) {
+                        _cssFullscreen = true
+                        _isFullscreen.value = true
+                    }
                 }
             }
         }
@@ -443,7 +462,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                     if (_isFullscreen.value) {
                         getActiveSession()?.exitFullScreen()
                         geckoEngine.exitPageFullscreen()
-                        _isFullscreen.value = false
+                        clearFullscreenState()
                     }
                     geckoEngine.pauseAndMuteAllMedia()
                     wasLocked = true
@@ -1276,7 +1295,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     fun showHomeDashboard() {
         if (_isFullscreen.value) {
             getActiveSession()?.exitFullScreen()
-            _isFullscreen.value = false
+            geckoEngine.exitPageFullscreen()
+            clearFullscreenState()
         }
         if (!_allowBackgroundVideo.value) {
             geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)
@@ -1498,7 +1518,8 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTab(tabId: String) {
         if (_isFullscreen.value) {
             getActiveSession()?.exitFullScreen()
-            _isFullscreen.value = false
+            geckoEngine.exitPageFullscreen()
+            clearFullscreenState()
         }
         if (!_allowBackgroundVideo.value && _activeTabId.value != null && _activeTabId.value != tabId) {
             geckoEngine.pauseAllMediaWithoutMuting(deactivateSessions = false)
@@ -1520,7 +1541,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeTab(tabId: String) {
         if (_activeTabId.value == tabId && _isFullscreen.value) {
-            _isFullscreen.value = false
+            clearFullscreenState()
         }
         val parentId = tabParentMap.remove(tabId)
         geckoEngine.closeSession(tabId)
@@ -1541,7 +1562,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     fun closeAllTabsForSite(domain: String) {
         val toClose = _tabs.value.filter { it.siteDomain == domain }.map { it.id }
         if (_activeTabId.value in toClose && _isFullscreen.value) {
-            _isFullscreen.value = false
+            clearFullscreenState()
         }
         toClose.forEach { geckoEngine.closeSession(it) }
         _tabs.update { list -> list.filterNot { it.siteDomain == domain } }
@@ -1561,7 +1582,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         if (_isFullscreen.value) {
             getActiveSession()?.exitFullScreen()
             geckoEngine.exitPageFullscreen()
-            _isFullscreen.value = false
+            clearFullscreenState()
             return true
         }
         if (_showDashboard.value) return false
@@ -2022,6 +2043,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             },
             onFullScreenChange = { fullScreen ->
                 if (_activeTabId.value == tabId) {
+                    _nativeFullscreen = fullScreen
+                    if (!fullScreen) {
+                        // Exiting native DOM fullscreen must always restore the browser top bar cleanly
+                        _cssFullscreen = false
+                    }
                     _isFullscreen.value = fullScreen
                 }
             }
