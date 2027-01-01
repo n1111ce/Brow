@@ -2,6 +2,10 @@ package com.brow.browser.vpn
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
 import com.wireguard.android.backend.BackendException
@@ -25,6 +29,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedReader
 import java.io.StringReader
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -42,10 +47,8 @@ class WarpVpnManager(private val context: Context) {
     private val registration = WarpRegistration(context)
     private val prefs = context.getSharedPreferences("brow_vpn_settings", Context.MODE_PRIVATE)
     private val backend: GoBackend by lazy { GoBackend(context.applicationContext) }
-    private val traceHttp = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .build()
+    private val connectivityManager =
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     private val _state = MutableStateFlow(
         VpnUiState(
@@ -60,29 +63,148 @@ class WarpVpnManager(private val context: Context) {
     @Volatile
     private var isVerifyingHandshake = false
 
+    @Volatile
+    private var internalTunnelUp = false
+
+    private val activeSystemVpnNetworks = Collections.synchronizedSet(mutableSetOf<Network>())
     private var connectJob: Job? = null
+    private var externalTraceJob: Job? = null
 
     private val tunnel = object : Tunnel {
         override fun getName(): String = "brow_warp"
         override fun onStateChange(newState: Tunnel.State) {
+            internalTunnelUp = (newState == Tunnel.State.UP)
             if (newState == Tunnel.State.DOWN && !isVerifyingHandshake) {
-                _state.update { current ->
-                    current.copy(
-                        status = VpnStatus.DISCONNECTED,
-                        statusMessage = "Tap to encrypt traffic",
-                        exitIp = null,
-                        exitCountry = null,
-                        exitColo = null,
-                        warpActive = false,
-                        connectProgress = null,
-                        elapsedSeconds = 0
-                    )
+                if (hasActiveExternalSystemVpn()) {
+                    markExternalVpnConnected()
+                } else {
+                    _state.update { current ->
+                        current.copy(
+                            status = VpnStatus.DISCONNECTED,
+                            isExternalVpn = false,
+                            statusMessage = "Tap to encrypt traffic",
+                            exitIp = null,
+                            exitCountry = null,
+                            exitColo = null,
+                            warpActive = false,
+                            connectProgress = null,
+                            elapsedSeconds = 0
+                        )
+                    }
                 }
             }
         }
     }
 
-    fun prepareVpnIntent(): Intent? = GoBackend.VpnService.prepare(context)
+    private val vpnNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            activeSystemVpnNetworks.add(network)
+            syncExternalVpnState()
+        }
+
+        override fun onLost(network: Network) {
+            activeSystemVpnNetworks.remove(network)
+            syncExternalVpnState()
+        }
+    }
+
+    init {
+        registerExternalVpnMonitor()
+    }
+
+    private fun registerExternalVpnMonitor() {
+        val cm = connectivityManager ?: return
+        try {
+            // Seed with any already-active system VPN (e.g., 1.1.1.1 app already connected before Brow launched)
+            @Suppress("DEPRECATION")
+            cm.allNetworks.forEach { net ->
+                val caps = cm.getNetworkCapabilities(net)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                    activeSystemVpnNetworks.add(net)
+                }
+            }
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            cm.registerNetworkCallback(request, vpnNetworkCallback)
+            syncExternalVpnState()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hasActiveExternalSystemVpn(): Boolean {
+        if (internalTunnelUp || isVerifyingHandshake) return false
+        if (activeSystemVpnNetworks.isNotEmpty()) return true
+        val cm = connectivityManager ?: return false
+        return try {
+            val activeNet = cm.activeNetwork
+            val caps = activeNet?.let { cm.getNetworkCapabilities(it) }
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun syncExternalVpnState() {
+        if (internalTunnelUp || isVerifyingHandshake) return
+        if (hasActiveExternalSystemVpn()) {
+            markExternalVpnConnected()
+        } else if (_state.value.isExternalVpn) {
+            externalTraceJob?.cancel()
+            externalTraceJob = null
+            _state.update { current ->
+                current.copy(
+                    status = VpnStatus.DISCONNECTED,
+                    isExternalVpn = false,
+                    endpoint = registration.getSavedProfile()?.endpoint ?: WarpRegistration.DEFAULT_WARP_ENDPOINT,
+                    statusMessage = "Tap to encrypt traffic",
+                    exitIp = null,
+                    exitCountry = null,
+                    exitColo = null,
+                    warpActive = false,
+                    connectProgress = null,
+                    elapsedSeconds = 0
+                )
+            }
+        }
+    }
+
+    private fun markExternalVpnConnected() {
+        val alreadyExternal = _state.value.isExternalVpn && _state.value.status == VpnStatus.CONNECTED
+        if (!alreadyExternal) {
+            _state.update { current ->
+                current.copy(
+                    status = VpnStatus.CONNECTED,
+                    isExternalVpn = true,
+                    endpoint = "System VPN",
+                    statusMessage = "Protected via System VPN",
+                    connectProgress = null,
+                    elapsedSeconds = 0
+                )
+            }
+            externalTraceJob?.cancel()
+            externalTraceJob = scope.launch {
+                val trace = fetchTraceOnce(requireWarpFlag = false)
+                if (trace != null && _state.value.isExternalVpn && !internalTunnelUp) {
+                    _state.update { current ->
+                        current.copy(
+                            exitIp = trace.ip,
+                            exitCountry = trace.countryLabel,
+                            exitColo = trace.colo,
+                            warpActive = trace.warpActive,
+                            statusMessage = "System VPN · ${trace.summary}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun prepareVpnIntent(): Intent? {
+        if (hasActiveExternalSystemVpn()) return null
+        return GoBackend.VpnService.prepare(context)
+    }
 
     fun isConnected(): Boolean = _state.value.status == VpnStatus.CONNECTED
 
@@ -117,6 +239,10 @@ class WarpVpnManager(private val context: Context) {
     }
 
     fun connect() {
+        if (hasActiveExternalSystemVpn()) {
+            markExternalVpnConnected()
+            return
+        }
         val currentStatus = _state.value.status
         if (connectJob?.isActive == true || currentStatus == VpnStatus.CONNECTING || currentStatus == VpnStatus.REGISTERING) return
 
@@ -134,6 +260,7 @@ class WarpVpnManager(private val context: Context) {
                 _state.update {
                     it.copy(
                         status = VpnStatus.REGISTERING,
+                        isExternalVpn = false,
                         connectProgress = 0.10f,
                         elapsedSeconds = 0,
                         statusMessage = "Preparing secure profile…"
@@ -145,6 +272,7 @@ class WarpVpnManager(private val context: Context) {
                     _state.update {
                         it.copy(
                             status = VpnStatus.ERROR,
+                            isExternalVpn = false,
                             connectProgress = null,
                             elapsedSeconds = 0,
                             statusMessage = "Profile unavailable · ${err.message ?: "Check connection"}"
@@ -153,7 +281,7 @@ class WarpVpnManager(private val context: Context) {
                     return@launch
                 }
 
-                // Build ordered candidate endpoints (saved endpoint first, then official WARP multi-port fallbacks)
+                // Build ordered candidate endpoints (saved working endpoint first, then standard + non-VPN alternate WARP ports)
                 val endpointsToTry = if (profile.customConfig != null) {
                     listOf(profile.endpoint)
                 } else {
@@ -162,18 +290,20 @@ class WarpVpnManager(private val context: Context) {
 
                 val totalEndpoints = endpointsToTry.size.coerceAtLeast(1)
                 var lastErrorMsg = "UDP blocked or unreachable on this network"
+                var sawAnyRx = false
                 for ((idx, endpoint) in endpointsToTry.withIndex()) {
                     val portLabel = endpoint.substringAfterLast(":", endpoint)
-                    val epStartProgress = 0.20f + (idx.toFloat() / totalEndpoints) * 0.72f
-                    val epSpan = 0.72f / totalEndpoints
+                    val epStartProgress = 0.18f + (idx.toFloat() / totalEndpoints) * 0.76f
+                    val epSpan = 0.76f / totalEndpoints
 
                     _state.update {
                         it.copy(
                             status = VpnStatus.CONNECTING,
+                            isExternalVpn = false,
                             endpoint = endpoint,
                             isCustomConfig = profile.customConfig != null,
                             connectProgress = epStartProgress,
-                            statusMessage = "Opening tunnel on port $portLabel (${idx + 1}/$totalEndpoints)…"
+                            statusMessage = "Opening tunnel on :$portLabel (${idx + 1}/$totalEndpoints)…"
                         )
                     }
 
@@ -202,15 +332,21 @@ class WarpVpnManager(private val context: Context) {
                             onProbeUpdate = { attempt, totalProbes, note ->
                                 val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
                                 val tx = try { backend.getStatistics(tunnel).totalTx() } catch (_: Exception) { 0L }
+                                if (rx > 0L) sawAnyRx = true
                                 val frac = (epStartProgress + epSpan * (attempt.toFloat() / totalProbes.toFloat())).coerceAtMost(0.96f)
                                 val trafficLabel = if (rx > 0) "${rx} B in" else "${tx} B sent"
                                 val detail = if (note != null) " · $note" else ""
                                 _state.update {
                                     it.copy(
                                         connectProgress = frac,
-                                        statusMessage = "Verifying route on :$portLabel ($attempt/$totalProbes · $trafficLabel)$detail"
+                                        statusMessage = "Testing :$portLabel ($attempt/$totalProbes · $trafficLabel)$detail"
                                     )
                                 }
+                            },
+                            hasReceivedBytes = {
+                                val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
+                                if (rx > 0L) sawAnyRx = true
+                                rx > 0L
                             }
                         )
                         if (trace != null) {
@@ -220,6 +356,7 @@ class WarpVpnManager(private val context: Context) {
                             _state.update {
                                 it.copy(
                                     status = VpnStatus.CONNECTED,
+                                    isExternalVpn = false,
                                     endpoint = endpoint,
                                     exitIp = trace.ip,
                                     exitCountry = trace.countryLabel,
@@ -233,7 +370,8 @@ class WarpVpnManager(private val context: Context) {
                             return@launch
                         } else {
                             val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
-                            lastErrorMsg = if (rx == 0L) "No response on port $portLabel" else "Route unverified on port $portLabel"
+                            if (rx > 0L) sawAnyRx = true
+                            lastErrorMsg = if (rx == 0L) "No response on :$portLabel" else "Route unverified on :$portLabel"
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -241,6 +379,7 @@ class WarpVpnManager(private val context: Context) {
                         _state.update {
                             it.copy(
                                 status = VpnStatus.ERROR,
+                                isExternalVpn = false,
                                 connectProgress = null,
                                 elapsedSeconds = 0,
                                 statusMessage = "Config error: ${e.section}.${e.location} (${e.reason})"
@@ -251,6 +390,7 @@ class WarpVpnManager(private val context: Context) {
                         _state.update {
                             it.copy(
                                 status = VpnStatus.ERROR,
+                                isExternalVpn = false,
                                 connectProgress = null,
                                 elapsedSeconds = 0,
                                 statusMessage = "VPN backend error: ${e.reason}"
@@ -267,12 +407,18 @@ class WarpVpnManager(private val context: Context) {
                     backend.setState(tunnel, Tunnel.State.DOWN, null)
                 } catch (_: Exception) {
                 }
+                val finalMessage = if (!sawAnyRx && profile.customConfig == null) {
+                    "WireGuard UDP blocked on this Wi-Fi · Use 1.1.1.1 app (auto-detected)"
+                } else {
+                    "Could not connect · $lastErrorMsg"
+                }
                 _state.update {
                     it.copy(
                         status = VpnStatus.ERROR,
+                        isExternalVpn = false,
                         connectProgress = null,
                         elapsedSeconds = 0,
-                        statusMessage = "Could not connect · $lastErrorMsg"
+                        statusMessage = finalMessage
                     )
                 }
             } catch (_: CancellationException) {
@@ -280,78 +426,100 @@ class WarpVpnManager(private val context: Context) {
             } finally {
                 tickerJob.cancel()
                 isVerifyingHandshake = false
+                if (!internalTunnelUp && hasActiveExternalSystemVpn()) {
+                    markExternalVpnConnected()
+                }
             }
         }
     }
 
     private suspend fun verifyTunnelDnsAndTrace(
         requireWarpFlag: Boolean,
-        onProbeUpdate: (attempt: Int, total: Int, note: String?) -> Unit
+        onProbeUpdate: (attempt: Int, total: Int, note: String?) -> Unit,
+        hasReceivedBytes: () -> Boolean
     ): TraceInfo? {
         // Give Android's VpnService route table time to bind to our UID, then verify
-        // real DNS + HTTPS + warp=on using a fresh non-pooled client
+        // real DNS + HTTPS + warp=on using a fresh non-pooled client with tight timeouts.
         val freshHttp = OkHttpClient.Builder()
             .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
             .build()
 
-        val delaysMs = longArrayOf(800L, 1000L, 1200L, 1500L)
+        val delaysMs = longArrayOf(600L, 800L, 1000L, 1200L)
         val total = delaysMs.size
         var lastNote: String? = null
         for ((index, waitMs) in delaysMs.withIndex()) {
             onProbeUpdate(index + 1, total, lastNote)
             delay(waitMs)
-            try {
-                val req = Request.Builder()
-                    .url("https://www.cloudflare.com/cdn-cgi/trace")
-                    .header("User-Agent", "Brow-Android")
-                    .header("Connection", "close")
-                    .build()
-                freshHttp.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string() ?: ""
-                        val kv = body.lineSequence()
-                            .mapNotNull { line ->
-                                val idx = line.indexOf('=')
-                                if (idx > 0) line.substring(0, idx) to line.substring(idx + 1).trim() else null
-                            }.toMap()
-                        val ip = kv["ip"]
-                        val locCode = kv["loc"]?.uppercase(Locale.US)
-                        val colo = kv["colo"]
-                        val warpFlag = kv["warp"]?.equals("on", ignoreCase = true) == true ||
-                            kv["warp"]?.equals("plus", ignoreCase = true) == true
-
-                        // CRITICAL: Never accept warp=off (ISP IP bypass) as Connected!
-                        if (requireWarpFlag && !warpFlag) {
-                            lastNote = "direct route"
-                            return@use
-                        }
-
-                        val countryLabel = if (!locCode.isNullOrBlank() && locCode.length == 2) {
-                            val flag = countryCodeToFlag(locCode)
-                            val name = Locale("", locCode).getDisplayCountry(Locale.ENGLISH).ifBlank { locCode }
-                            "$flag $name"
-                        } else {
-                            "Encrypted"
-                        }
-                        val summary = buildString {
-                            append(countryLabel)
-                            if (!colo.isNullOrBlank()) append(" · $colo")
-                            if (!ip.isNullOrBlank()) append(" · $ip")
-                        }
-                        return TraceInfo(ip, countryLabel, colo, warpFlag, summary)
-                    } else {
-                        lastNote = "HTTP ${resp.code}"
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastNote = "retrying"
+            val result = executeTraceRequest(freshHttp, requireWarpFlag)
+            if (result.first != null) return result.first
+            lastNote = result.second
+            // Fast-fail: if 0 bytes received after 2 probes (~2.5–4s), this UDP port is blocked by firewall
+            if (index >= 1 && !hasReceivedBytes()) {
+                return null
             }
         }
         return null
+    }
+
+    private fun fetchTraceOnce(requireWarpFlag: Boolean): TraceInfo? {
+        val freshHttp = OkHttpClient.Builder()
+            .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+        return executeTraceRequest(freshHttp, requireWarpFlag).first
+    }
+
+    private fun executeTraceRequest(client: OkHttpClient, requireWarpFlag: Boolean): Pair<TraceInfo?, String?> {
+        return try {
+            val req = Request.Builder()
+                .url("https://www.cloudflare.com/cdn-cgi/trace")
+                .header("User-Agent", "Brow-Android")
+                .header("Connection", "close")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string() ?: ""
+                    val kv = body.lineSequence()
+                        .mapNotNull { line ->
+                            val idx = line.indexOf('=')
+                            if (idx > 0) line.substring(0, idx) to line.substring(idx + 1).trim() else null
+                        }.toMap()
+                    val ip = kv["ip"]
+                    val locCode = kv["loc"]?.uppercase(Locale.US)
+                    val colo = kv["colo"]
+                    val warpFlag = kv["warp"]?.equals("on", ignoreCase = true) == true ||
+                        kv["warp"]?.equals("plus", ignoreCase = true) == true
+
+                    // CRITICAL: Never accept warp=off (ISP IP bypass) when verifying Brow's own WARP tunnel!
+                    if (requireWarpFlag && !warpFlag) {
+                        return null to "direct route"
+                    }
+
+                    val countryLabel = if (!locCode.isNullOrBlank() && locCode.length == 2) {
+                        val flag = countryCodeToFlag(locCode)
+                        val name = Locale("", locCode).getDisplayCountry(Locale.ENGLISH).ifBlank { locCode }
+                        "$flag $name"
+                    } else {
+                        "Encrypted"
+                    }
+                    val summary = buildString {
+                        append(countryLabel)
+                        if (!colo.isNullOrBlank()) append(" · $colo")
+                        if (!ip.isNullOrBlank()) append(" · $ip")
+                    }
+                    TraceInfo(ip, countryLabel, colo, warpFlag, summary) to null
+                } else {
+                    null to "HTTP ${resp.code}"
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null to "retrying"
+        }
     }
 
     fun disconnect() {
@@ -362,17 +530,22 @@ class WarpVpnManager(private val context: Context) {
                 backend.setState(tunnel, Tunnel.State.DOWN, null)
             } catch (_: Exception) {
             }
-            _state.update {
-                it.copy(
-                    status = VpnStatus.DISCONNECTED,
-                    statusMessage = "Tap to encrypt traffic",
-                    exitIp = null,
-                    exitCountry = null,
-                    exitColo = null,
-                    warpActive = false,
-                    connectProgress = null,
-                    elapsedSeconds = 0
-                )
+            if (hasActiveExternalSystemVpn()) {
+                markExternalVpnConnected()
+            } else {
+                _state.update {
+                    it.copy(
+                        status = VpnStatus.DISCONNECTED,
+                        isExternalVpn = false,
+                        statusMessage = "Tap to encrypt traffic",
+                        exitIp = null,
+                        exitCountry = null,
+                        exitColo = null,
+                        warpActive = false,
+                        connectProgress = null,
+                        elapsedSeconds = 0
+                    )
+                }
             }
         }
     }

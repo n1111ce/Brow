@@ -214,10 +214,21 @@ class WarpRegistration(context: Context) {
         const val DEFAULT_WARP_PUBKEY = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
         const val DEFAULT_WARP_ENDPOINT = "engage.cloudflareclient.com:2408"
         val FALLBACK_ENDPOINTS = listOf(
+            // Standard WARP port first
             "162.159.192.1:2408",
+            // Non-VPN alternate Cloudflare WARP ports across multiple Anycast ranges
+            // (often open on restrictive Wi-Fi firewalls that block 2408/500/4500/1701)
+            "162.159.192.1:854",
+            "162.159.193.10:894",
+            "162.159.195.1:908",
+            "162.159.195.2:2506",
+            "188.114.96.3:4198",
+            "188.114.97.7:7156",
+            "162.159.193.5:8854",
+            "162.159.192.8:1074",
+            // Classic IPsec/L2TP fallback ports
             "162.159.192.1:500",
             "162.159.192.1:4500",
-            "162.159.193.10:2408",
             "162.159.193.10:1701"
         )
     }

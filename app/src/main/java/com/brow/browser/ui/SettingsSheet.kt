@@ -390,6 +390,9 @@ fun SettingsSheet(
                                     Text(
                                         text = when {
                                             isVpnBusy -> "Connecting… ${vpnState.elapsedSeconds}s"
+                                            vpnState.isExternalVpn && vpnState.exitIp != null ->
+                                                "System VPN · ${vpnState.exitCountry ?: "Encrypted"} · ${vpnState.exitIp}"
+                                            vpnState.isExternalVpn -> "Protected via System VPN"
                                             vpnState.status == VpnStatus.CONNECTED && vpnState.exitIp != null ->
                                                 "${vpnState.exitCountry ?: "Encrypted"} · ${vpnState.exitIp}"
                                             vpnState.status == VpnStatus.CONNECTED -> "Encrypted · Active"
@@ -404,6 +407,7 @@ fun SettingsSheet(
                                 }
                                 Switch(
                                     checked = isVpnOn,
+                                    enabled = !vpnState.isExternalVpn,
                                     onCheckedChange = { enable -> if (enable) onConnectVpn() else onDisconnectVpn() },
                                     colors = browSwitchColors()
                                 )
