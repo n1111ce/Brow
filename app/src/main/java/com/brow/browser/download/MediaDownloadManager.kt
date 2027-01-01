@@ -2079,6 +2079,32 @@ class MediaDownloadManager(
         }
     }
 
+    private fun splitAndSanitizeFileName(rawName: String, mimeType: String): Pair<String, String> {
+        val defaultExt = when {
+            mimeType.contains("webm", ignoreCase = true) -> ".webm"
+            mimeType.contains("matroska", ignoreCase = true) || mimeType.contains("mkv", ignoreCase = true) -> ".mkv"
+            mimeType.contains("mpeg", ignoreCase = true) && !mimeType.contains("mp4", ignoreCase = true) -> ".ts"
+            else -> ".mp4"
+        }
+        val cleaned = rawName
+            .replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim('.')
+        val dotIdx = cleaned.lastIndexOf('.')
+        val hasValidExt = dotIdx > 0 && dotIdx < cleaned.length - 1 && (cleaned.length - dotIdx) <= 6
+        val rawBase = if (hasValidExt) cleaned.substring(0, dotIdx) else cleaned
+        val ext = if (hasValidExt) cleaned.substring(dotIdx).lowercase(java.util.Locale.US) else defaultExt
+        val safeBase = rawBase
+            .trim()
+            .trim('.')
+            .take(80)
+            .trim()
+            .trim('.')
+            .ifBlank { "video" }
+        return safeBase to ext
+    }
+
     private fun writeToMovies(
         fileName: String,
         mimeType: String,
@@ -2088,27 +2114,52 @@ class MediaDownloadManager(
         val cleanSub = sanitizePlaylistFolder(subfolder)
         val relDir = if (cleanSub != null) "${Environment.DIRECTORY_MOVIES}/Brow/$cleanSub" else "${Environment.DIRECTORY_MOVIES}/Brow"
         val displayDir = if (cleanSub != null) "Movies/Brow/$cleanSub" else "Movies/Brow"
+        val (safeBase, safeExt) = splitAndSanitizeFileName(fileName, mimeType)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
             val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("MediaStore insert failed")
+            val uniqueTag = "${System.currentTimeMillis()}_${(100..999).random()}"
+            val candidates = listOf(
+                "$safeBase$safeExt",
+                "${safeBase.take(60)}_$uniqueTag$safeExt",
+                "video_$uniqueTag$safeExt"
+            )
+            var uri: Uri? = null
+            var resolvedName = candidates.first()
+            var lastInsertError: Exception? = null
+
+            for (candidateName in candidates) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, candidateName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                try {
+                    val inserted = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                    if (inserted != null) {
+                        uri = inserted
+                        resolvedName = candidateName
+                        break
+                    }
+                } catch (e: Exception) {
+                    lastInsertError = e
+                }
+            }
+
+            val finalUri = uri ?: throw (lastInsertError ?: IllegalStateException("MediaStore insert failed"))
             try {
-                resolver.openOutputStream(uri)?.use { out ->
+                resolver.openOutputStream(finalUri)?.use { out ->
                     writer(out)
                 } ?: throw IllegalStateException("Cannot open MediaStore output stream")
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                return "$displayDir/$fileName" to uri.toString()
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(finalUri, doneValues, null, null)
+                return "$displayDir/$resolvedName" to finalUri.toString()
             } catch (e: Exception) {
                 try {
-                    resolver.delete(uri, null, null)
+                    resolver.delete(finalUri, null, null)
                 } catch (_: Exception) {
                 }
                 throw e
@@ -2118,7 +2169,11 @@ class MediaDownloadManager(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
                 if (cleanSub != null) "Brow/$cleanSub" else "Brow"
             ).apply { mkdirs() }
-            val file = File(dir, fileName)
+            var file = File(dir, "$safeBase$safeExt")
+            if (file.exists()) {
+                val uniqueTag = "${System.currentTimeMillis()}_${(100..999).random()}"
+                file = File(dir, "${safeBase.take(60)}_$uniqueTag$safeExt")
+            }
             try {
                 FileOutputStream(file).use { out -> writer(out) }
                 return file.absolutePath to Uri.fromFile(file).toString()
