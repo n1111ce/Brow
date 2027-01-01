@@ -149,19 +149,39 @@ class PlaylistExporter(
         DownloadForegroundService.ensureRunning(context)
 
         ioScope.launch {
-            val resolvedDurations: Map<String, Long> = validTasks.associate { task ->
-                val dur = if (task.durationMs > 0L) {
-                    task.durationMs
-                } else if (task.trimStartMs > 0L || task.trimEndMs > 0L) {
-                    probeDurationMs(Uri.parse(task.savedUri!!))
-                } else {
-                    0L
+            val readableTasks = validTasks.filter { task ->
+                val uri = runCatching { Uri.parse(task.savedUri!!) }.getOrNull() ?: return@filter false
+                canReadMediaUri(uri)
+            }
+            if (readableTasks.isEmpty()) {
+                _state.value = PlaylistExportState(
+                    playlistName = playlistName,
+                    progress = 0f,
+                    statusText = "Export failed",
+                    isRunning = false,
+                    error = "None of the videos in this playlist could be read from storage."
+                )
+                return@launch
+            }
+
+            val resolvedDurations: Map<String, Long> = readableTasks.associate { task ->
+                val uri = Uri.parse(task.savedUri!!)
+                val needsProbe = task.durationMs <= 0L || task.trimStartMs > 0L || task.trimEndMs > 0L
+                val probed = if (needsProbe) probeDurationMs(uri) else 0L
+                val dur = when {
+                    probed > 0L -> probed
+                    task.durationMs > 0L -> task.durationMs
+                    else -> 0L
                 }
                 task.id to dur
             }
-            val totalDurationMs = validTasks.sumOf { task ->
+            val totalDurationMs = readableTasks.sumOf { task ->
                 task.effectiveExportDurationMs(resolvedDurations[task.id] ?: task.durationMs)
             }
+            // Force a continuous audio track whenever at least one clip is unmuted so Media3
+            // SequenceAssetLoader automatically generates silence for muted or audio-less clips
+            // instead of failing with "Asset loader error" on track-count mismatch.
+            val forceAudioTrack = readableTasks.any { !it.muteInExport }
 
             mainHandler.post {
                 try {
@@ -172,7 +192,7 @@ class PlaylistExporter(
                     val tempFile = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
                     activeTempFile = tempFile
 
-                    val editedItems = validTasks.map { task ->
+                    val editedItems = readableTasks.map { task ->
                         val uri = Uri.parse(task.savedUri!!)
                         val knownDur = resolvedDurations[task.id] ?: task.durationMs
                         val mediaItem = buildClippedMediaItem(uri, task, knownDur)
@@ -204,6 +224,7 @@ class PlaylistExporter(
                     val sequence = EditedMediaItemSequence.Builder(editedItems).build()
                     val composition = Composition.Builder(listOf(sequence))
                         .setEffects(Effects(emptyList(), listOf(cropEffect)))
+                        .experimentalSetForceAudioTrack(forceAudioTrack)
                         .build()
 
                     val videoSettings = VideoEncoderSettings.Builder()
@@ -272,12 +293,24 @@ class PlaylistExporter(
                             activeTransformer = null
                             tempFile.delete()
                             if (activeTempFile == tempFile) activeTempFile = null
+                            val rootCause = generateSequence<Throwable>(exportException) { it.cause }.lastOrNull()
+                            val causeDetail = rootCause?.takeIf { it !== exportException }?.let {
+                                "${it.javaClass.simpleName}: ${it.message.orEmpty()}".trimEnd(':', ' ')
+                            }
+                            val detailedMsg = buildString {
+                                append(exportException.message ?: "Could not export combined video")
+                                append(" [${exportException.errorCodeName}]")
+                                if (!causeDetail.isNullOrBlank()) {
+                                    append(" · ")
+                                    append(causeDetail)
+                                }
+                            }
                             _state.value = PlaylistExportState(
                                 playlistName = playlistName,
                                 progress = 0f,
                                 statusText = "Export failed",
                                 isRunning = false,
-                                error = exportException.message ?: "Could not export combined video"
+                                error = detailedMsg
                             )
                         }
                     })
@@ -296,7 +329,7 @@ class PlaylistExporter(
                             _state.value = PlaylistExportState(
                                 playlistName = playlistName,
                                 progress = (pct / 100f).coerceIn(0f, 0.96f),
-                                statusText = "Exporting ${validTasks.size} videos • $pct% (${outW}×${outH})",
+                                statusText = "Exporting ${readableTasks.size} videos • $pct% (${outW}×${outH})",
                                 isRunning = true
                             )
                         }
@@ -319,6 +352,22 @@ class PlaylistExporter(
                 )
             }
         }
+        }
+    }
+
+    private fun canReadMediaUri(uri: Uri): Boolean {
+        return try {
+            if (uri.scheme == "file") {
+                val path = uri.path ?: return false
+                val f = File(path)
+                f.exists() && f.length() > 0L
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.read() >= 0
+                } == true
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
