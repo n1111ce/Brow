@@ -54,11 +54,12 @@
             </intent-filter>
         </service>
 
-        <!-- MASQUE (HTTP/3 UDP 443 & HTTP/2 TCP 443) VPN service for DPI/UDP-restricted Wi-Fi -->
+        <!-- MASQUE (HTTP/3 UDP 443 & HTTP/2 TCP 443) VPN service in isolated process to avoid Go runtime collision with WireGuard -->
         <service
             android:name=".vpn.MasqueVpnService"
             android:exported="false"
-            android:permission="android.permission.BIND_VPN_SERVICE">
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:process=":masque">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>

@@ -9,7 +9,6 @@ import android.net.NetworkRequest
 import android.net.VpnService
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
-import com.brow.browser.vpn.masque.Masque
 import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
@@ -55,6 +54,7 @@ class WarpVpnManager(private val context: Context) {
     private val registration = WarpRegistration(context)
     private val prefs = context.getSharedPreferences("brow_vpn_settings", Context.MODE_PRIVATE)
     private val backend: GoBackend by lazy { GoBackend(context.applicationContext) }
+    private val masqueClient = MasqueIpcClient(context.applicationContext)
     private val connectivityManager =
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
@@ -82,7 +82,7 @@ class WarpVpnManager(private val context: Context) {
     private var externalTraceJob: Job? = null
 
     private val isAnyInternalTunnelUp: Boolean
-        get() = internalWgUp || internalMasqueUp || MasqueVpnService.isTunnelRunning
+        get() = internalWgUp || internalMasqueUp || masqueClient.isTunnelRunning
 
     private val tunnel = object : Tunnel {
         override fun getName(): String = "brow_warp"
@@ -107,7 +107,7 @@ class WarpVpnManager(private val context: Context) {
     }
 
     init {
-        MasqueVpnService.onTunnelRevoked = {
+        masqueClient.onTunnelRevoked = {
             internalMasqueUp = false
             if (!isVerifyingHandshake && !internalWgUp) {
                 handleInternalTunnelDown()
@@ -261,10 +261,10 @@ class WarpVpnManager(private val context: Context) {
         }
     }
 
-    private fun stopAllInternalTunnels() {
+    private suspend fun stopAllInternalTunnels() {
         internalMasqueUp = false
         try {
-            MasqueVpnService.stopTunnel(context)
+            masqueClient.stopTunnel()
         } catch (_: Exception) {
         }
         internalWgUp = false
@@ -300,19 +300,11 @@ class WarpVpnManager(private val context: Context) {
         }
     }
 
-    private fun getOrRegisterMasqueAccount(): Result<String> {
+    private suspend fun getOrRegisterMasqueAccount(): Result<String> {
         registration.getSavedMasqueAccountJson()?.let { return Result.success(it) }
-        return try {
-            val json = Masque.register()
-            if (json.isNullOrBlank()) {
-                Result.failure(IllegalStateException("Empty MASQUE registration response"))
-            } else {
-                registration.saveMasqueAccountJson(json)
-                Result.success(json)
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        val res = masqueClient.register()
+        res.getOrNull()?.let { registration.saveMasqueAccountJson(it) }
+        return res
     }
 
     fun connect() {
@@ -499,8 +491,7 @@ class WarpVpnManager(private val context: Context) {
                                     masqueAccountJson = acctRes.getOrNull()
                                 }
 
-                                val startRes = MasqueVpnService.startTunnel(
-                                    context = context,
+                                val startRes = masqueClient.startTunnel(
                                     accountJson = masqueAccountJson!!,
                                     useHTTP2 = useHTTP2,
                                     sni = sni
@@ -514,7 +505,7 @@ class WarpVpnManager(private val context: Context) {
                                 val trace = verifyTunnelDnsAndTrace(
                                     requireWarpFlag = true,
                                     onProbeUpdate = { attempt, totalProbes, note ->
-                                        val st = MasqueVpnService.getStats()
+                                        val st = masqueClient.getStats()
                                         val frac = (stepStart + stepSpan * (attempt.toFloat() / totalProbes.toFloat())).coerceAtMost(0.96f)
                                         val trafficLabel = if (st.rxBytes > 0) "${st.rxBytes} B in" else "${st.txBytes} B sent"
                                         val detail = if (note != null) " · $note" else ""
@@ -525,7 +516,7 @@ class WarpVpnManager(private val context: Context) {
                                             )
                                         }
                                     },
-                                    hasReceivedBytes = { MasqueVpnService.getStats().rxBytes > 0L },
+                                    hasReceivedBytes = { masqueClient.getStats().rxBytes > 0L },
                                     allowExtraWarmup = true
                                 )
                                 if (trace != null) {
@@ -583,8 +574,8 @@ class WarpVpnManager(private val context: Context) {
 
     private suspend fun verifyTunnelDnsAndTrace(
         requireWarpFlag: Boolean,
-        onProbeUpdate: (attempt: Int, total: Int, note: String?) -> Unit,
-        hasReceivedBytes: () -> Boolean,
+        onProbeUpdate: suspend (attempt: Int, total: Int, note: String?) -> Unit,
+        hasReceivedBytes: suspend () -> Boolean,
         allowExtraWarmup: Boolean = false
     ): TraceInfo? {
         val freshHttp = OkHttpClient.Builder()
