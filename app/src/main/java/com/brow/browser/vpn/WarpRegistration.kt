@@ -99,6 +99,20 @@ class WarpRegistration(context: Context) {
         prefs.edit().putString("endpoint", endpoint).apply()
     }
 
+    fun getSavedMasqueAccountJson(): String? =
+        prefs.getString("masque_account_json", null)?.takeIf { it.isNotBlank() }
+
+    fun saveMasqueAccountJson(accountJson: String) {
+        prefs.edit().putString("masque_account_json", accountJson).apply()
+    }
+
+    fun getPreferredProtocol(): String =
+        prefs.getString("preferred_protocol", PROTO_WIREGUARD) ?: PROTO_WIREGUARD
+
+    fun savePreferredProtocol(protocol: String) {
+        prefs.edit().putString("preferred_protocol", protocol).apply()
+    }
+
     fun saveCustomConfig(configIni: String) {
         prefs.edit().putString("custom_wg_config", configIni.trim()).apply()
     }
@@ -211,6 +225,9 @@ class WarpRegistration(context: Context) {
     }
 
     companion object {
+        const val PROTO_WIREGUARD = "wireguard"
+        const val PROTO_MASQUE_H3 = "masque_h3"
+        const val PROTO_MASQUE_H2 = "masque_h2"
         const val DEFAULT_WARP_PUBKEY = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
         const val DEFAULT_WARP_ENDPOINT = "engage.cloudflareclient.com:2408"
         val FALLBACK_ENDPOINTS = listOf(

@@ -25,6 +25,26 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Set up Go for MASQUE native core
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+
+      - name: Build Cloudflare WARP MASQUE AAR (arm64-v8a)
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+          GOTOOLCHAIN: auto
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          mkdir -p app/libs
+          cd masque-core
+          go mod download
+          gomobile init
+          gomobile bind -target=android/arm64 -androidapi=26 -javapkg=com.brow.browser.vpn -o ../app/libs/masque.aar ./masque
+
       - name: Install bsdiff for Delta OTA patches
         run: sudo apt-get update && sudo apt-get install -y bsdiff
 

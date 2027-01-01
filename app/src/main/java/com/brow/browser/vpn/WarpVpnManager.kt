@@ -6,8 +6,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.VpnService
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
+import com.brow.browser.vpn.masque.Masque
 import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
@@ -41,6 +43,12 @@ private data class TraceInfo(
     val summary: String
 )
 
+private sealed class ConnectCandidate {
+    data class WireGuard(val endpoint: String) : ConnectCandidate()
+    data class MasqueH3(val sni: String = "") : ConnectCandidate()
+    data class MasqueH2(val sni: String = "") : ConnectCandidate()
+}
+
 class WarpVpnManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -64,34 +72,24 @@ class WarpVpnManager(private val context: Context) {
     private var isVerifyingHandshake = false
 
     @Volatile
-    private var internalTunnelUp = false
+    private var internalWgUp = false
+
+    @Volatile
+    private var internalMasqueUp = false
 
     private val activeSystemVpnNetworks = Collections.synchronizedSet(mutableSetOf<Network>())
     private var connectJob: Job? = null
     private var externalTraceJob: Job? = null
 
+    private val isAnyInternalTunnelUp: Boolean
+        get() = internalWgUp || internalMasqueUp || MasqueVpnService.isTunnelRunning
+
     private val tunnel = object : Tunnel {
         override fun getName(): String = "brow_warp"
         override fun onStateChange(newState: Tunnel.State) {
-            internalTunnelUp = (newState == Tunnel.State.UP)
-            if (newState == Tunnel.State.DOWN && !isVerifyingHandshake) {
-                if (hasActiveExternalSystemVpn()) {
-                    markExternalVpnConnected()
-                } else {
-                    _state.update { current ->
-                        current.copy(
-                            status = VpnStatus.DISCONNECTED,
-                            isExternalVpn = false,
-                            statusMessage = "Tap to encrypt traffic",
-                            exitIp = null,
-                            exitCountry = null,
-                            exitColo = null,
-                            warpActive = false,
-                            connectProgress = null,
-                            elapsedSeconds = 0
-                        )
-                    }
-                }
+            internalWgUp = (newState == Tunnel.State.UP)
+            if (newState == Tunnel.State.DOWN && !isVerifyingHandshake && !internalMasqueUp) {
+                handleInternalTunnelDown()
             }
         }
     }
@@ -109,13 +107,38 @@ class WarpVpnManager(private val context: Context) {
     }
 
     init {
+        MasqueVpnService.onTunnelRevoked = {
+            internalMasqueUp = false
+            if (!isVerifyingHandshake && !internalWgUp) {
+                handleInternalTunnelDown()
+            }
+        }
         registerExternalVpnMonitor()
+    }
+
+    private fun handleInternalTunnelDown() {
+        if (hasActiveExternalSystemVpn()) {
+            markExternalVpnConnected()
+        } else {
+            _state.update { current ->
+                current.copy(
+                    status = VpnStatus.DISCONNECTED,
+                    isExternalVpn = false,
+                    statusMessage = "Tap to encrypt traffic",
+                    exitIp = null,
+                    exitCountry = null,
+                    exitColo = null,
+                    warpActive = false,
+                    connectProgress = null,
+                    elapsedSeconds = 0
+                )
+            }
+        }
     }
 
     private fun registerExternalVpnMonitor() {
         val cm = connectivityManager ?: return
         try {
-            // Seed with any already-active system VPN (e.g., 1.1.1.1 app already connected before Brow launched)
             @Suppress("DEPRECATION")
             cm.allNetworks.forEach { net ->
                 val caps = cm.getNetworkCapabilities(net)
@@ -134,7 +157,7 @@ class WarpVpnManager(private val context: Context) {
     }
 
     private fun hasActiveExternalSystemVpn(): Boolean {
-        if (internalTunnelUp || isVerifyingHandshake) return false
+        if (isAnyInternalTunnelUp || isVerifyingHandshake) return false
         if (activeSystemVpnNetworks.isNotEmpty()) return true
         val cm = connectivityManager ?: return false
         return try {
@@ -147,7 +170,7 @@ class WarpVpnManager(private val context: Context) {
     }
 
     private fun syncExternalVpnState() {
-        if (internalTunnelUp || isVerifyingHandshake) return
+        if (isAnyInternalTunnelUp || isVerifyingHandshake) return
         if (hasActiveExternalSystemVpn()) {
             markExternalVpnConnected()
         } else if (_state.value.isExternalVpn) {
@@ -186,7 +209,7 @@ class WarpVpnManager(private val context: Context) {
             externalTraceJob?.cancel()
             externalTraceJob = scope.launch {
                 val trace = fetchTraceOnce(requireWarpFlag = false)
-                if (trace != null && _state.value.isExternalVpn && !internalTunnelUp) {
+                if (trace != null && _state.value.isExternalVpn && !isAnyInternalTunnelUp) {
                     _state.update { current ->
                         current.copy(
                             exitIp = trace.ip,
@@ -203,7 +226,7 @@ class WarpVpnManager(private val context: Context) {
 
     fun prepareVpnIntent(): Intent? {
         if (hasActiveExternalSystemVpn()) return null
-        return GoBackend.VpnService.prepare(context)
+        return VpnService.prepare(context)
     }
 
     fun isConnected(): Boolean = _state.value.status == VpnStatus.CONNECTED
@@ -238,6 +261,60 @@ class WarpVpnManager(private val context: Context) {
         }
     }
 
+    private fun stopAllInternalTunnels() {
+        internalMasqueUp = false
+        try {
+            MasqueVpnService.stopTunnel(context)
+        } catch (_: Exception) {
+        }
+        internalWgUp = false
+        try {
+            backend.setState(tunnel, Tunnel.State.DOWN, null)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildCandidatePlan(profile: WarpProfile): List<ConnectCandidate> {
+        if (profile.customConfig != null) {
+            return listOf(ConnectCandidate.WireGuard(profile.endpoint))
+        }
+        val wgEndpoints = (listOf(profile.endpoint) + WarpRegistration.FALLBACK_ENDPOINTS).distinct()
+        val fastWg = wgEndpoints.take(2).map { ConnectCandidate.WireGuard(it) }
+        val restWg = wgEndpoints.drop(2).take(4).map { ConnectCandidate.WireGuard(it) }
+
+        return when (registration.getPreferredProtocol()) {
+            WarpRegistration.PROTO_MASQUE_H2 -> listOf(
+                ConnectCandidate.MasqueH2(),
+                ConnectCandidate.MasqueH3()
+            ) + fastWg + restWg
+
+            WarpRegistration.PROTO_MASQUE_H3 -> listOf(
+                ConnectCandidate.MasqueH3(),
+                ConnectCandidate.MasqueH2()
+            ) + fastWg + restWg
+
+            else -> fastWg + listOf(
+                ConnectCandidate.MasqueH3(),
+                ConnectCandidate.MasqueH2()
+            ) + restWg
+        }
+    }
+
+    private fun getOrRegisterMasqueAccount(): Result<String> {
+        registration.getSavedMasqueAccountJson()?.let { return Result.success(it) }
+        return try {
+            val json = Masque.register()
+            if (json.isNullOrBlank()) {
+                Result.failure(IllegalStateException("Empty MASQUE registration response"))
+            } else {
+                registration.saveMasqueAccountJson(json)
+                Result.success(json)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun connect() {
         if (hasActiveExternalSystemVpn()) {
             markExternalVpnConnected()
@@ -261,164 +338,235 @@ class WarpVpnManager(private val context: Context) {
                     it.copy(
                         status = VpnStatus.REGISTERING,
                         isExternalVpn = false,
-                        connectProgress = 0.10f,
+                        connectProgress = 0.08f,
                         elapsedSeconds = 0,
                         statusMessage = "Preparing secure profile…"
                     )
                 }
 
-                val profileResult = registration.getOrRegisterProfile()
-                val profile = profileResult.getOrElse { err ->
-                    _state.update {
-                        it.copy(
-                            status = VpnStatus.ERROR,
-                            isExternalVpn = false,
-                            connectProgress = null,
-                            elapsedSeconds = 0,
-                            statusMessage = "Profile unavailable · ${err.message ?: "Check connection"}"
-                        )
-                    }
-                    return@launch
-                }
+                val savedCustom = registration.getSavedProfile()?.takeIf { it.customConfig != null }
+                val wgProfile = savedCustom ?: registration.getOrRegisterProfile().getOrNull()
 
-                // Build ordered candidate endpoints (saved working endpoint first, then standard + non-VPN alternate WARP ports)
-                val endpointsToTry = if (profile.customConfig != null) {
-                    listOf(profile.endpoint)
+                val candidates = if (wgProfile != null) {
+                    buildCandidatePlan(wgProfile)
                 } else {
-                    (listOf(profile.endpoint) + WarpRegistration.FALLBACK_ENDPOINTS).distinct()
+                    // Even if WireGuard registration endpoint is blocked, still try MASQUE H3 + H2 directly
+                    listOf(ConnectCandidate.MasqueH3(), ConnectCandidate.MasqueH2())
                 }
 
-                val totalEndpoints = endpointsToTry.size.coerceAtLeast(1)
-                var lastErrorMsg = "UDP blocked or unreachable on this network"
-                var sawAnyRx = false
-                for ((idx, endpoint) in endpointsToTry.withIndex()) {
-                    val portLabel = endpoint.substringAfterLast(":", endpoint)
-                    val epStartProgress = 0.18f + (idx.toFloat() / totalEndpoints) * 0.76f
-                    val epSpan = 0.76f / totalEndpoints
+                val totalSteps = candidates.size.coerceAtLeast(1)
+                var lastErrorMsg = "Blocked or unreachable on this network"
+                var masqueAccountJson: String? = null
 
-                    _state.update {
-                        it.copy(
-                            status = VpnStatus.CONNECTING,
-                            isExternalVpn = false,
-                            endpoint = endpoint,
-                            isCustomConfig = profile.customConfig != null,
-                            connectProgress = epStartProgress,
-                            statusMessage = "Opening tunnel on :$portLabel (${idx + 1}/$totalEndpoints)…"
-                        )
-                    }
+                for ((idx, candidate) in candidates.withIndex()) {
+                    val stepStart = 0.14f + (idx.toFloat() / totalSteps) * 0.80f
+                    val stepSpan = 0.80f / totalSteps
 
-                    try {
-                        // Cleanly tear down any previous attempt
-                        try {
-                            backend.setState(tunnel, Tunnel.State.DOWN, null)
-                        } catch (_: Exception) {
-                        }
-
-                        val ini = profile.toWireGuardIni(
-                            packageName = context.packageName,
-                            overrideEndpoint = if (profile.customConfig == null) endpoint else null
-                        )
-                        val wgConfig = Config.parse(BufferedReader(StringReader(ini)))
-                        val upState = backend.setState(tunnel, Tunnel.State.UP, wgConfig)
-                        if (upState != Tunnel.State.UP) {
-                            lastErrorMsg = "Port $portLabel unavailable"
-                            continue
-                        }
-
-                        // Verify real WireGuard handshake + DNS + warp=on inside the tunnel!
-                        val requireWarpFlag = profile.customConfig == null
-                        val trace = verifyTunnelDnsAndTrace(
-                            requireWarpFlag = requireWarpFlag,
-                            onProbeUpdate = { attempt, totalProbes, note ->
-                                val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
-                                val tx = try { backend.getStatistics(tunnel).totalTx() } catch (_: Exception) { 0L }
-                                if (rx > 0L) sawAnyRx = true
-                                val frac = (epStartProgress + epSpan * (attempt.toFloat() / totalProbes.toFloat())).coerceAtMost(0.96f)
-                                val trafficLabel = if (rx > 0) "${rx} B in" else "${tx} B sent"
-                                val detail = if (note != null) " · $note" else ""
-                                _state.update {
-                                    it.copy(
-                                        connectProgress = frac,
-                                        statusMessage = "Testing :$portLabel ($attempt/$totalProbes · $trafficLabel)$detail"
-                                    )
-                                }
-                            },
-                            hasReceivedBytes = {
-                                val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
-                                if (rx > 0L) sawAnyRx = true
-                                rx > 0L
-                            }
-                        )
-                        if (trace != null) {
-                            if (profile.customConfig == null) {
-                                registration.saveWorkingEndpoint(endpoint)
-                            }
+                    when (candidate) {
+                        is ConnectCandidate.WireGuard -> {
+                            val profile = wgProfile ?: continue
+                            val endpoint = candidate.endpoint
+                            val portLabel = endpoint.substringAfterLast(":", endpoint)
                             _state.update {
                                 it.copy(
-                                    status = VpnStatus.CONNECTED,
+                                    status = VpnStatus.CONNECTING,
                                     isExternalVpn = false,
                                     endpoint = endpoint,
-                                    exitIp = trace.ip,
-                                    exitCountry = trace.countryLabel,
-                                    exitColo = trace.colo,
-                                    warpActive = trace.warpActive,
-                                    connectProgress = null,
-                                    elapsedSeconds = 0,
-                                    statusMessage = trace.summary
+                                    isCustomConfig = profile.customConfig != null,
+                                    connectProgress = stepStart,
+                                    statusMessage = "WireGuard :$portLabel (${idx + 1}/$totalSteps)…"
                                 )
                             }
-                            return@launch
-                        } else {
-                            val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
-                            if (rx > 0L) sawAnyRx = true
-                            lastErrorMsg = if (rx == 0L) "No response on :$portLabel" else "Route unverified on :$portLabel"
+                            try {
+                                stopAllInternalTunnels()
+                                val ini = profile.toWireGuardIni(
+                                    packageName = context.packageName,
+                                    overrideEndpoint = if (profile.customConfig == null) endpoint else null
+                                )
+                                val wgConfig = Config.parse(BufferedReader(StringReader(ini)))
+                                val upState = backend.setState(tunnel, Tunnel.State.UP, wgConfig)
+                                if (upState != Tunnel.State.UP) {
+                                    lastErrorMsg = "WireGuard :$portLabel unavailable"
+                                    continue
+                                }
+                                internalWgUp = true
+
+                                val requireWarpFlag = profile.customConfig == null
+                                val trace = verifyTunnelDnsAndTrace(
+                                    requireWarpFlag = requireWarpFlag,
+                                    onProbeUpdate = { attempt, totalProbes, note ->
+                                        val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
+                                        val tx = try { backend.getStatistics(tunnel).totalTx() } catch (_: Exception) { 0L }
+                                        val frac = (stepStart + stepSpan * (attempt.toFloat() / totalProbes.toFloat())).coerceAtMost(0.96f)
+                                        val trafficLabel = if (rx > 0) "${rx} B in" else "${tx} B sent"
+                                        val detail = if (note != null) " · $note" else ""
+                                        _state.update {
+                                            it.copy(
+                                                connectProgress = frac,
+                                                statusMessage = "WireGuard :$portLabel ($attempt/$totalProbes · $trafficLabel)$detail"
+                                            )
+                                        }
+                                    },
+                                    hasReceivedBytes = {
+                                        (try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }) > 0L
+                                    }
+                                )
+                                if (trace != null) {
+                                    if (profile.customConfig == null) {
+                                        registration.saveWorkingEndpoint(endpoint)
+                                        registration.savePreferredProtocol(WarpRegistration.PROTO_WIREGUARD)
+                                    }
+                                    _state.update {
+                                        it.copy(
+                                            status = VpnStatus.CONNECTED,
+                                            isExternalVpn = false,
+                                            endpoint = endpoint,
+                                            exitIp = trace.ip,
+                                            exitCountry = trace.countryLabel,
+                                            exitColo = trace.colo,
+                                            warpActive = trace.warpActive,
+                                            connectProgress = null,
+                                            elapsedSeconds = 0,
+                                            statusMessage = trace.summary
+                                        )
+                                    }
+                                    return@launch
+                                } else {
+                                    val rx = try { backend.getStatistics(tunnel).totalRx() } catch (_: Exception) { 0L }
+                                    lastErrorMsg = if (rx == 0L) "No reply on WG :$portLabel" else "Unverified WG :$portLabel"
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: BadConfigException) {
+                                _state.update {
+                                    it.copy(
+                                        status = VpnStatus.ERROR,
+                                        isExternalVpn = false,
+                                        connectProgress = null,
+                                        elapsedSeconds = 0,
+                                        statusMessage = "Config error: ${e.section}.${e.location} (${e.reason})"
+                                    )
+                                }
+                                return@launch
+                            } catch (e: BackendException) {
+                                _state.update {
+                                    it.copy(
+                                        status = VpnStatus.ERROR,
+                                        isExternalVpn = false,
+                                        connectProgress = null,
+                                        elapsedSeconds = 0,
+                                        statusMessage = "VPN backend error: ${e.reason}"
+                                    )
+                                }
+                                return@launch
+                            } catch (e: Exception) {
+                                lastErrorMsg = e.message ?: e.javaClass.simpleName
+                            }
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: BadConfigException) {
-                        _state.update {
-                            it.copy(
-                                status = VpnStatus.ERROR,
-                                isExternalVpn = false,
-                                connectProgress = null,
-                                elapsedSeconds = 0,
-                                statusMessage = "Config error: ${e.section}.${e.location} (${e.reason})"
-                            )
+
+                        is ConnectCandidate.MasqueH3, is ConnectCandidate.MasqueH2 -> {
+                            val useHTTP2 = candidate is ConnectCandidate.MasqueH2
+                            val sni = when (candidate) {
+                                is ConnectCandidate.MasqueH3 -> candidate.sni
+                                is ConnectCandidate.MasqueH2 -> candidate.sni
+                                else -> ""
+                            }
+                            val protoLabel = if (useHTTP2) "MASQUE TCP 443" else "MASQUE HTTP/3 443"
+                            val protoKey = if (useHTTP2) WarpRegistration.PROTO_MASQUE_H2 else WarpRegistration.PROTO_MASQUE_H3
+
+                            _state.update {
+                                it.copy(
+                                    status = VpnStatus.CONNECTING,
+                                    isExternalVpn = false,
+                                    endpoint = protoLabel,
+                                    isCustomConfig = false,
+                                    connectProgress = stepStart,
+                                    statusMessage = "Switching to $protoLabel (${idx + 1}/$totalSteps)…"
+                                )
+                            }
+
+                            try {
+                                stopAllInternalTunnels()
+                                if (masqueAccountJson == null) {
+                                    _state.update {
+                                        it.copy(statusMessage = "Enrolling $protoLabel profile…")
+                                    }
+                                    val acctRes = getOrRegisterMasqueAccount()
+                                    if (acctRes.isFailure) {
+                                        lastErrorMsg = "MASQUE enroll failed: ${acctRes.exceptionOrNull()?.message ?: "network error"}"
+                                        continue
+                                    }
+                                    masqueAccountJson = acctRes.getOrNull()
+                                }
+
+                                val startRes = MasqueVpnService.startTunnel(
+                                    context = context,
+                                    accountJson = masqueAccountJson!!,
+                                    useHTTP2 = useHTTP2,
+                                    sni = sni
+                                )
+                                if (startRes.isFailure) {
+                                    lastErrorMsg = startRes.exceptionOrNull()?.message ?: "$protoLabel start failed"
+                                    continue
+                                }
+                                internalMasqueUp = true
+
+                                val trace = verifyTunnelDnsAndTrace(
+                                    requireWarpFlag = true,
+                                    onProbeUpdate = { attempt, totalProbes, note ->
+                                        val st = MasqueVpnService.getStats()
+                                        val frac = (stepStart + stepSpan * (attempt.toFloat() / totalProbes.toFloat())).coerceAtMost(0.96f)
+                                        val trafficLabel = if (st.rxBytes > 0) "${st.rxBytes} B in" else "${st.txBytes} B sent"
+                                        val detail = if (note != null) " · $note" else ""
+                                        _state.update {
+                                            it.copy(
+                                                connectProgress = frac,
+                                                statusMessage = "$protoLabel ($attempt/$totalProbes · $trafficLabel)$detail"
+                                            )
+                                        }
+                                    },
+                                    hasReceivedBytes = { MasqueVpnService.getStats().rxBytes > 0L },
+                                    allowExtraWarmup = true
+                                )
+                                if (trace != null) {
+                                    registration.savePreferredProtocol(protoKey)
+                                    val modeTag = if (useHTTP2) "TCP 443" else "H3 443"
+                                    _state.update {
+                                        it.copy(
+                                            status = VpnStatus.CONNECTED,
+                                            isExternalVpn = false,
+                                            endpoint = protoLabel,
+                                            exitIp = trace.ip,
+                                            exitCountry = trace.countryLabel,
+                                            exitColo = trace.colo,
+                                            warpActive = trace.warpActive,
+                                            connectProgress = null,
+                                            elapsedSeconds = 0,
+                                            statusMessage = "${trace.summary} · $modeTag"
+                                        )
+                                    }
+                                    return@launch
+                                } else {
+                                    lastErrorMsg = "No reply on $protoLabel"
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                lastErrorMsg = "$protoLabel: ${e.message ?: e.javaClass.simpleName}"
+                            }
                         }
-                        return@launch
-                    } catch (e: BackendException) {
-                        _state.update {
-                            it.copy(
-                                status = VpnStatus.ERROR,
-                                isExternalVpn = false,
-                                connectProgress = null,
-                                elapsedSeconds = 0,
-                                statusMessage = "VPN backend error: ${e.reason}"
-                            )
-                        }
-                        return@launch
-                    } catch (e: Exception) {
-                        lastErrorMsg = e.message ?: e.javaClass.simpleName
                     }
                 }
 
-                // All endpoints failed handshake — cleanly shut down dead TUN so DNS isn't blackholed
-                try {
-                    backend.setState(tunnel, Tunnel.State.DOWN, null)
-                } catch (_: Exception) {
-                }
-                val finalMessage = if (!sawAnyRx && profile.customConfig == null) {
-                    "WireGuard UDP blocked on this Wi-Fi · Use 1.1.1.1 app (auto-detected)"
-                } else {
-                    "Could not connect · $lastErrorMsg"
-                }
+                // All tiers (WireGuard + MASQUE H3 + MASQUE H2 TCP 443) failed — cleanly shut down dead TUN
+                stopAllInternalTunnels()
                 _state.update {
                     it.copy(
                         status = VpnStatus.ERROR,
                         isExternalVpn = false,
                         connectProgress = null,
                         elapsedSeconds = 0,
-                        statusMessage = finalMessage
+                        statusMessage = "Could not connect · $lastErrorMsg"
                     )
                 }
             } catch (_: CancellationException) {
@@ -426,7 +574,7 @@ class WarpVpnManager(private val context: Context) {
             } finally {
                 tickerJob.cancel()
                 isVerifyingHandshake = false
-                if (!internalTunnelUp && hasActiveExternalSystemVpn()) {
+                if (!isAnyInternalTunnelUp && hasActiveExternalSystemVpn()) {
                     markExternalVpnConnected()
                 }
             }
@@ -436,17 +584,20 @@ class WarpVpnManager(private val context: Context) {
     private suspend fun verifyTunnelDnsAndTrace(
         requireWarpFlag: Boolean,
         onProbeUpdate: (attempt: Int, total: Int, note: String?) -> Unit,
-        hasReceivedBytes: () -> Boolean
+        hasReceivedBytes: () -> Boolean,
+        allowExtraWarmup: Boolean = false
     ): TraceInfo? {
-        // Give Android's VpnService route table time to bind to our UID, then verify
-        // real DNS + HTTPS + warp=on using a fresh non-pooled client with tight timeouts.
         val freshHttp = OkHttpClient.Builder()
             .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3, TimeUnit.SECONDS)
             .build()
 
-        val delaysMs = longArrayOf(600L, 800L, 1000L, 1200L)
+        val delaysMs = if (allowExtraWarmup) {
+            longArrayOf(1000L, 1200L, 1400L, 1600L)
+        } else {
+            longArrayOf(600L, 800L, 1000L, 1200L)
+        }
         val total = delaysMs.size
         var lastNote: String? = null
         for ((index, waitMs) in delaysMs.withIndex()) {
@@ -455,8 +606,9 @@ class WarpVpnManager(private val context: Context) {
             val result = executeTraceRequest(freshHttp, requireWarpFlag)
             if (result.first != null) return result.first
             lastNote = result.second
-            // Fast-fail: if 0 bytes received after 2 probes (~2.5–4s), this UDP port is blocked by firewall
-            if (index >= 1 && !hasReceivedBytes()) {
+            // Fast-fail WireGuard ports with 0 RX after 2 probes (~2.5s); give MASQUE 3 probes for TLS+CONNECT-IP handshake
+            val minProbesBeforeFastFail = if (allowExtraWarmup) 2 else 1
+            if (index >= minProbesBeforeFastFail && !hasReceivedBytes()) {
                 return null
             }
         }
@@ -526,10 +678,7 @@ class WarpVpnManager(private val context: Context) {
         connectJob?.cancel()
         connectJob = null
         scope.launch {
-            try {
-                backend.setState(tunnel, Tunnel.State.DOWN, null)
-            } catch (_: Exception) {
-            }
+            stopAllInternalTunnels()
             if (hasActiveExternalSystemVpn()) {
                 markExternalVpnConnected()
             } else {

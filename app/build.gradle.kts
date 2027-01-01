@@ -96,8 +96,9 @@ dependencies {
     // Firefox GeckoView engine (140+ adds Android hardware HEVC/H.265 & updated ExoPlayer HLS)
     implementation("org.mozilla.geckoview:geckoview:140.0.20250707120347")
 
-    // WireGuard native tunnel for Cloudflare WARP
+    // WireGuard native tunnel + Cloudflare WARP MASQUE (HTTP/3 & HTTP/2 TCP 443) native AAR
     implementation("com.wireguard.android:tunnel:1.0.20260102")
+    implementation(files("libs/masque.aar"))
 
     // Jetpack Compose
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
