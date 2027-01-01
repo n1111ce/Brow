@@ -2152,11 +2152,49 @@ class MediaDownloadManager(
                 resolver.openOutputStream(finalUri)?.use { out ->
                     writer(out)
                 } ?: throw IllegalStateException("Cannot open MediaStore output stream")
-                val doneValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+
+                // Android's MediaProvider enforces the 32-duplicate unique-file cap when transitioning
+                // IS_PENDING from 1 -> 0 (renaming .pending-<ts>-<name> to <name>), NOT during insert().
+                // If finalizing fails, atomically rename DISPLAY_NAME + clear IS_PENDING without losing the file.
+                var finalized = false
+                var finalDisplayDir = displayDir
+                var lastFinalizeError: Exception? = null
+                val finalizeAttempts = listOf(
+                    Triple<String?, String?, String>(null, null, displayDir),
+                    Triple("${safeBase.take(60)}_$uniqueTag$safeExt", null, displayDir),
+                    Triple("video_${System.currentTimeMillis()}_${(1000..9999).random()}$safeExt", null, displayDir),
+                    Triple(
+                        "video_${System.currentTimeMillis()}_${(1000..9999).random()}$safeExt",
+                        "${Environment.DIRECTORY_MOVIES}/Brow",
+                        "Movies/Brow"
+                    )
+                )
+                for ((overrideName, overrideRelDir, outDisplayDir) in finalizeAttempts) {
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        if (overrideName != null) {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, overrideName)
+                        }
+                        if (overrideRelDir != null) {
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, overrideRelDir)
+                        }
+                    }
+                    try {
+                        resolver.update(finalUri, doneValues, null, null)
+                        if (overrideName != null) {
+                            resolvedName = overrideName
+                        }
+                        finalDisplayDir = outDisplayDir
+                        finalized = true
+                        break
+                    } catch (e: Exception) {
+                        lastFinalizeError = e
+                    }
                 }
-                resolver.update(finalUri, doneValues, null, null)
-                return "$displayDir/$resolvedName" to finalUri.toString()
+                if (!finalized) {
+                    throw (lastFinalizeError ?: IllegalStateException("MediaStore finalize failed"))
+                }
+                return "$finalDisplayDir/$resolvedName" to finalUri.toString()
             } catch (e: Exception) {
                 try {
                     resolver.delete(finalUri, null, null)
