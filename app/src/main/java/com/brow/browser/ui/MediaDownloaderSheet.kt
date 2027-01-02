@@ -38,9 +38,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
@@ -62,6 +64,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -174,6 +177,7 @@ fun MediaDownloaderSheet(
     onCancelPlaylistExport: () -> Unit,
     onDismissPlaylistExport: () -> Unit,
     onUpdateTaskExportMetadata: (taskId: String, muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long, rotationDegrees: Int) -> Unit = { _, _, _, _, _ -> },
+    onBatchUpdateExportMetadata: (taskIds: Set<String>, muteInExport: Boolean?, trimStartMs: Long?, trimEndMs: Long?, rotationDegrees: Int?) -> Unit = { _, _, _, _, _ -> },
     onArchiveVideo: (DownloadTask, deleteOriginalFile: Boolean) -> Unit,
     onArchivePlaylist: (String, deleteOriginalFiles: Boolean) -> Unit,
     onRetryTask: (DownloadTask) -> Unit,
@@ -193,13 +197,14 @@ fun MediaDownloaderSheet(
     var archivePlaylistPrompt by remember { mutableStateOf<String?>(null) }
     var editExportMetaTask by remember { mutableStateOf<DownloadTask?>(null) }
 
-    // Playlist detail state: Sort, Multi-select Move, and Export dialog
+    // Playlist detail state: Sort, Multi-select Move/Edit, and Export dialog
     var playlistSortMode by remember(selectedPlaylist) { mutableStateOf(PlaylistSortMode.NEWEST) }
     var playlistSortAscending by remember(selectedPlaylist) { mutableStateOf(false) }
     var playlistRandomSeed by remember(selectedPlaylist) { mutableIntStateOf(1) }
     var selectionMode by remember(selectedPlaylist) { mutableStateOf(false) }
     var selectedTaskIds by remember(selectedPlaylist) { mutableStateOf(emptySet<String>()) }
     var showMoveDialog by remember { mutableStateOf(false) }
+    var showBatchEditDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
 
     val activeCount = downloads.count {
@@ -948,6 +953,21 @@ fun MediaDownloaderSheet(
                                     )
                                 }
                                 Button(
+                                    onClick = { showBatchEditDialog = true },
+                                    enabled = selectedTaskIds.isNotEmpty(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = AccentPrimary,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Edit", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                Button(
                                     onClick = { showMoveDialog = true },
                                     enabled = selectedTaskIds.isNotEmpty(),
                                     colors = ButtonDefaults.buttonColors(
@@ -955,7 +975,7 @@ fun MediaDownloaderSheet(
                                         contentColor = BgObsidian
                                     ),
                                     shape = CircleShape,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.height(30.dp)
                                 ) {
                                     Icon(Icons.Default.DriveFileMove, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -1161,6 +1181,26 @@ fun MediaDownloaderSheet(
                                 )
                             }
                         }
+                    }
+
+                    // Batch Edit Export Metadata Dialog (partial patch: only modified fields apply)
+                    if (showBatchEditDialog && selectedTaskIds.isNotEmpty()) {
+                        BatchClipExportMetadataDialog(
+                            selectedCount = selectedTaskIds.size,
+                            onDismiss = { showBatchEditDialog = false },
+                            onApply = { mutePatch, trimStartPatch, trimEndPatch, rotationPatch ->
+                                onBatchUpdateExportMetadata(
+                                    selectedTaskIds,
+                                    mutePatch,
+                                    trimStartPatch,
+                                    trimEndPatch,
+                                    rotationPatch
+                                )
+                                showBatchEditDialog = false
+                                selectedTaskIds = emptySet()
+                                selectionMode = false
+                            }
+                        )
                     }
 
                     // Move Selected Videos to Another Playlist Dialog
@@ -2784,4 +2824,271 @@ internal fun ClipExportMetadataDialog(
             }
         }
     )
+}
+
+/**
+ * Partial-patch batch metadata editor shared by Video Studio and Playlists.
+ * Any section left on "Keep" passes `null` so each clip's existing setting for that field is preserved.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun BatchClipExportMetadataDialog(
+    selectedCount: Int,
+    onDismiss: () -> Unit,
+    onApply: (
+        muteInExport: Boolean?,
+        trimStartMs: Long?,
+        trimEndMs: Long?,
+        rotationDegrees: Int?
+    ) -> Unit
+) {
+    // null = Keep existing value on each clip
+    var rotationPatch by remember { mutableStateOf<Int?>(null) }
+    var mutePatch by remember { mutableStateOf<Boolean?>(null) }
+    // 0 = Keep, 1 = Clear trim (0/0), 2 = Set custom start/end trim
+    var trimMode by remember { mutableIntStateOf(0) }
+    var trimStartMs by remember { mutableStateOf(0L) }
+    var trimEndMs by remember { mutableStateOf(0L) }
+
+    val hasAnyChange = rotationPatch != null || mutePatch != null || trimMode != 0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceSlate,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Edit $selectedCount Video${if (selectedCount == 1) "" else "s"}",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+                Text(
+                    text = "Only changed fields apply — \"Keep\" preserves per-clip edits",
+                    color = TextSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // 1. Rotation
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Rotation", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val rotOptions: List<Pair<String, Int?>> = listOf(
+                            "Keep" to null,
+                            "0°" to 0,
+                            "90°" to 90,
+                            "180°" to 180,
+                            "270°" to 270
+                        )
+                        rotOptions.forEach { (label, value) ->
+                            val isSel = rotationPatch == value
+                            val activeColor = if (value == null) TextPrimary else AccentPrimary
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSel) activeColor.copy(alpha = 0.22f) else SurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (isSel) activeColor else SurfaceBorder,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { rotationPatch = value }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = if (value != null && value != 0) "↻ $label" else label,
+                                    color = if (isSel) activeColor else TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2. Audio
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Export Audio", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val audioOptions: List<Triple<String, Boolean?, Color>> = listOf(
+                            Triple("Keep", null, TextPrimary),
+                            Triple("Sound On", false, AccentGreen),
+                            Triple("Muted", true, AccentRed)
+                        )
+                        audioOptions.forEach { (label, value, activeColor) ->
+                            val isSel = mutePatch == value
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSel) activeColor.copy(alpha = 0.2f) else SurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (isSel) activeColor else SurfaceBorder,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { mutePatch = value }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (isSel) activeColor else TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. Trim
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Trim", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val trimOptions = listOf(
+                            Triple("Keep", 0, TextPrimary),
+                            Triple("Clear", 1, AccentRed),
+                            Triple("Set", 2, AccentGreen)
+                        )
+                        trimOptions.forEach { (label, mode, activeColor) ->
+                            val isSel = trimMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSel) activeColor.copy(alpha = 0.2f) else SurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (isSel) activeColor else SurfaceBorder,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { trimMode = mode }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (isSel) activeColor else TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    if (trimMode == 2) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            BatchTrimStepper(
+                                label = "Cut Start",
+                                valueMs = trimStartMs,
+                                onChange = { trimStartMs = it },
+                                modifier = Modifier.weight(1f)
+                            )
+                            BatchTrimStepper(
+                                label = "Cut End",
+                                valueMs = trimEndMs,
+                                onChange = { trimEndMs = it },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val outTrimStart: Long? = when (trimMode) {
+                        1 -> 0L
+                        2 -> trimStartMs.coerceAtLeast(0L)
+                        else -> null
+                    }
+                    val outTrimEnd: Long? = when (trimMode) {
+                        1 -> 0L
+                        2 -> trimEndMs.coerceAtLeast(0L)
+                        else -> null
+                    }
+                    onApply(mutePatch, outTrimStart, outTrimEnd, rotationPatch)
+                },
+                enabled = hasAnyChange,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentGreen,
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Apply to $selectedCount", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun BatchTrimStepper(
+    label: String,
+    valueMs: Long,
+    onChange: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(SurfaceElevated)
+            .border(1.dp, SurfaceBorder, RoundedCornerShape(10.dp))
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(label, color = TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            IconButton(
+                onClick = { onChange((valueMs - 500L).coerceAtLeast(0L)) },
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(Icons.Default.Remove, "Decrease", tint = TextPrimary, modifier = Modifier.size(16.dp))
+            }
+            Text(
+                text = DownloadTask.formatTrimSeconds(valueMs),
+                color = AccentGreen,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+            IconButton(
+                onClick = { onChange((valueMs + 500L).coerceAtMost(600_000L)) },
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(Icons.Default.Add, "Increase", tint = TextPrimary, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
 }

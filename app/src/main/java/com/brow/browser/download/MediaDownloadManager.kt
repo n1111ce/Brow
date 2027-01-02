@@ -338,6 +338,45 @@ class MediaDownloadManager(
         }
     }
 
+    /**
+     * Atomically applies a partial export-metadata patch to all tasks in [taskIds].
+     * Any `null` parameter leaves that field untouched on each clip (e.g. rotating 100 clips
+     * without overwriting their individual trims or mute flags).
+     */
+    fun batchUpdateTaskExportMetadata(
+        taskIds: Set<String>,
+        muteInExport: Boolean? = null,
+        trimStartMs: Long? = null,
+        trimEndMs: Long? = null,
+        rotationDegrees: Int? = null
+    ): Int {
+        if (taskIds.isEmpty()) return 0
+        if (muteInExport == null && trimStartMs == null && trimEndMs == null && rotationDegrees == null) return 0
+        val safeStart = trimStartMs?.coerceAtLeast(0L)
+        val safeEnd = trimEndMs?.coerceAtLeast(0L)
+        val safeRotation = rotationDegrees?.let { DownloadTask.normalizeRotationDegrees(it) }
+        var updatedCount = 0
+        _downloads.update { list ->
+            list.map { task ->
+                if (task.id in taskIds) {
+                    updatedCount++
+                    task.copy(
+                        muteInExport = muteInExport ?: task.muteInExport,
+                        trimStartMs = safeStart ?: task.trimStartMs,
+                        trimEndMs = safeEnd ?: task.trimEndMs,
+                        rotationDegrees = safeRotation ?: task.rotationDegrees
+                    )
+                } else {
+                    task
+                }
+            }
+        }
+        if (updatedCount > 0) {
+            persistDownloadsHistory()
+        }
+        return updatedCount
+    }
+
     private suspend fun downloadHlsAudioPlaylistToFile(
         playlistUrl: String,
         headers: Map<String, String>,

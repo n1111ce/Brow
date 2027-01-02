@@ -210,6 +210,14 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val initialVariantIdx: Int = 0
     )
 
+    data class StickyDownloadMetadata(
+        val pinned: Boolean = false,
+        val muteInExport: Boolean = false,
+        val trimStartMs: Long = 0L,
+        val trimEndMs: Long = 0L,
+        val rotationDegrees: Int = 0
+    )
+
     data class RecentPlaylistAddState(
         val taskId: String,
         val playlistName: String,
@@ -236,6 +244,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _playlistDownloadPicker = MutableStateFlow<PlaylistDownloadPickerState?>(null)
     val playlistDownloadPicker: StateFlow<PlaylistDownloadPickerState?> = _playlistDownloadPicker.asStateFlow()
+
+    private val _stickyDownloadMetadata = MutableStateFlow(StickyDownloadMetadata())
+    val stickyDownloadMetadata: StateFlow<StickyDownloadMetadata> = _stickyDownloadMetadata.asStateFlow()
 
     private val _recentPlaylistAdd = MutableStateFlow<RecentPlaylistAddState?>(null)
     val recentPlaylistAdd: StateFlow<RecentPlaylistAddState?> = _recentPlaylistAdd.asStateFlow()
@@ -600,12 +611,22 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     emptyList()
                 }
+                val sticky = _stickyDownloadMetadata.value
+                val (initStart, initEnd) = if (sticky.pinned) {
+                    clampStickyTrim(sticky.trimStartMs, sticky.trimEndMs, event.durationMs)
+                } else {
+                    0L to 0L
+                }
                 _playlistDownloadPicker.value = PlaylistDownloadPickerState(
                     media = media,
                     title = title,
                     pageUrl = pageUrl,
                     variants = variants,
-                    durationMs = event.durationMs
+                    durationMs = event.durationMs,
+                    initialMuteInExport = if (sticky.pinned) sticky.muteInExport else false,
+                    initialTrimStartMs = initStart,
+                    initialTrimEndMs = initEnd,
+                    initialRotationDegrees = if (sticky.pinned) sticky.rotationDegrees else 0
                 )
             }
         }
@@ -614,16 +635,31 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         checkForUpdates(silent = true)
     }
 
+    private fun clampStickyTrim(startMs: Long, endMs: Long, durationMs: Long): Pair<Long, Long> {
+        val s = startMs.coerceAtLeast(0L)
+        val e = endMs.coerceAtLeast(0L)
+        if (durationMs <= 0L) return s to e
+        val maxTotal = (durationMs - 500L).coerceAtLeast(0L)
+        val clampedStart = s.coerceAtMost(maxTotal)
+        val clampedEnd = e.coerceAtMost((maxTotal - clampedStart).coerceAtLeast(0L))
+        return clampedStart to clampedEnd
+    }
+
     fun openAddToPlaylistForMedia(media: DetectedMedia) {
         val active = getActiveTab()
         val title = active?.title?.ifBlank { media.fileNameHint } ?: media.fileNameHint
         val pageUrl = media.pageUrl.ifBlank { active?.url ?: "" }
         val cachedVariants = _hlsVariantsMap.value[media.id] ?: emptyList()
+        val sticky = _stickyDownloadMetadata.value
         _playlistDownloadPicker.value = PlaylistDownloadPickerState(
             media = media,
             title = title,
             pageUrl = pageUrl,
-            variants = cachedVariants
+            variants = cachedVariants,
+            initialMuteInExport = if (sticky.pinned) sticky.muteInExport else false,
+            initialTrimStartMs = if (sticky.pinned) sticky.trimStartMs else 0L,
+            initialTrimEndMs = if (sticky.pinned) sticky.trimEndMs else 0L,
+            initialRotationDegrees = if (sticky.pinned) sticky.rotationDegrees else 0
         )
         if (media.kind == MediaKind.HLS && cachedVariants.isEmpty()) {
             viewModelScope.launch {
@@ -749,6 +785,66 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         rotationDegrees: Int = 0
     ) {
         downloadManager.updateTaskExportMetadata(taskId, muteInExport, trimStartMs, trimEndMs, rotationDegrees)
+    }
+
+    fun batchUpdateTaskExportMetadata(
+        taskIds: Set<String>,
+        muteInExport: Boolean? = null,
+        trimStartMs: Long? = null,
+        trimEndMs: Long? = null,
+        rotationDegrees: Int? = null
+    ) {
+        val count = downloadManager.batchUpdateTaskExportMetadata(
+            taskIds = taskIds,
+            muteInExport = muteInExport,
+            trimStartMs = trimStartMs,
+            trimEndMs = trimEndMs,
+            rotationDegrees = rotationDegrees
+        )
+        if (count > 0) {
+            Toast.makeText(
+                app,
+                "Updated $count video${if (count == 1) "" else "s"}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    fun setStickyDownloadMetadata(
+        pinned: Boolean,
+        muteInExport: Boolean,
+        trimStartMs: Long,
+        trimEndMs: Long,
+        rotationDegrees: Int
+    ) {
+        _stickyDownloadMetadata.value = if (pinned) {
+            StickyDownloadMetadata(
+                pinned = true,
+                muteInExport = muteInExport,
+                trimStartMs = trimStartMs.coerceAtLeast(0L),
+                trimEndMs = trimEndMs.coerceAtLeast(0L),
+                rotationDegrees = com.brow.browser.data.DownloadTask.normalizeRotationDegrees(rotationDegrees)
+            )
+        } else {
+            StickyDownloadMetadata(pinned = false)
+        }
+    }
+
+    fun syncStickyDownloadMetadataIfPinned(
+        muteInExport: Boolean,
+        trimStartMs: Long,
+        trimEndMs: Long,
+        rotationDegrees: Int
+    ) {
+        if (_stickyDownloadMetadata.value.pinned) {
+            _stickyDownloadMetadata.value = StickyDownloadMetadata(
+                pinned = true,
+                muteInExport = muteInExport,
+                trimStartMs = trimStartMs.coerceAtLeast(0L),
+                trimEndMs = trimEndMs.coerceAtLeast(0L),
+                rotationDegrees = com.brow.browser.data.DownloadTask.normalizeRotationDegrees(rotationDegrees)
+            )
+        }
     }
 
     fun updateTrimPreview(

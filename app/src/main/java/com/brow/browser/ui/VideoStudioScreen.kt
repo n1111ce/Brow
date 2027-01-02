@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Theaters
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -152,6 +153,7 @@ fun VideoStudioScreen(
     onCancelPlaylistExport: () -> Unit,
     onDismissPlaylistExport: () -> Unit,
     onUpdateTaskExportMetadata: (taskId: String, muteInExport: Boolean, trimStartMs: Long, trimEndMs: Long, rotationDegrees: Int) -> Unit = { _, _, _, _, _ -> },
+    onBatchUpdateExportMetadata: (taskIds: Set<String>, muteInExport: Boolean?, trimStartMs: Long?, trimEndMs: Long?, rotationDegrees: Int?) -> Unit = { _, _, _, _, _ -> },
     onArchiveVideo: (DownloadTask, deleteOriginalFile: Boolean) -> Unit,
     onArchivePlaylist: (String, deleteOriginalFiles: Boolean) -> Unit,
     onClose: () -> Unit
@@ -182,6 +184,7 @@ fun VideoStudioScreen(
     // Batch selection state
     var selectionMode by remember(activeScope) { mutableStateOf(false) }
     var selectedTaskIds by remember(activeScope) { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchEditDialog by remember(activeScope) { mutableStateOf(false) }
 
     // Export settings & live crop preview (auto-matches clips' effective post-rotation orientation unless overridden)
     var chosenAspect by remember(activeScope) { mutableStateOf(ExportAspectRatio.RATIO_16_9) }
@@ -624,8 +627,9 @@ fun VideoStudioScreen(
                         }
                     }
 
-                    // Batch move bar when selecting clips
-                    if (selectionMode && selectedTaskIds.isNotEmpty()) {
+                    // Batch action bar when selecting clips (All/None, Edit, Move, Export)
+                    if (selectionMode && orderedClips.isNotEmpty()) {
+                        val allSelected = selectedTaskIds.size == orderedClips.size && orderedClips.isNotEmpty()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -634,32 +638,65 @@ fun VideoStudioScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(SurfaceElevated)
                                 .border(1.dp, AccentPrimary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "${selectedTaskIds.size} selected",
-                                color = TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${selectedTaskIds.size} selected",
+                                    color = TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                TextButton(
+                                    onClick = {
+                                        selectedTaskIds = if (allSelected) {
+                                            emptySet()
+                                        } else {
+                                            orderedClips.map { it.id }.toSet()
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text(
+                                        text = if (allSelected) "None" else "All",
+                                        color = TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                TextButton(
+                                    onClick = { showBatchEditDialog = true },
+                                    enabled = selectedTaskIds.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp)
+                                ) {
+                                    Icon(Icons.Default.Tune, null, tint = AccentPrimary, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Edit", color = AccentPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                                 TextButton(
                                     onClick = { showMoveDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    enabled = selectedTaskIds.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp)
                                 ) {
-                                    Icon(Icons.Default.DriveFileMove, null, tint = AccentPrimary, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Move", color = AccentPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Icon(Icons.Default.DriveFileMove, null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Move", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                                 TextButton(
                                     onClick = { showExportSheet = true },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    enabled = selectedTaskIds.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp)
                                 ) {
                                     Icon(Icons.Default.MovieCreation, null, tint = AccentGreen, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Export Selected", color = AccentGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Export", color = AccentGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1241,6 +1278,25 @@ fun VideoStudioScreen(
                 editExportMetaTaskId = null
             },
             onDismiss = { editExportMetaTaskId = null }
+        )
+    }
+
+    if (showBatchEditDialog && selectedTaskIds.isNotEmpty()) {
+        BatchClipExportMetadataDialog(
+            selectedCount = selectedTaskIds.size,
+            onDismiss = { showBatchEditDialog = false },
+            onApply = { mutePatch, trimStartPatch, trimEndPatch, rotationPatch ->
+                onBatchUpdateExportMetadata(
+                    selectedTaskIds,
+                    mutePatch,
+                    trimStartPatch,
+                    trimEndPatch,
+                    rotationPatch
+                )
+                showBatchEditDialog = false
+                selectedTaskIds = emptySet()
+                selectionMode = false
+            }
         )
     }
 

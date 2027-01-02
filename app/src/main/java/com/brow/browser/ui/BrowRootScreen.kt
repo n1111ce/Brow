@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tab
@@ -154,6 +155,7 @@ fun BrowRootScreen(
     val startupEnforcedSettings by viewModel.startupEnforcedSettings.collectAsState()
     val directDownloadPicker by viewModel.directDownloadPicker.collectAsState()
     val playlistDownloadPicker by viewModel.playlistDownloadPicker.collectAsState()
+    val stickyDownloadMetadata by viewModel.stickyDownloadMetadata.collectAsState()
     val recentPlaylistAdd by viewModel.recentPlaylistAdd.collectAsState()
     val saveToListPrompt by viewModel.saveToListPrompt.collectAsState()
     val playlistExportState by viewModel.playlistExportState.collectAsState()
@@ -922,6 +924,9 @@ fun BrowRootScreen(
             onUpdateTaskExportMetadata = { id, mute, startMs, endMs, rotationDeg ->
                 viewModel.updateTaskExportMetadata(id, mute, startMs, endMs, rotationDeg)
             },
+            onBatchUpdateExportMetadata = { ids, mute, startMs, endMs, rotationDeg ->
+                viewModel.batchUpdateTaskExportMetadata(ids, mute, startMs, endMs, rotationDeg)
+            },
             onArchiveVideo = { task, del -> viewModel.archiveVideo(task, del) },
             onArchivePlaylist = { pl, del -> viewModel.archivePlaylist(pl, del) },
             onClose = { showVideoStudio = false }
@@ -965,6 +970,9 @@ fun BrowRootScreen(
             onDismissPlaylistExport = { viewModel.dismissPlaylistExport() },
             onUpdateTaskExportMetadata = { id, mute, startMs, endMs, rotationDeg ->
                 viewModel.updateTaskExportMetadata(id, mute, startMs, endMs, rotationDeg)
+            },
+            onBatchUpdateExportMetadata = { ids, mute, startMs, endMs, rotationDeg ->
+                viewModel.batchUpdateTaskExportMetadata(ids, mute, startMs, endMs, rotationDeg)
             },
             onArchiveVideo = { task, del -> viewModel.archiveVideo(task, del) },
             onArchivePlaylist = { pl, del -> viewModel.archivePlaylist(pl, del) },
@@ -1170,6 +1178,18 @@ fun BrowRootScreen(
 
         var previewActivated by remember(picker.media.id) { mutableStateOf(false) }
 
+        // Keep pinned sticky defaults in sync whenever the user edits metadata on the active sheet
+        LaunchedEffect(muteInExport, trimStartMs, trimEndMs, rotationDegrees, stickyDownloadMetadata.pinned) {
+            if (stickyDownloadMetadata.pinned) {
+                viewModel.syncStickyDownloadMetadataIfPinned(
+                    muteInExport = muteInExport,
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs,
+                    rotationDegrees = rotationDegrees
+                )
+            }
+        }
+
         // Drive live looping trimmed/rotated playback on the background <video> as soon as the user trims, mutes, or rotates
         LaunchedEffect(picker.media.id, trimExpanded, trimStartMs, trimEndMs, muteInExport, rotationDegrees) {
             if (trimExpanded || trimStartMs > 0L || trimEndMs > 0L || muteInExport || rotationDegrees != 0) {
@@ -1207,7 +1227,7 @@ fun BrowRootScreen(
                     .padding(bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header row: title + quality badge + close button
+                // Header row: title + pin sticky metadata toggle + quality badge + close button
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1223,13 +1243,53 @@ fun BrowRootScreen(
                         Text(
                             text = if (trimExpanded) {
                                 "Background video loops your trimmed range"
+                            } else if (stickyDownloadMetadata.pinned) {
+                                "Pinned settings carry to next video"
                             } else {
                                 picker.title
                             },
-                            color = if (trimExpanded) AccentGreen else TextSecondary,
+                            color = if (trimExpanded) AccentGreen else if (stickyDownloadMetadata.pinned) AccentPrimary else TextSecondary,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    // Pin toggle: keeps current rotation / mute / trim pre-applied for subsequent videos in a streak
+                    val isPinned = stickyDownloadMetadata.pinned
+                    Row(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .clip(CircleShape)
+                            .background(if (isPinned) AccentPrimary.copy(alpha = 0.2f) else SurfaceElevated)
+                            .border(
+                                1.dp,
+                                if (isPinned) AccentPrimary else SurfaceBorder,
+                                CircleShape
+                            )
+                            .clickable {
+                                viewModel.setStickyDownloadMetadata(
+                                    pinned = !isPinned,
+                                    muteInExport = muteInExport,
+                                    trimStartMs = trimStartMs,
+                                    trimEndMs = trimEndMs,
+                                    rotationDegrees = rotationDegrees
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PushPin,
+                            contentDescription = if (isPinned) "Unpin download settings" else "Pin settings for next downloads",
+                            tint = if (isPinned) AccentPrimary else TextSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (isPinned) "Pinned" else "Pin",
+                            color = if (isPinned) AccentPrimary else TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (isPinned) FontWeight.Bold else FontWeight.Medium
                         )
                     }
                     if (picker.variants.size <= 1) {
