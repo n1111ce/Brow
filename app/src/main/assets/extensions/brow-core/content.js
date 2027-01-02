@@ -681,7 +681,7 @@
   });
 
   function resolveHookedVideoMedia(video) {
-    const empty = { directUrl: "", audioUrl: "", segmentUrls: [], audioSegmentUrls: [] };
+    const empty = { directUrl: "", audioUrl: "", segmentUrls: [], audioSegmentUrls: [], isVideoOnly: false };
     if (!video || video.tagName !== "VIDEO") return empty;
     try {
       video.removeAttribute("data-brow-resolved-media");
@@ -694,7 +694,8 @@
         directUrl: (parsed && typeof parsed.directUrl === "string") ? parsed.directUrl : "",
         audioUrl: (parsed && typeof parsed.audioUrl === "string") ? parsed.audioUrl : "",
         segmentUrls: (parsed && Array.isArray(parsed.segmentUrls)) ? parsed.segmentUrls : [],
-        audioSegmentUrls: (parsed && Array.isArray(parsed.audioSegmentUrls)) ? parsed.audioSegmentUrls : []
+        audioSegmentUrls: (parsed && Array.isArray(parsed.audioSegmentUrls)) ? parsed.audioSegmentUrls : [],
+        isVideoOnly: !!(parsed && parsed.isVideoOnly)
       };
     } catch (e) {
       return empty;
@@ -1061,6 +1062,7 @@
           boundAudioUrl: hooked.audioUrl,
           boundSegmentUrls: hooked.segmentUrls,
           boundAudioSegmentUrls: hooked.audioSegmentUrls,
+          boundVideoIsVideoOnly: !!(hooked.isVideoOnly && !resolveDirectVideoSrc(video)),
           isBlob: isBlob,
           title: title,
           pageUrl: location.href,
@@ -1088,7 +1090,8 @@
       ev.stopImmediatePropagation();
       if (Date.now() < suppressClickUntil) return;
       const hooked = resolveHookedVideoMedia(video);
-      const url = resolveDirectVideoSrc(video) || hooked.directUrl;
+      const directDomUrl = resolveDirectVideoSrc(video);
+      const url = directDomUrl || hooked.directUrl;
       const isBlob = !url && (
         (video.currentSrc || "").startsWith("blob:") ||
         (video.src || "").startsWith("blob:") ||
@@ -1113,6 +1116,7 @@
           boundAudioUrl: hooked.audioUrl,
           boundSegmentUrls: hooked.segmentUrls,
           boundAudioSegmentUrls: hooked.audioSegmentUrls,
+          boundVideoIsVideoOnly: !!(hooked.isVideoOnly && !directDomUrl),
           isBlob: isBlob,
           poster: poster,
           title: title,
@@ -1148,7 +1152,8 @@
       ev.stopImmediatePropagation();
       if (Date.now() < suppressClickUntil) return;
       const hooked = resolveHookedVideoMedia(video);
-      const url = resolveDirectVideoSrc(video) || hooked.directUrl;
+      const directDomUrl = resolveDirectVideoSrc(video);
+      const url = directDomUrl || hooked.directUrl;
       const isBlob = !url && (
         (video.currentSrc || "").startsWith("blob:") ||
         (video.src || "").startsWith("blob:") ||
@@ -1169,6 +1174,7 @@
           boundAudioUrl: hooked.audioUrl,
           boundSegmentUrls: hooked.segmentUrls,
           boundAudioSegmentUrls: hooked.audioSegmentUrls,
+          boundVideoIsVideoOnly: !!(hooked.isVideoOnly && !directDomUrl),
           isBlob: isBlob,
           poster: poster,
           title: title,

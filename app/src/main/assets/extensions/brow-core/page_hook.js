@@ -224,10 +224,10 @@
 
   function isExplicitMultiFileSegmentUrl(urlStr) {
     const lower = (urlStr || "").toLowerCase();
-    if (/[?&](mime|mime_type)=video/i.test(lower)) return false;
+    if (/[?&](mime|mime_type)=(video|audio)/i.test(lower)) return false;
     return (
-      /(\.ts|\.m4s|\.m4a|\.aac|\.f4f|\.cmfv|\.cmfa|\.vtt)(\?|$|#)/i.test(lower) ||
-      /(?:\/|_|-)(init|header|seg|segment|chunk|frag|fragment|part|slice|media_)\d*\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
+      /(\.ts|\.m4s|\.f4f|\.cmfv|\.cmfa|\.vtt)(\?|$|#)/i.test(lower) ||
+      /(?:\/|_|-)(init|header|seg|segment|chunk|frag|fragment|part|slice|media_)\d*\.(mp4|m4v|m4a|aac|webm)(\?|$|#)/i.test(lower) ||
       /\/(seg|chunk|frag)[-_]?\d+/i.test(lower) ||
       /[?&](sq|seg|segment|part)=\d+/i.test(lower)
     );
@@ -237,6 +237,166 @@
     if (map.size <= maxSize) return;
     const firstKey = map.keys().next().value;
     if (firstKey !== undefined) map.delete(firstKey);
+  }
+
+  // Authoritative videoCleanUrl -> audioCleanUrl mapping extracted from ISO/IEC 23009-1
+  // inline MPEG-DASH <MPD> XML payloads embedded in SPA JSON/GraphQL/API responses or <script> tags.
+  const inlineDashVideoToAudio = new Map();
+
+  function parseInlineMpdXml(mpdXml) {
+    try {
+      if (!mpdXml || mpdXml.indexOf("<MPD") === -1) return;
+      const doc = new DOMParser().parseFromString(mpdXml, "text/xml");
+      if (!doc || doc.getElementsByTagName("parsererror").length > 0) return;
+      const periods = doc.getElementsByTagName("Period");
+      const containers = periods && periods.length > 0 ? Array.from(periods) : [doc.documentElement];
+      for (let pi = 0; pi < containers.length; pi++) {
+        const periodEl = containers[pi];
+        if (!periodEl) continue;
+        const adaptSets = periodEl.getElementsByTagName("AdaptationSet");
+        const videoUrls = [];
+        let bestAudioUrl = "";
+        let bestAudioBw = -1;
+
+        for (let ai = 0; ai < adaptSets.length; ai++) {
+          const aset = adaptSets[ai];
+          const aMime = (aset.getAttribute("mimeType") || "").toLowerCase();
+          const aContent = (aset.getAttribute("contentType") || "").toLowerCase();
+          const aCodecs = (aset.getAttribute("codecs") || "").toLowerCase();
+          const reps = aset.getElementsByTagName("Representation");
+
+          for (let ri = 0; ri < reps.length; ri++) {
+            const rep = reps[ri];
+            const rMime = (rep.getAttribute("mimeType") || aMime).toLowerCase();
+            const rCodecs = (rep.getAttribute("codecs") || aCodecs).toLowerCase();
+            const rWidth = parseInt(rep.getAttribute("width") || aset.getAttribute("width") || "0", 10) || 0;
+            const rHeight = parseInt(rep.getAttribute("height") || aset.getAttribute("height") || "0", 10) || 0;
+            const rBw = parseInt(rep.getAttribute("bandwidth") || "0", 10) || 0;
+            const hasSamplingRate = !!(rep.getAttribute("audioSamplingRate") || aset.getAttribute("audioSamplingRate"));
+
+            const baseEl = rep.getElementsByTagName("BaseURL")[0] || aset.getElementsByTagName("BaseURL")[0];
+            const rawBase = baseEl && baseEl.textContent ? baseEl.textContent.trim() : "";
+            const normUrl = normalizeHttpUrl(rawBase);
+            if (!normUrl) continue;
+            const clean = stripRangeParams(normUrl);
+
+            const isAudio =
+              rMime.startsWith("audio/") ||
+              aContent === "audio" ||
+              hasSamplingRate ||
+              (rWidth === 0 && rHeight === 0 && /(mp4a|opus|vorbis|flac|ac-3|ec-3)/.test(rCodecs));
+            const isVideo =
+              !isAudio &&
+              (rMime.startsWith("video/") || aContent === "video" || rWidth > 0 || rHeight > 0);
+
+            if (isAudio) {
+              if (rBw >= bestAudioBw) {
+                bestAudioBw = rBw;
+                bestAudioUrl = clean;
+              }
+            } else if (isVideo) {
+              videoUrls.push(clean);
+            }
+          }
+        }
+
+        if (bestAudioUrl && videoUrls.length > 0) {
+          for (let vi = 0; vi < videoUrls.length; vi++) {
+            const vClean = videoUrls[vi];
+            if (vClean && vClean !== bestAudioUrl) {
+              inlineDashVideoToAudio.set(vClean, bestAudioUrl);
+              trimMap(inlineDashVideoToAudio, 500);
+            }
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  function scanTextForInlineMpd(rawText) {
+    try {
+      if (!rawText || typeof rawText !== "string" || rawText.length < 40) return;
+      const hasRawMpd = rawText.indexOf("<MPD") !== -1;
+      const hasEscMpd = !hasRawMpd && (rawText.indexOf("\\u003cMPD") !== -1 || rawText.indexOf("\\u003CMPD") !== -1);
+      if (!hasRawMpd && !hasEscMpd) return;
+
+      // Fast path: raw XML response (e.g. direct .mpd fetch)
+      const trimmed = rawText.trimStart();
+      if (trimmed.startsWith("<?xml") || trimmed.startsWith("<MPD")) {
+        parseInlineMpdXml(trimmed);
+        return;
+      }
+
+      // Embedded inside JSON / HTML script payload: match each JSON-encoded or raw <MPD...MPD> block
+      let normalized = rawText;
+      if (hasEscMpd) {
+        normalized = normalized
+          .replace(/\\u003[cC]/g, "<")
+          .replace(/\\u003[eE]/g, ">")
+          .replace(/\\u0026/g, "&");
+      }
+      const mpdRegex = /<MPD[\s\S]{20,60000}?<\/MPD>/g;
+      let match;
+      let count = 0;
+      while ((match = mpdRegex.exec(normalized)) !== null && count < 40) {
+        count++;
+        let xml = match[0];
+        if (xml.indexOf('\\"') !== -1 || xml.indexOf("\\/") !== -1 || xml.indexOf("\\n") !== -1) {
+          xml = xml
+            .replace(/\\"/g, '"')
+            .replace(/\\\//g, "/")
+            .replace(/\\n/g, "\n")
+            .replace(/\\r/g, "")
+            .replace(/\\t/g, " ")
+            .replace(/\\u0026/g, "&")
+            .replace(/\\u003[cC]/g, "<")
+            .replace(/\\u003[eE]/g, ">");
+        }
+        parseInlineMpdXml(xml);
+      }
+    } catch (e) {}
+  }
+
+  function scanJsonObjectForInlineMpd(obj, depth) {
+    if (!obj || depth > 10) return;
+    if (typeof obj === "string") {
+      if (obj.indexOf("<MPD") !== -1 || obj.indexOf("\\u003cMPD") !== -1) {
+        scanTextForInlineMpd(obj);
+      }
+      return;
+    }
+    if (Array.isArray(obj)) {
+      const lim = Math.min(obj.length, 80);
+      for (let i = 0; i < lim; i++) {
+        scanJsonObjectForInlineMpd(obj[i], depth + 1);
+      }
+      return;
+    }
+    if (typeof obj === "object") {
+      const keys = Object.keys(obj);
+      const lim = Math.min(keys.length, 60);
+      for (let i = 0; i < lim; i++) {
+        scanJsonObjectForInlineMpd(obj[keys[i]], depth + 1);
+      }
+    }
+  }
+
+  // Scan initial SSR <script> payloads once after DOM parse
+  function scanInitialScriptsForInlineMpd() {
+    try {
+      const scripts = document.querySelectorAll("script");
+      for (let i = 0; i < scripts.length; i++) {
+        const txt = scripts[i] && scripts[i].textContent;
+        if (txt && (txt.indexOf("<MPD") !== -1 || txt.indexOf("\\u003cMPD") !== -1)) {
+          scanTextForInlineMpd(txt);
+        }
+      }
+    } catch (e) {}
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", scanInitialScriptsForInlineMpd, { once: true });
+  } else {
+    setTimeout(scanInitialScriptsForInlineMpd, 0);
   }
 
   function toUint8View(data) {
@@ -429,6 +589,48 @@
         };
       }
 
+      const origBytes = Response.prototype.bytes;
+      if (typeof origBytes === "function") {
+        Response.prototype.bytes = function () {
+          const meta = getRespMeta(this);
+          const p = origBytes.apply(this, arguments);
+          if (meta && p && typeof p.then === "function") {
+            p.then((u8) => {
+              try {
+                if (u8 && u8.buffer) bufferToMeta.set(u8.buffer, meta);
+              } catch (e) {}
+            }).catch(() => {});
+          }
+          return p;
+        };
+      }
+
+      const origText = Response.prototype.text;
+      if (typeof origText === "function") {
+        Response.prototype.text = function () {
+          const p = origText.apply(this, arguments);
+          if (p && typeof p.then === "function") {
+            p.then((txt) => {
+              try { scanTextForInlineMpd(txt); } catch (e) {}
+            }).catch(() => {});
+          }
+          return p;
+        };
+      }
+
+      const origJson = Response.prototype.json;
+      if (typeof origJson === "function") {
+        Response.prototype.json = function () {
+          const p = origJson.apply(this, arguments);
+          if (p && typeof p.then === "function") {
+            p.then((obj) => {
+              try { scanJsonObjectForInlineMpd(obj, 0); } catch (e) {}
+            }).catch(() => {});
+          }
+          return p;
+        };
+      }
+
       const origClone = Response.prototype.clone;
       if (typeof origClone === "function") {
         Response.prototype.clone = function () {
@@ -527,7 +729,9 @@
           get: function () {
             const val = respDesc.get.call(this);
             try {
-              if (val && typeof val === "object") {
+              if (typeof val === "string") {
+                scanTextForInlineMpd(val);
+              } else if (val && typeof val === "object") {
                 const info = xhrToInfo.get(this);
                 const finalUrl = normalizeHttpUrl(this.responseURL) || (info && info.reqUrl) || "";
                 if (finalUrl) {
@@ -542,6 +746,57 @@
                     else if (val instanceof ArrayBuffer) bufferToMeta.set(val, meta);
                   }
                 }
+                if (!(val instanceof Blob) && !(val instanceof ArrayBuffer) && this.responseType === "json") {
+                  scanJsonObjectForInlineMpd(val, 0);
+                }
+              }
+            } catch (e) {}
+            return val;
+          }
+        });
+      }
+      const respTextDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, "responseText");
+      if (respTextDesc && typeof respTextDesc.get === "function") {
+        Object.defineProperty(XMLHttpRequest.prototype, "responseText", {
+          configurable: true,
+          enumerable: respTextDesc.enumerable,
+          get: function () {
+            const txt = respTextDesc.get.call(this);
+            try {
+              if (typeof txt === "string") scanTextForInlineMpd(txt);
+            } catch (e) {}
+            return txt;
+          }
+        });
+      }
+    }
+  } catch (e) {}
+
+  // 4b. Hook FileReader.prototype.readAsArrayBuffer so Blob -> FileReader -> ArrayBuffer keeps SourceMeta
+  try {
+    if (typeof FileReader !== "undefined" && FileReader.prototype) {
+      const frToMeta = new WeakMap();
+      const origReadAb = FileReader.prototype.readAsArrayBuffer;
+      if (typeof origReadAb === "function") {
+        FileReader.prototype.readAsArrayBuffer = function (blob) {
+          try {
+            const meta = blob ? blobToMeta.get(blob) : null;
+            if (meta) frToMeta.set(this, meta);
+          } catch (e) {}
+          return origReadAb.apply(this, arguments);
+        };
+      }
+      const frResultDesc = Object.getOwnPropertyDescriptor(FileReader.prototype, "result");
+      if (frResultDesc && typeof frResultDesc.get === "function") {
+        Object.defineProperty(FileReader.prototype, "result", {
+          configurable: true,
+          enumerable: frResultDesc.enumerable,
+          get: function () {
+            const val = frResultDesc.get.call(this);
+            try {
+              if (val instanceof ArrayBuffer) {
+                const meta = frToMeta.get(this);
+                if (meta && !bufferToMeta.has(val)) bufferToMeta.set(val, meta);
               }
             } catch (e) {}
             return val;
@@ -957,6 +1212,7 @@
       let directAudioUrl = "";
       let videoSegmentUrls = [];
       let audioSegmentUrls = [];
+      let isVideoOnly = false;
 
       // Case A: Direct Blob created from fetch/XHR -> URL.createObjectURL(blob)
       if (src.startsWith("blob:") && blobUrlToMeta.has(src)) {
@@ -975,10 +1231,15 @@
         const sbs = msToSourceBuffers.get(ms);
         const videoEntries = [];
         const audioEntries = [];
+        let sawVideoOnlySb = false;
+        let sawMuxedSb = false;
         if (sbs) {
           sbs.forEach((sb) => {
             const st = sbToState.get(sb);
-            if (!st || !st.entries.length) return;
+            if (!st) return;
+            if (st.role === "video") sawVideoOnlySb = true;
+            if (st.role === "muxed") sawMuxedSb = true;
+            if (!st.entries.length) return;
             for (let i = 0; i < st.entries.length; i++) {
               const entry = st.entries[i];
               if (st.role === "audio" || isAudioOnlyMeta(entry)) {
@@ -988,6 +1249,10 @@
               }
             }
           });
+        }
+
+        if (sawVideoOnlySb && !sawMuxedSb) {
+          isVideoOnly = true;
         }
 
         const vAnalysis = analyzeTrackEntries(videoEntries);
@@ -1012,7 +1277,18 @@
         }
       }
 
-      // Case D: Separate synced <audio> element paired with this <video>
+      // Case D: Authoritative inline MPEG-DASH <MPD> video->audio pairing (works even when muted
+      // and before the browser ever requests the audio track, and immune to recycled MediaSources!)
+      const lookupVideoUrl = directVideoUrl || (src.startsWith("http") ? stripRangeParams(src) : "");
+      if (lookupVideoUrl) {
+        const mpdAudio = inlineDashVideoToAudio.get(lookupVideoUrl);
+        if (mpdAudio && mpdAudio !== lookupVideoUrl) {
+          directAudioUrl = mpdAudio;
+          audioSegmentUrls = [];
+        }
+      }
+
+      // Case E: Separate synced <audio> element paired with this <video>
       if (!directAudioUrl && audioSegmentUrls.length === 0) {
         const syncedAudio = findSyncedAudioElementForVideo(video);
         if (syncedAudio) {
@@ -1032,7 +1308,8 @@
           directUrl: directVideoUrl,
           audioUrl: directAudioUrl,
           segmentUrls: videoSegmentUrls,
-          audioSegmentUrls: audioSegmentUrls
+          audioSegmentUrls: audioSegmentUrls,
+          isVideoOnly: isVideoOnly
         })
       );
     } catch (e) {}

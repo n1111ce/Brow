@@ -315,7 +315,7 @@ object DashParser {
                                 val lowerCodecs = repCodecs.lowercase()
                                 val isAudio = lowerMime.startsWith("audio/") ||
                                     lowerContent == "audio" ||
-                                    (repWidth == 0 && repHeight == 0 && lowerCodecs.startsWith("mp4a"))
+                                    (repWidth == 0 && repHeight == 0 && Regex("(mp4a|opus|vorbis|flac|ac-3|ec-3)").containsMatchIn(lowerCodecs))
                                 val isVideo = !isAudio && (
                                     lowerMime.startsWith("video/") ||
                                         lowerContent == "video" ||

@@ -685,13 +685,12 @@ function isAudioOnlyMediaUrl(urlStr, contentType = "") {
 
 function isMediaSegmentUrl(urlStr) {
   const lower = (urlStr || "").toLowerCase();
-  // Allow full video URLs that carry mime=video (e.g. videoplayback?mime=video/mp4&range=...) — we strip range params instead of dropping!
-  const hasExplicitVideoMime = /[?&](mime|mime_type)=video/i.test(lower);
-  if (hasExplicitVideoMime) return false;
+  // Allow full video/audio URLs that carry mime=video or mime=audio (e.g. videoplayback?mime=audio/mp4&range=...)
+  if (/[?&](mime|mime_type)=(video|audio)/i.test(lower)) return false;
   return (
-    /(\.ts|\.m4s|\.m4a|\.f4f|\.cmfv|\.cmfa)(\?|$|#)/i.test(lower) ||
-    /(\/|_|-)(init|header|seg|segment|chunk|frag|fragment|part|slice|media_)\d*\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
-    /\/(seg|chunk|frag)[-_]?\d+/i.test(lower) && /\.(mp4|m4v|webm)(\?|$|#)/i.test(lower) ||
+    /(\.ts|\.m4s|\.f4f|\.cmfv|\.cmfa)(\?|$|#)/i.test(lower) ||
+    /(\/|_|-)(init|header|seg|segment|chunk|frag|fragment|part|slice|media_)\d*\.(mp4|m4v|m4a|aac|webm)(\?|$|#)/i.test(lower) ||
+    /\/(seg|chunk|frag)[-_]?\d+/i.test(lower) && /\.(mp4|m4v|m4a|aac|webm)(\?|$|#)/i.test(lower) ||
     /[?&](sq|seg|segment|part)=\d+/i.test(lower) && !/\.m3u8(\?|$|#)/i.test(lower)
   );
 }
@@ -839,11 +838,11 @@ function recordTabRecentMedia(tabId, frameId, mediaRecord) {
 
   const recWithFrame = Object.assign({}, mediaRecord, { frameId: frameId });
 
-  // Always keep a generous global rolling list (80 entries) so preloading 10+ videos never evicts the current video
+  // Always keep a generous rolling list (200 entries) so 100+ video doomscroll sessions never evict active clips
   const gIdx = globalRecentMedia.findIndex((item) => item.url === mediaRecord.url);
   if (gIdx >= 0) globalRecentMedia.splice(gIdx, 1);
   globalRecentMedia.unshift(recWithFrame);
-  if (globalRecentMedia.length > 80) globalRecentMedia.length = 80;
+  if (globalRecentMedia.length > 200) globalRecentMedia.length = 200;
 
   if (tabId < 0) return;
   const list = tabRecentMedia.get(tabId) || [];
@@ -852,7 +851,7 @@ function recordTabRecentMedia(tabId, frameId, mediaRecord) {
     list.splice(existingIdx, 1);
   }
   list.unshift(recWithFrame);
-  if (list.length > 80) list.length = 80;
+  if (list.length > 200) list.length = 200;
   tabRecentMedia.set(tabId, list);
 }
 
@@ -866,15 +865,81 @@ function recordTabRecentAudio(tabId, frameId, audioRecord) {
   const gIdx = globalRecentAudio.findIndex((item) => item.url === audioRecord.url);
   if (gIdx >= 0) globalRecentAudio.splice(gIdx, 1);
   globalRecentAudio.unshift(recWithFrame);
-  if (globalRecentAudio.length > 60) globalRecentAudio.length = 60;
+  if (globalRecentAudio.length > 200) globalRecentAudio.length = 200;
 
   if (tabId < 0) return;
   const list = tabRecentAudio.get(tabId) || [];
   const existingIdx = list.findIndex((item) => item.url === audioRecord.url);
   if (existingIdx >= 0) list.splice(existingIdx, 1);
   list.unshift(recWithFrame);
-  if (list.length > 60) list.length = 60;
+  if (list.length > 200) list.length = 200;
   tabRecentAudio.set(tabId, list);
+}
+
+// When page_hook.js identifies a video-only MSE SourceBuffer with no audio track captured yet
+// (e.g. muted autoplay or fast scrolling), prefer a matching captured DASH (.mpd) or master HLS (.m3u8)
+// manifest so the native downloader gets the authoritative audio track directly from the manifest.
+function findMatchingManifestForVideoOnlyTrack(tabId, frameId, videoUrl, msg) {
+  if (!videoUrl || typeof videoUrl !== "string") return null;
+  const seen = new Set();
+  const manifests = [];
+  const tabList = (tabId >= 0 ? tabRecentMedia.get(tabId) : null) || [];
+  const addIfManifest = (c) => {
+    if (!c || !c.url || seen.has(c.url)) return;
+    if (c.kind === "DASH" || (c.kind === "HLS" && !isAudioOnlyPlaylist(c.url) && !isLikelyChildVariantPlaylist(c.url))) {
+      seen.add(c.url);
+      manifests.push(c);
+    }
+  };
+  for (const c of tabList) addIfManifest(c);
+  for (const c of globalRecentMedia) addIfManifest(c);
+  if (manifests.length === 0) return null;
+
+  const vPrefixes = extractUrlDirPrefixes(videoUrl).map((p) => p.toLowerCase());
+  const vTokens = new Set(extractIdTokens(videoUrl));
+  const hintTokens = new Set([
+    ...extractIdTokens((msg && msg.poster) || ""),
+    ...extractIdTokens((msg && msg.itemHref) || ""),
+    ...extractIdTokens((msg && msg.pageUrl) || "")
+  ]);
+  const vDepth = getUrlPathDepth(videoUrl);
+
+  let best = null;
+  let bestScore = 0;
+  for (const rec of manifests) {
+    const lowerUrl = rec.url.toLowerCase();
+    let score = 0;
+    for (let pi = 0; pi < vPrefixes.length; pi++) {
+      if (lowerUrl.startsWith(vPrefixes[pi])) {
+        score += (pi === 0 ? 4500 : 3000);
+        if (getUrlPathDepth(rec.url) <= vDepth) score += 200;
+        break;
+      }
+    }
+    let tokHits = 0;
+    for (const tok of vTokens) {
+      if (lowerUrl.includes(tok)) {
+        tokHits++;
+        if (tokHits >= 2) break;
+      }
+    }
+    if (tokHits > 0) score += tokHits * 2000;
+    for (const tok of hintTokens) {
+      if (lowerUrl.includes(tok)) {
+        score += 1000;
+        break;
+      }
+    }
+    if (rec.frameId === frameId) score += 40;
+    if (rec.kind === "DASH") score += 80;
+    if (rec.kind === "HLS" && isLikelyMasterPlaylist(rec.url)) score += 100;
+
+    if (score >= 1000 && score > bestScore) {
+      bestScore = score;
+      best = rec;
+    }
+  }
+  return best;
 }
 
 function correlateAudioForVideo(tabId, frameId, videoUrl, msg, videoDetectedAt = 0) {
@@ -1009,6 +1074,12 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
       const resolvedKind = classifyMediaUrl(cleanBound, ct) || "VIDEO";
       let resolvedAudio = cleanBoundAudio && cleanBoundAudio !== cleanBound ? cleanBoundAudio : "";
       if (!resolvedAudio && boundAudioSegs.length === 0 && resolvedKind === "VIDEO") {
+        if (msg.boundVideoIsVideoOnly) {
+          const manifest = findMatchingManifestForVideoOnlyTrack(tabId, frameId, cleanBound, msg);
+          if (manifest && manifest.url) {
+            return manifest;
+          }
+        }
         resolvedAudio = correlateAudioForVideo(tabId, frameId, cleanBound, msg);
       }
       return {
@@ -1467,7 +1538,8 @@ browser.webRequest.onBeforeSendHeaders.addListener(
     }
 
     const kind = classifyMediaUrl(url, "");
-    if (kind || details.type === "media" || details.type === "xmlhttprequest" || details.type === "other") {
+    const isAudioReq = isAudioOnlyMediaUrl(url, "");
+    if (kind || isAudioReq || details.type === "media" || details.type === "xmlhttprequest" || details.type === "other") {
       const captured = {};
       for (const h of reqHeaders) {
         const name = h.name.toLowerCase();
@@ -1489,15 +1561,15 @@ browser.webRequest.onBeforeSendHeaders.addListener(
         if (cleanReqUrl !== url) {
           recentHeaders.set(cleanReqUrl, captured);
         }
-        while (recentHeaders.size > 400) {
+        while (recentHeaders.size > 1200) {
           const firstKey = recentHeaders.keys().next().value;
           recentHeaders.delete(firstKey);
         }
         const reqOrigin = extractUrlOrigin(url);
-        if (reqOrigin && (kind || isMediaSegmentUrl(url))) {
+        if (reqOrigin && (kind || isAudioReq || isMediaSegmentUrl(url))) {
           const prevOriginHdrs = recentOriginHeaders.get(reqOrigin) || {};
           recentOriginHeaders.set(reqOrigin, Object.assign({}, prevOriginHdrs, captured));
-          while (recentOriginHeaders.size > 120) {
+          while (recentOriginHeaders.size > 200) {
             const firstOrigin = recentOriginHeaders.keys().next().value;
             recentOriginHeaders.delete(firstOrigin);
           }
@@ -1556,7 +1628,7 @@ browser.webRequest.onHeadersReceived.addListener(
     if (contentType) {
       recentContentTypes.set(url, contentType);
       if (cleanUrl !== url) recentContentTypes.set(cleanUrl, contentType);
-      if (recentContentTypes.size > 300) {
+      if (recentContentTypes.size > 800) {
         const firstKey = recentContentTypes.keys().next().value;
         recentContentTypes.delete(firstKey);
       }
@@ -1711,6 +1783,28 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       const boundAudioSegs = Array.isArray(msg.boundAudioSegmentUrls) ? msg.boundAudioSegmentUrls : [];
       let resolvedAudio = cleanAudio && cleanAudio !== validDirect ? cleanAudio : "";
       if (!resolvedAudio && boundAudioSegs.length === 0 && kind === "VIDEO") {
+        if (msg.boundVideoIsVideoOnly) {
+          const manifest = findMatchingManifestForVideoOnlyTrack(tabId, frameId, validDirect, msg);
+          if (manifest && manifest.url) {
+            postToNative({
+              type: nativeType,
+              url: manifest.url,
+              audioUrl: manifest.audioUrl || "",
+              videoSegmentUrls: manifest.videoSegmentUrls || [],
+              audioSegmentUrls: manifest.audioSegmentUrls || [],
+              kind: manifest.kind || "HLS",
+              contentType: manifest.contentType || "",
+              sizeBytes: manifest.sizeBytes || -1,
+              durationMs: durationMs,
+              pageUrl: msg.pageUrl || manifest.pageUrl || senderUrl || "",
+              headers: manifest.headers || hdrs || {},
+              qualityLabel: msg.qualityLabel || manifest.qualityLabel || "",
+              thumbnailUrl: resolvedThumb || manifest.thumbnailUrl || "",
+              title: msg.title || ""
+            });
+            return;
+          }
+        }
         resolvedAudio = correlateAudioForVideo(tabId, frameId, validDirect, msg);
       }
       postToNative({

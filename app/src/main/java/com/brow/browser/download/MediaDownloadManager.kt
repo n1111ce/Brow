@@ -390,7 +390,11 @@ class MediaDownloadManager(
             if (parsed.isMaster || parsed.segments.isEmpty() || parsed.drmMethod != null) return false
 
             val keyCache = mutableMapOf<String, ByteArray>()
-            val initBytes = parsed.initMapUrl?.let { fetchBytesWithRetry(it, headers, fallbackQueryToken = queryToken) }
+            val initBytes = parsed.initMapUrl?.let {
+                fetchBytesWithRetry(it, headers, fallbackQueryToken = queryToken, byteRange = parsed.initMapByteRange)
+            }
+            val isRawAac = parsed.initMapUrl == null &&
+                parsed.segments.first().url.substringBefore("?").endsWith(".aac", ignoreCase = true)
             val tempDir = File(context.cacheDir, "hls_audio_${System.currentTimeMillis()}").apply { mkdirs() }
             val semaphore = Semaphore(6)
             try {
@@ -398,10 +402,16 @@ class MediaDownloadManager(
                     parsed.segments.mapIndexed { idx, seg ->
                         async(Dispatchers.IO) {
                             semaphore.withPermit {
-                                val raw = fetchBytesWithRetry(seg.url, headers, fallbackQueryToken = queryToken)
+                                val raw = fetchBytesWithRetry(
+                                    seg.url,
+                                    headers,
+                                    fallbackQueryToken = queryToken,
+                                    byteRange = seg.byteRange
+                                )
                                 val dec = decryptIfNeeded(raw, seg, keyCache, headers, queryToken)
+                                val cleaned = if (isRawAac) stripLeadingId3v2IfAdts(dec) else dec
                                 val f = File(tempDir, "ha_${idx.toString().padStart(6, '0')}.bin")
-                                f.writeBytes(dec)
+                                f.writeBytes(cleaned)
                                 f
                             }
                         }
@@ -1029,8 +1039,12 @@ class MediaDownloadManager(
                 }
 
                 val childQueryToken = Uri.parse(targetUrl).encodedQuery?.takeIf { it.isNotBlank() } ?: masterQueryToken
+                val audioQueryToken = resolvedAudioUrl?.let { Uri.parse(it).encodedQuery?.takeIf { q -> q.isNotBlank() } }
+                    ?: masterQueryToken
                 val keyCache = mutableMapOf<String, ByteArray>()
-                val initBytes = parsed.initMapUrl?.let { fetchBytesWithRetry(it, effHeaders, fallbackQueryToken = childQueryToken) }
+                val initBytes = parsed.initMapUrl?.let {
+                    fetchBytesWithRetry(it, effHeaders, fallbackQueryToken = childQueryToken, byteRange = parsed.initMapByteRange)
+                }
 
                 val completed = AtomicInteger(0)
                 val totalBytes = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1041,7 +1055,12 @@ class MediaDownloadManager(
                     parsed.segments.mapIndexed { idx, seg ->
                         async(Dispatchers.IO) {
                             semaphore.withPermit {
-                                val raw = fetchBytesWithRetry(seg.url, effHeaders, fallbackQueryToken = childQueryToken)
+                                val raw = fetchBytesWithRetry(
+                                    seg.url,
+                                    effHeaders,
+                                    fallbackQueryToken = childQueryToken,
+                                    byteRange = seg.byteRange
+                                )
                                 val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders, childQueryToken)
                                 val segFile = File(tempDir, "vseg_${idx.toString().padStart(6, '0')}.bin")
                                 segFile.writeBytes(decrypted)
@@ -1074,17 +1093,32 @@ class MediaDownloadManager(
 
                 var assembledAudioFile: File? = null
                 if (parsedAudio != null) {
-                    val audioInitBytes = parsedAudio.initMapUrl?.let { fetchBytesWithRetry(it, effHeaders, fallbackQueryToken = childQueryToken) }
+                    val audioInitBytes = parsedAudio.initMapUrl?.let {
+                        fetchBytesWithRetry(
+                            it,
+                            effHeaders,
+                            fallbackQueryToken = audioQueryToken,
+                            byteRange = parsedAudio.initMapByteRange
+                        )
+                    }
+                    val isRawAudioAac = parsedAudio.initMapUrl == null &&
+                        parsedAudio.segments.first().url.substringBefore("?").endsWith(".aac", ignoreCase = true)
                     val audioSegFiles = coroutineScope {
                         parsedAudio.segments.mapIndexed { idx, seg ->
                             async(Dispatchers.IO) {
                                 semaphore.withPermit {
-                                    val raw = fetchBytesWithRetry(seg.url, effHeaders, fallbackQueryToken = childQueryToken)
-                                    val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders, childQueryToken)
+                                    val raw = fetchBytesWithRetry(
+                                        seg.url,
+                                        effHeaders,
+                                        fallbackQueryToken = audioQueryToken,
+                                        byteRange = seg.byteRange
+                                    )
+                                    val decrypted = decryptIfNeeded(raw, seg, keyCache, effHeaders, audioQueryToken)
+                                    val cleaned = if (isRawAudioAac) stripLeadingId3v2IfAdts(decrypted) else decrypted
                                     val segFile = File(tempDir, "aseg_${idx.toString().padStart(6, '0')}.bin")
-                                    segFile.writeBytes(decrypted)
+                                    segFile.writeBytes(cleaned)
                                     val done = completed.incrementAndGet()
-                                    val bytesSoFar = totalBytes.addAndGet(decrypted.size.toLong())
+                                    val bytesSoFar = totalBytes.addAndGet(cleaned.size.toLong())
                                     val p = (done.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.92f)
                                     val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
                                     val speedMbps = (bytesSoFar / (1024.0 * 1024.0)) / elapsedSec
@@ -1099,7 +1133,8 @@ class MediaDownloadManager(
                             }
                         }.awaitAll()
                     }
-                    val aFile = File(tempDir, "assembled_audio.mp4")
+                    val aExt = if (isRawAudioAac) "aac" else "mp4"
+                    val aFile = File(tempDir, "assembled_audio.$aExt")
                     FileOutputStream(aFile).use { out ->
                         if (audioInitBytes != null) out.write(audioInitBytes)
                         audioSegFiles.forEach { file ->
@@ -1856,29 +1891,91 @@ class MediaDownloadManager(
         }
     }
 
+    private fun sliceByteRange(bytes: ByteArray, byteRange: Pair<Long, Long>): ByteArray {
+        val start = byteRange.first.toInt().coerceIn(0, bytes.size)
+        val endExclusive = (byteRange.second + 1L).toInt().coerceIn(start, bytes.size)
+        return if (start == 0 && endExclusive == bytes.size) bytes else bytes.copyOfRange(start, endExclusive)
+    }
+
+    /**
+     * RFC 8216 §3.4 prepends an ID3v2 timestamp tag (`ID3...`) to every raw ADTS `.aac` HLS segment.
+     * Stripping inline ID3v2 headers before concatenating segments keeps the assembled `.aac` stream
+     * cleanly parseable by Android MediaExtractor and Media3 AdtsExtractor.
+     */
+    private fun stripLeadingId3v2IfAdts(bytes: ByteArray): ByteArray {
+        var offset = 0
+        while (offset + 10 <= bytes.size &&
+            bytes[offset] == 0x49.toByte() && // 'I'
+            bytes[offset + 1] == 0x44.toByte() && // 'D'
+            bytes[offset + 2] == 0x33.toByte() // '3'
+        ) {
+            val tagSize = ((bytes[offset + 6].toInt() and 0x7F) shl 21) or
+                ((bytes[offset + 7].toInt() and 0x7F) shl 14) or
+                ((bytes[offset + 8].toInt() and 0x7F) shl 7) or
+                (bytes[offset + 9].toInt() and 0x7F)
+            val next = offset + 10 + tagSize
+            if (next <= offset || next > bytes.size) break
+            offset = next
+        }
+        return if (offset > 0 && offset < bytes.size) bytes.copyOfRange(offset, bytes.size) else bytes
+    }
+
     private suspend fun fetchBytesOnce(
         url: String,
         referer: String?,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        byteRange: Pair<Long, Long>? = null
     ): ByteArray {
         val engine = geckoProvider()
+        val reqHeaders = if (byteRange != null) {
+            headers + ("Range" to "bytes=${byteRange.first}-${byteRange.second}")
+        } else {
+            headers
+        }
+        // When a byte-range is requested, prefer OkHttp first so exact HTTP 206 Range is sent cleanly
+        if (byteRange != null) {
+            try {
+                http.newCall(buildRequest(url, reqHeaders)).execute().use { resp ->
+                    if (resp.isSuccessful || resp.code == 206) {
+                        val ct = resp.header("Content-Type")?.lowercase() ?: ""
+                        if (!isErrorContentType(ct)) {
+                            val bytes = resp.body?.bytes()
+                            if (bytes != null && bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) {
+                                return if (resp.code == 206) bytes else sliceByteRange(bytes, byteRange)
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
         // 1. Primary path: fetch through Gecko's own network stack with rewritten Referer/Origin/Cookie/UA
         if (engine.isBrowserFetchAvailable()) {
-            val res = engine.fetchBytesViaBrowser(url, referer, headers = headers)
+            val res = engine.fetchBytesViaBrowser(url, referer, headers = reqHeaders)
             if (res.isSuccess) {
                 val bytes = res.getOrThrow()
-                if (bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) return bytes
+                if (bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) {
+                    return if (byteRange != null && bytes.size > (byteRange.second - byteRange.first + 1L)) {
+                        sliceByteRange(bytes, byteRange)
+                    } else {
+                        bytes
+                    }
+                }
             }
         }
         // 2. Immediate fallback in the same attempt: direct OkHttp with full captured headers
-        http.newCall(buildRequest(url, headers)).execute().use { resp ->
-            if (resp.isSuccessful) {
+        http.newCall(buildRequest(url, reqHeaders)).execute().use { resp ->
+            if (resp.isSuccessful || resp.code == 206) {
                 val ct = resp.header("Content-Type")?.lowercase() ?: ""
                 if (isErrorContentType(ct)) {
                     throw CorruptDownloadException("Segment returned an error page")
                 }
                 val bytes = resp.body?.bytes()
-                if (bytes != null && bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) return bytes
+                if (bytes != null && bytes.isNotEmpty() && !looksLikeHtmlOrErrorBytes(bytes)) {
+                    return if (byteRange != null && resp.code != 206) sliceByteRange(bytes, byteRange) else bytes
+                }
                 throw CorruptDownloadException("Empty or invalid segment body")
             }
             throw IllegalStateException("HTTP ${resp.code}")
@@ -1889,21 +1986,22 @@ class MediaDownloadManager(
         url: String,
         headers: Map<String, String>,
         maxAttempts: Int = 4,
-        fallbackQueryToken: String? = null
+        fallbackQueryToken: String? = null,
+        byteRange: Pair<Long, Long>? = null
     ): ByteArray {
         val referer = headers.entries.firstOrNull { it.key.equals("referer", ignoreCase = true) }?.value
         var lastError: Exception? = null
 
         for (attempt in 1..maxAttempts) {
             try {
-                return fetchBytesOnce(url, referer, headers)
+                return fetchBytesOnce(url, referer, headers, byteRange)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val tokenUrl = if (isHttpAuthOrForbiddenError(e)) appendQueryTokenIfMissing(url, fallbackQueryToken) else null
                 if (tokenUrl != null) {
                     try {
-                        return fetchBytesOnce(tokenUrl, referer, headers)
+                        return fetchBytesOnce(tokenUrl, referer, headers, byteRange)
                     } catch (e2: CancellationException) {
                         throw e2
                     } catch (e2: Exception) {

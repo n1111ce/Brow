@@ -14,6 +14,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
@@ -28,9 +29,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Combines separate video + audio streams (e.g. DASH / CMAF HLS / split-track MSE) or remuxes
  * fragmented MP4 / MPEG-TS into a clean, seekable standard `.mp4` (or `.webm`) container.
  *
- * When an external audio track uses a codec incompatible with MP4 (such as Opus, Vorbis, FLAC,
- * or WebM audio), it automatically transcodes ONLY the audio track to AAC via Media3 Transformer
- * and muxes it with the untouched original video track (zero video re-encoding).
+ * Pass 1: Zero-reencode direct `MediaMuxer` (instant, preserves original quality 100%).
+ * Pass 2: Audio-only Media3 AAC transcode + zero-reencode video `MediaMuxer` (for Opus/Vorbis/FLAC/WebM audio).
+ * Pass 3: Universal Media3 dual-sequence `Composition(videoSeq, audioSeq)` fallback when `MediaMuxer`
+ *         cannot accept the video+audio combination directly (e.g. VP9/AV1 video + separate audio), ensuring
+ *         external audio is NEVER silently dropped.
  */
 object Mp4TrackMuxer {
 
@@ -68,6 +71,25 @@ object Mp4TrackMuxer {
                 }
             } finally {
                 transcodedAudio.delete()
+            }
+
+            // 3. Universal fallback: Media3 dual-sequence Composition merges ANY video codec
+            // (VP9/AV1/HEVC/H264/WebM/fMP4) with ANY audio codec (Opus/Vorbis/AAC/ADTS/WebM) into MP4.
+            val composedOut = File(
+                outputFile.parentFile ?: context.cacheDir,
+                "composed_av_${System.currentTimeMillis()}.mp4"
+            )
+            try {
+                if (composeVideoAndAudioWithMedia3(context.applicationContext, videoFile, audioFile!!, composedOut)) {
+                    if (outputFile.exists()) outputFile.delete()
+                    if (composedOut.renameTo(outputFile)) {
+                        return true
+                    }
+                    composedOut.copyTo(outputFile, overwrite = true)
+                    return outputFile.exists() && outputFile.length() > 1024L
+                }
+            } finally {
+                composedOut.delete()
             }
         }
 
@@ -356,6 +378,75 @@ object Mp4TrackMuxer {
 
         val finished = try {
             latch.await(45, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            false
+        }
+        if (!finished) {
+            mainHandler.post {
+                try { transformer?.cancel() } catch (_: Exception) {}
+            }
+            return false
+        }
+        return succeeded.get()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun composeVideoAndAudioWithMedia3(
+        context: Context,
+        videoFile: File,
+        audioFile: File,
+        outputMp4: File
+    ): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return false
+        }
+        val latch = CountDownLatch(1)
+        val succeeded = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        var transformer: Transformer? = null
+
+        mainHandler.post {
+            try {
+                if (outputMp4.exists()) outputMp4.delete()
+                val videoItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(videoFile)))
+                    .setRemoveAudio(true)
+                    .build()
+                val audioItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(audioFile)))
+                    .setRemoveVideo(true)
+                    .build()
+                val videoSeq = EditedMediaItemSequence.Builder(videoItem).build()
+                val audioSeq = EditedMediaItemSequence.Builder(audioItem).build()
+                val composition = Composition.Builder(listOf(videoSeq, audioSeq)).build()
+
+                val tr = Transformer.Builder(context)
+                    .setVideoMimeType(MimeTypes.VIDEO_H264)
+                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            succeeded.set(outputMp4.exists() && outputMp4.length() > 1024L)
+                            latch.countDown()
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            succeeded.set(false)
+                            latch.countDown()
+                        }
+                    })
+                    .build()
+                transformer = tr
+                tr.start(composition, outputMp4.absolutePath)
+            } catch (_: Exception) {
+                succeeded.set(false)
+                latch.countDown()
+            }
+        }
+
+        val finished = try {
+            latch.await(90, TimeUnit.SECONDS)
         } catch (_: InterruptedException) {
             false
         }
