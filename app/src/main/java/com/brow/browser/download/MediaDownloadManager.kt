@@ -338,6 +338,52 @@ class MediaDownloadManager(
         }
     }
 
+    private suspend fun downloadHlsAudioPlaylistToFile(
+        playlistUrl: String,
+        headers: Map<String, String>,
+        destFile: File
+    ): Boolean {
+        return try {
+            val queryToken = Uri.parse(playlistUrl).encodedQuery?.takeIf { it.isNotBlank() }
+            val rawPl = fetchTextWithTokenFallback(playlistUrl, headers, queryToken)
+            if (looksLikeHtmlText(rawPl) || !rawPl.trimStart().startsWith("#EXTM3U")) return false
+            val parsed = HlsParser.parse(rawPl, playlistUrl)
+            if (parsed.isMaster || parsed.segments.isEmpty() || parsed.drmMethod != null) return false
+
+            val keyCache = mutableMapOf<String, ByteArray>()
+            val initBytes = parsed.initMapUrl?.let { fetchBytesWithRetry(it, headers, fallbackQueryToken = queryToken) }
+            val tempDir = File(context.cacheDir, "hls_audio_${System.currentTimeMillis()}").apply { mkdirs() }
+            val semaphore = Semaphore(6)
+            try {
+                val segFiles = coroutineScope {
+                    parsed.segments.mapIndexed { idx, seg ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val raw = fetchBytesWithRetry(seg.url, headers, fallbackQueryToken = queryToken)
+                                val dec = decryptIfNeeded(raw, seg, keyCache, headers, queryToken)
+                                val f = File(tempDir, "ha_${idx.toString().padStart(6, '0')}.bin")
+                                f.writeBytes(dec)
+                                f
+                            }
+                        }
+                    }.awaitAll()
+                }
+                FileOutputStream(destFile).use { out ->
+                    if (initBytes != null) out.write(initBytes)
+                    segFiles.forEach { f ->
+                        f.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+                        f.delete()
+                    }
+                }
+                destFile.exists() && destFile.length() > 256L
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private suspend fun downloadSingleUrlToFile(
         url: String,
         headers: Map<String, String>,
@@ -697,18 +743,65 @@ class MediaDownloadManager(
                 }
 
                 var fileToSave = tempFile
-                if (splitAudioUrl != null) {
+                val splitAudioSegs = media.audioSegmentUrls
+                if (splitAudioUrl != null || splitAudioSegs.isNotEmpty()) {
                     updateTask(taskId) {
                         it.copy(progress = 0.86f, statusText = "Downloading audio track...")
                     }
                     val audioOk = try {
-                        downloadSingleUrlToFile(
-                            url = splitAudioUrl,
-                            headers = effHeaders,
-                            destFile = tempAudioFile,
-                            startTimeMs = startTime
-                        )
-                        tempAudioFile.exists() && tempAudioFile.length() > 256L
+                        if (splitAudioSegs.isNotEmpty()) {
+                            val semaphore = Semaphore(6)
+                            val aTempDir = File(context.cacheDir, "direct_asegs_$taskId").apply { mkdirs() }
+                            try {
+                                val aFiles = coroutineScope {
+                                    splitAudioSegs.mapIndexed { idx, segUrl ->
+                                        async(Dispatchers.IO) {
+                                            semaphore.withPermit {
+                                                val bytes = fetchBytesWithRetry(segUrl, effHeaders)
+                                                val f = File(aTempDir, "a_${idx.toString().padStart(6, '0')}.bin")
+                                                f.writeBytes(bytes)
+                                                f
+                                            }
+                                        }
+                                    }.awaitAll()
+                                }
+                                FileOutputStream(tempAudioFile).use { out ->
+                                    aFiles.forEach { f ->
+                                        f.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+                                        f.delete()
+                                    }
+                                }
+                            } finally {
+                                aTempDir.deleteRecursively()
+                            }
+                            tempAudioFile.exists() && tempAudioFile.length() > 256L
+                        } else if (splitAudioUrl != null && splitAudioUrl.substringBefore("?").endsWith(".m3u8", ignoreCase = true)) {
+                            downloadHlsAudioPlaylistToFile(splitAudioUrl, effHeaders, tempAudioFile)
+                        } else if (splitAudioUrl != null) {
+                            downloadSingleUrlToFile(
+                                url = splitAudioUrl,
+                                headers = effHeaders,
+                                destFile = tempAudioFile,
+                                startTimeMs = startTime
+                            )
+                            // Handle extensionless HLS audio playlist URLs whose body starts with #EXTM3U
+                            if (tempAudioFile.exists() && tempAudioFile.length() in 16L..(512 * 1024L)) {
+                                val head = tempAudioFile.inputStream().use { inp ->
+                                    val buf = ByteArray(16)
+                                    val n = inp.read(buf)
+                                    if (n > 0) String(buf, 0, n, Charsets.UTF_8) else ""
+                                }
+                                if (head.trimStart().startsWith("#EXTM3U")) {
+                                    downloadHlsAudioPlaylistToFile(splitAudioUrl, effHeaders, tempAudioFile)
+                                } else {
+                                    tempAudioFile.length() > 256L
+                                }
+                            } else {
+                                tempAudioFile.exists() && tempAudioFile.length() > 256L
+                            }
+                        } else {
+                            false
+                        }
                     } catch (_: Exception) {
                         false
                     }
@@ -716,7 +809,7 @@ class MediaDownloadManager(
                         updateTask(taskId) {
                             it.copy(status = DownloadStatus.MUXING, progress = 0.92f, statusText = "Muxing video & audio...")
                         }
-                        if (Mp4TrackMuxer.muxVideoAndAudio(tempFile, tempAudioFile, tempMuxedFile)) {
+                        if (Mp4TrackMuxer.muxVideoAndAudio(tempFile, tempAudioFile, tempMuxedFile, context.applicationContext)) {
                             fileToSave = tempMuxedFile
                             expectedBytes = -1L
                         }
@@ -995,7 +1088,7 @@ class MediaDownloadManager(
                 }
 
                 val muxedMp4File = File(tempDir, "final_muxed.mp4")
-                val muxedToMp4 = Mp4TrackMuxer.muxVideoAndAudio(assembledVideoFile, assembledAudioFile, muxedMp4File)
+                val muxedToMp4 = Mp4TrackMuxer.muxVideoAndAudio(assembledVideoFile, assembledAudioFile, muxedMp4File, context.applicationContext)
                 val finalFile = if (muxedToMp4) muxedMp4File else assembledVideoFile
                 val finalExt = if (muxedToMp4 || isFmp4) "mp4" else "ts"
                 val finalFileName = "$safeName.$finalExt"
@@ -1212,7 +1305,7 @@ class MediaDownloadManager(
                     it.copy(status = DownloadStatus.MUXING, progress = 0.94f, statusText = "Muxing video & audio...")
                 }
                 val muxedFile = File(tempDir, "dash_final.mp4")
-                val fileToSave = if (Mp4TrackMuxer.muxVideoAndAudio(videoFile, audioFile, muxedFile)) {
+                val fileToSave = if (Mp4TrackMuxer.muxVideoAndAudio(videoFile, audioFile, muxedFile, context.applicationContext)) {
                     muxedFile
                 } else {
                     videoFile
@@ -1371,8 +1464,15 @@ class MediaDownloadManager(
                 } else if (!media.audioUrl.isNullOrBlank()) {
                     val aOut = File(tempDir, "mse_direct_audio.mp4")
                     try {
-                        downloadSingleUrlToFile(media.audioUrl, effHeaders, aOut, startTime)
-                        if (aOut.exists() && aOut.length() > 256L) assembledAudio = aOut
+                        val isHlsAudio = media.audioUrl.substringBefore("?").endsWith(".m3u8", ignoreCase = true)
+                        if (isHlsAudio) {
+                            if (downloadHlsAudioPlaylistToFile(media.audioUrl, effHeaders, aOut)) {
+                                assembledAudio = aOut
+                            }
+                        } else {
+                            downloadSingleUrlToFile(media.audioUrl, effHeaders, aOut, startTime)
+                            if (aOut.exists() && aOut.length() > 256L) assembledAudio = aOut
+                        }
                     } catch (_: Exception) {
                     }
                 }
@@ -1381,7 +1481,7 @@ class MediaDownloadManager(
                     it.copy(status = DownloadStatus.MUXING, progress = 0.94f, statusText = "Muxing video & audio...")
                 }
                 val muxedFile = File(tempDir, "mse_final.mp4")
-                val fileToSave = if (Mp4TrackMuxer.muxVideoAndAudio(assembledVideo, assembledAudio, muxedFile)) {
+                val fileToSave = if (Mp4TrackMuxer.muxVideoAndAudio(assembledVideo, assembledAudio, muxedFile, context.applicationContext)) {
                     muxedFile
                 } else {
                     assembledVideo

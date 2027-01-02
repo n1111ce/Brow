@@ -27,8 +27,10 @@ const seenMedia = new Set();
 const frameLatestMedia = new Map(); // "${tabId}:${frameId}" -> mediaObj
 const tabLatestMedia = new Map();   // tabId -> mediaObj
 const tabRecentMedia = new Map();   // tabId -> Array<mediaObj> (newest first)
+const tabRecentAudio = new Map();   // tabId -> Array<audioObj> (newest first)
 const tabTopUrls = new Map();       // tabId -> top-level main_frame URL
 const globalRecentMedia = [];       // Fallback for Service Worker requests (tabId === -1)
+const globalRecentAudio = [];       // Fallback audio tracks for Service Worker / cross-tab requests
 
 function normalizeDomainHost(rawHost) {
   return String(rawHost || "")
@@ -302,6 +304,8 @@ function connectNative() {
         frameLatestMedia.clear();
         tabLatestMedia.clear();
         tabRecentMedia.clear();
+        tabRecentAudio.clear();
+        globalRecentAudio.length = 0;
       } else if (msg.type === "debugSite") {
         triggerMultiFrameDebugSite();
       } else if (msg.type === "pauseAllMedia") {
@@ -852,6 +856,120 @@ function recordTabRecentMedia(tabId, frameId, mediaRecord) {
   tabRecentMedia.set(tabId, list);
 }
 
+function recordTabRecentAudio(tabId, frameId, audioRecord) {
+  if (!audioRecord || !audioRecord.url) return;
+  const recWithFrame = Object.assign({}, audioRecord, {
+    frameId: frameId,
+    detectedAt: audioRecord.detectedAt || Date.now()
+  });
+
+  const gIdx = globalRecentAudio.findIndex((item) => item.url === audioRecord.url);
+  if (gIdx >= 0) globalRecentAudio.splice(gIdx, 1);
+  globalRecentAudio.unshift(recWithFrame);
+  if (globalRecentAudio.length > 60) globalRecentAudio.length = 60;
+
+  if (tabId < 0) return;
+  const list = tabRecentAudio.get(tabId) || [];
+  const existingIdx = list.findIndex((item) => item.url === audioRecord.url);
+  if (existingIdx >= 0) list.splice(existingIdx, 1);
+  list.unshift(recWithFrame);
+  if (list.length > 60) list.length = 60;
+  tabRecentAudio.set(tabId, list);
+}
+
+function correlateAudioForVideo(tabId, frameId, videoUrl, msg, videoDetectedAt = 0) {
+  if (!videoUrl || typeof videoUrl !== "string") return "";
+  const seen = new Set();
+  const pool = [];
+  const tabList = (tabId >= 0 ? tabRecentAudio.get(tabId) : null) || [];
+  for (const a of tabList) {
+    if (a && a.url && a.url !== videoUrl && !seen.has(a.url)) {
+      seen.add(a.url);
+      pool.push(a);
+    }
+  }
+  for (const a of globalRecentAudio) {
+    if (a && a.url && a.url !== videoUrl && !seen.has(a.url)) {
+      seen.add(a.url);
+      pool.push(a);
+    }
+  }
+  if (pool.length === 0) return "";
+
+  const videoPrefixes = extractUrlDirPrefixes(videoUrl).map((p) => p.toLowerCase());
+  const videoHost = (() => {
+    try { return new URL(videoUrl).hostname.toLowerCase(); } catch (e) { return ""; }
+  })();
+  const videoTokens = new Set(extractIdTokens(videoUrl));
+  const hintTokens = new Set([
+    ...extractIdTokens((msg && msg.poster) || ""),
+    ...extractIdTokens((msg && msg.itemHref) || ""),
+    ...extractIdTokens((msg && msg.pageUrl) || "")
+  ]);
+  const refTime =
+    (videoDetectedAt > 0 ? videoDetectedAt : 0) ||
+    (msg && typeof msg.videoActivatedAt === "number" && msg.videoActivatedAt > 0 ? msg.videoActivatedAt : 0);
+
+  let bestUrl = "";
+  let bestScore = 0;
+
+  for (const rec of pool) {
+    const lowerUrl = rec.url.toLowerCase();
+    let score = 0;
+
+    // 1. Same CDN directory prefix (strongest structural match, e.g. /<id>/DASH_720.mp4 <-> /<id>/DASH_AUDIO_128.mp4)
+    for (let pi = 0; pi < videoPrefixes.length; pi++) {
+      if (lowerUrl.startsWith(videoPrefixes[pi])) {
+        score += (pi === 0 ? 4000 : 2500);
+        break;
+      }
+    }
+
+    // 2. Shared high-entropy media ID token between video URL and audio URL
+    let tokenHits = 0;
+    for (const tok of videoTokens) {
+      if (lowerUrl.includes(tok)) {
+        tokenHits++;
+        if (tokenHits >= 2) break;
+      }
+    }
+    if (tokenHits > 0) {
+      score += tokenHits * 1800;
+    }
+
+    // 3. Shared poster / card / page ID token
+    for (const tok of hintTokens) {
+      if (lowerUrl.includes(tok)) {
+        score += 900;
+        break;
+      }
+    }
+
+    // 4. Same CDN host + same frame + tight simultaneous fetch window (e.g. split MSE video+audio fetched together)
+    const audioHost = (() => {
+      try { return new URL(rec.url).hostname.toLowerCase(); } catch (e) { return ""; }
+    })();
+    if (videoHost && audioHost && videoHost === audioHost) {
+      score += 150;
+      if (rec.frameId === frameId && refTime > 0 && rec.detectedAt > 0) {
+        const deltaMs = Math.abs(rec.detectedAt - refTime);
+        if (deltaMs <= 2500) {
+          score += 800 - Math.floor(deltaMs / 10);
+        } else if (deltaMs <= 5000) {
+          score += 350 - Math.floor((deltaMs - 2500) / 10);
+        }
+      }
+    }
+
+    // Require strong structural or simultaneous same-host correlation (never attach random unrelated audio)
+    if (score >= 700 && score > bestScore) {
+      bestScore = score;
+      bestUrl = rec.url;
+    }
+  }
+  return bestUrl;
+}
+
 function extractUrlDirPrefixes(urlStr) {
   const prefixes = [];
   try {
@@ -888,10 +1006,16 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
     if (!isAudioOnlyMediaUrl(cleanBound, recentContentTypes.get(cleanBound) || "")) {
       const ct = recentContentTypes.get(cleanBound) || recentContentTypes.get(msg.boundVideoUrl) || "";
       const hdrs = recentHeaders.get(cleanBound) || recentHeaders.get(msg.boundVideoUrl) || {};
+      const resolvedKind = classifyMediaUrl(cleanBound, ct) || "VIDEO";
+      let resolvedAudio = cleanBoundAudio && cleanBoundAudio !== cleanBound ? cleanBoundAudio : "";
+      if (!resolvedAudio && boundAudioSegs.length === 0 && resolvedKind === "VIDEO") {
+        resolvedAudio = correlateAudioForVideo(tabId, frameId, cleanBound, msg);
+      }
       return {
         url: cleanBound,
-        audioUrl: cleanBoundAudio && cleanBoundAudio !== cleanBound ? cleanBoundAudio : "",
-        kind: classifyMediaUrl(cleanBound, ct) || "VIDEO",
+        audioUrl: resolvedAudio,
+        audioSegmentUrls: boundAudioSegs,
+        kind: resolvedKind,
         contentType: ct,
         sizeBytes: -1,
         pageUrl: msg.pageUrl || hdrs.Referer || hdrs.referer || "",
@@ -1088,8 +1212,23 @@ function resolveBestStreamForVideo(tabId, frameId, msg) {
     };
   }
 
-  if (cleanBoundAudio && best && !best.audioUrl && best.url !== cleanBoundAudio) {
-    return Object.assign({}, best, { audioUrl: cleanBoundAudio });
+  if (best) {
+    let resolvedAudio = best.audioUrl || (cleanBoundAudio && best.url !== cleanBoundAudio ? cleanBoundAudio : "");
+    const resolvedAudioSegs = (Array.isArray(best.audioSegmentUrls) && best.audioSegmentUrls.length > 0)
+      ? best.audioSegmentUrls
+      : boundAudioSegs;
+    const isMasterManifest =
+      (best.kind === "HLS" && isLikelyMasterPlaylist(best.url)) ||
+      best.kind === "DASH";
+    if (!resolvedAudio && resolvedAudioSegs.length === 0 && !isMasterManifest) {
+      resolvedAudio = correlateAudioForVideo(tabId, frameId, best.url, msg, best.detectedAt || 0);
+    }
+    if (resolvedAudio !== (best.audioUrl || "") || resolvedAudioSegs.length > 0) {
+      return Object.assign({}, best, {
+        audioUrl: resolvedAudio,
+        audioSegmentUrls: resolvedAudioSegs
+      });
+    }
   }
   return best;
 }
@@ -1172,6 +1311,7 @@ browser.webRequest.onBeforeRequest.addListener(
         tabThumbnails.delete(details.tabId);
         tabLatestMedia.delete(details.tabId);
         tabRecentMedia.delete(details.tabId);
+        tabRecentAudio.delete(details.tabId);
         for (const k of Array.from(frameLatestMedia.keys())) {
           if (k.startsWith(details.tabId + ":")) frameLatestMedia.delete(k);
         }
@@ -1424,6 +1564,22 @@ browser.webRequest.onHeadersReceived.addListener(
     if (cleanUrl !== url && recentHeaders.has(url) && !recentHeaders.has(cleanUrl)) {
       recentHeaders.set(cleanUrl, recentHeaders.get(url));
     }
+    const tabIdNum = typeof details.tabId === "number" ? details.tabId : -1;
+    const frameIdNum = typeof details.frameId === "number" ? details.frameId : 0;
+
+    // Track split audio-only streams and audio HLS playlists so they can be paired with split video-only tracks
+    const isAudioPl = /\.m3u8(\?|$|#)/i.test(cleanUrl) && isAudioOnlyPlaylist(cleanUrl);
+    if (isAudioPl || (isAudioOnlyMediaUrl(cleanUrl, contentType) && !isMediaSegmentUrl(cleanUrl))) {
+      if (isAudioPl || effectiveSize < 0 || effectiveSize >= 4 * 1024) {
+        recordTabRecentAudio(tabIdNum, frameIdNum, {
+          url: cleanUrl,
+          contentType: contentType,
+          sizeBytes: effectiveSize,
+          detectedAt: Date.now()
+        });
+      }
+    }
+
     const kind = classifyMediaUrl(cleanUrl, contentType, details.type || "", effectiveSize, hasContentRange);
     if (kind) {
       // Ignore tiny beacons (< 100 KB total) unless HLS/DASH
@@ -1439,8 +1595,8 @@ browser.webRequest.onHeadersReceived.addListener(
         true,
         "",
         "",
-        typeof details.tabId === "number" ? details.tabId : -1,
-        typeof details.frameId === "number" ? details.frameId : 0
+        tabIdNum,
+        frameIdNum
       );
     }
     return {};
@@ -1552,10 +1708,16 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     if (validDirect) {
       const kind = classifyMediaUrl(validDirect, directCt) || "VIDEO";
       const hdrs = recentHeaders.get(validDirect) || recentHeaders.get(rawDirect) || {};
+      const boundAudioSegs = Array.isArray(msg.boundAudioSegmentUrls) ? msg.boundAudioSegmentUrls : [];
+      let resolvedAudio = cleanAudio && cleanAudio !== validDirect ? cleanAudio : "";
+      if (!resolvedAudio && boundAudioSegs.length === 0 && kind === "VIDEO") {
+        resolvedAudio = correlateAudioForVideo(tabId, frameId, validDirect, msg);
+      }
       postToNative({
         type: nativeType,
         url: validDirect,
-        audioUrl: cleanAudio && cleanAudio !== validDirect ? cleanAudio : "",
+        audioUrl: resolvedAudio,
+        audioSegmentUrls: boundAudioSegs,
         kind: kind,
         contentType: directCt,
         sizeBytes: -1,

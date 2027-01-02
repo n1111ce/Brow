@@ -1,31 +1,98 @@
 package com.brow.browser.download
 
+import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Zero-reencode native container muxer using Android's [MediaExtractor] and [MediaMuxer].
  * Combines separate video + audio streams (e.g. DASH / CMAF HLS / split-track MSE) or remuxes
  * fragmented MP4 / MPEG-TS into a clean, seekable standard `.mp4` (or `.webm`) container.
+ *
+ * When an external audio track uses a codec incompatible with MP4 (such as Opus, Vorbis, FLAC,
+ * or WebM audio), it automatically transcodes ONLY the audio track to AAC via Media3 Transformer
+ * and muxes it with the untouched original video track (zero video re-encoding).
  */
 object Mp4TrackMuxer {
 
     fun muxVideoAndAudio(
         videoFile: File,
         audioFile: File?,
-        outputFile: File
+        outputFile: File,
+        context: Context? = null
     ): Boolean {
         if (!videoFile.exists() || videoFile.length() <= 0L) return false
 
+        val hasExternalAudio = audioFile != null && audioFile.exists() && audioFile.length() > 0L
+        val isWebmOutput = outputFile.name.endsWith(".webm", ignoreCase = true)
+
+        // 1. Fast path: zero-reencode direct mux
+        val firstPass = muxOnce(videoFile, audioFile, outputFile, isWebmOutput)
+        if (firstPass.videoOk && (!hasExternalAudio || firstPass.externalAudioMuxed)) {
+            return true
+        }
+
+        // 2. If an external audio track was present but couldn't be directly muxed into MP4
+        // (e.g. audio/opus, audio/vorbis, audio/flac, raw ADTS, or WebM container),
+        // transcode ONLY the audio track to AAC and re-mux with the untouched video track.
+        if (hasExternalAudio && context != null && !isWebmOutput) {
+            val transcodedAudio = File(
+                outputFile.parentFile ?: context.cacheDir,
+                "aac_transcoded_${System.currentTimeMillis()}.m4a"
+            )
+            try {
+                if (transcodeAudioToAacM4a(context.applicationContext, audioFile!!, transcodedAudio)) {
+                    val secondPass = muxOnce(videoFile, transcodedAudio, outputFile, isWebmOutput = false)
+                    if (secondPass.videoOk && secondPass.externalAudioMuxed) {
+                        return true
+                    }
+                }
+            } finally {
+                transcodedAudio.delete()
+            }
+        }
+
+        // Fallback: if first pass produced a valid video file (e.g. embedded audio or audio transcode unavailable), keep it
+        return firstPass.videoOk && outputFile.exists() && outputFile.length() > 1024L
+    }
+
+    private data class MuxPassResult(
+        val videoOk: Boolean,
+        val externalAudioMuxed: Boolean
+    )
+
+    private fun muxOnce(
+        videoFile: File,
+        audioFile: File?,
+        outputFile: File,
+        isWebmOutput: Boolean
+    ): MuxPassResult {
         val videoExtractor = MediaExtractor()
         var audioExtractor: MediaExtractor? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         var videoSamplesWritten = 0
+        var audioSamplesWritten = 0
+        var usedExternalAudio = false
 
         return try {
             videoExtractor.setDataSource(videoFile.absolutePath)
@@ -48,7 +115,7 @@ object Mp4TrackMuxer {
             }
 
             if (videoSrcTrack < 0 || videoFormat == null) {
-                return false
+                return MuxPassResult(videoOk = false, externalAudioMuxed = false)
             }
 
             var externalAudioSrcTrack = -1
@@ -76,7 +143,6 @@ object Mp4TrackMuxer {
                 }
             }
 
-            val isWebmOutput = outputFile.name.endsWith(".webm", ignoreCase = true)
             val muxFormat = if (isWebmOutput) {
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
             } else {
@@ -100,12 +166,24 @@ object Mp4TrackMuxer {
             var activeAudioSrcTrack = -1
 
             if (audioExtractor != null && externalAudioFormat != null) {
-                try {
-                    dstAudioTrack = muxer.addTrack(externalAudioFormat)
-                    activeAudioExtractor = audioExtractor
-                    activeAudioSrcTrack = externalAudioSrcTrack
-                } catch (_: Exception) {
-                    dstAudioTrack = -1
+                val extMime = externalAudioFormat.getString(MediaFormat.KEY_MIME)?.lowercase() ?: ""
+                // Android MediaMuxer(MPEG_4) does not reliably support Opus/Vorbis/FLAC — skip straight to AAC transcode
+                val mp4Compatible = isWebmOutput ||
+                    extMime.contains("mp4a") ||
+                    extMime.contains("aac") ||
+                    extMime.contains("amr") ||
+                    extMime.contains("ac3") ||
+                    extMime.contains("eac3")
+                if (mp4Compatible) {
+                    try {
+                        dstAudioTrack = muxer.addTrack(externalAudioFormat)
+                        activeAudioExtractor = audioExtractor
+                        activeAudioSrcTrack = externalAudioSrcTrack
+                        usedExternalAudio = true
+                    } catch (_: Exception) {
+                        dstAudioTrack = -1
+                        usedExternalAudio = false
+                    }
                 }
             }
             if (dstAudioTrack < 0 && embeddedAudioSrcTrack >= 0 && embeddedAudioFormat != null) {
@@ -169,6 +247,7 @@ object Mp4TrackMuxer {
                 }
                 activeAudioExtractor.selectTrack(activeAudioSrcTrack)
                 var baseAudioPtsUs: Long? = null
+                var lastAudioPtsUs = -1L
                 val maxAudioPtsAllowed = if (maxVideoPtsUs > 0L) maxVideoPtsUs + 500_000L else Long.MAX_VALUE
                 while (true) {
                     buffer.clear()
@@ -180,8 +259,12 @@ object Mp4TrackMuxer {
                         continue
                     }
                     if (baseAudioPtsUs == null) baseAudioPtsUs = rawPts.coerceAtLeast(0L)
-                    val normPts = (rawPts - (baseAudioPtsUs ?: 0L)).coerceAtLeast(0L)
+                    var normPts = (rawPts - (baseAudioPtsUs ?: 0L)).coerceAtLeast(0L)
                     if (normPts > maxAudioPtsAllowed) break
+                    if (normPts < lastAudioPtsUs) {
+                        normPts = lastAudioPtsUs
+                    }
+                    lastAudioPtsUs = normPts
 
                     info.offset = 0
                     info.size = sampleSize
@@ -192,7 +275,12 @@ object Mp4TrackMuxer {
                     } else {
                         0
                     }
-                    muxer.writeSampleData(dstAudioTrack, buffer, info)
+                    try {
+                        muxer.writeSampleData(dstAudioTrack, buffer, info)
+                        audioSamplesWritten++
+                    } catch (_: Exception) {
+                        break
+                    }
                     activeAudioExtractor.advance()
                 }
                 activeAudioExtractor.unselectTrack(activeAudioSrcTrack)
@@ -201,12 +289,16 @@ object Mp4TrackMuxer {
             if (videoSamplesWritten > 0) {
                 muxer.stop()
                 muxerStarted = false
-                outputFile.exists() && outputFile.length() > 1024L
+                val ok = outputFile.exists() && outputFile.length() > 1024L
+                MuxPassResult(
+                    videoOk = ok,
+                    externalAudioMuxed = ok && usedExternalAudio && audioSamplesWritten > 0
+                )
             } else {
-                false
+                MuxPassResult(videoOk = false, externalAudioMuxed = false)
             }
         } catch (_: Exception) {
-            false
+            MuxPassResult(videoOk = false, externalAudioMuxed = false)
         } finally {
             if (muxerStarted) {
                 try { muxer?.stop() } catch (_: Exception) {}
@@ -218,5 +310,61 @@ object Mp4TrackMuxer {
                 outputFile.delete()
             }
         }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun transcodeAudioToAacM4a(context: Context, inputAudio: File, outputM4a: File): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return false
+        }
+        val latch = CountDownLatch(1)
+        val succeeded = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        var transformer: Transformer? = null
+
+        mainHandler.post {
+            try {
+                if (outputM4a.exists()) outputM4a.delete()
+                val edited = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(inputAudio)))
+                    .setRemoveVideo(true)
+                    .build()
+                val tr = Transformer.Builder(context)
+                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            succeeded.set(outputM4a.exists() && outputM4a.length() > 256L)
+                            latch.countDown()
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            succeeded.set(false)
+                            latch.countDown()
+                        }
+                    })
+                    .build()
+                transformer = tr
+                tr.start(edited, outputM4a.absolutePath)
+            } catch (_: Exception) {
+                succeeded.set(false)
+                latch.countDown()
+            }
+        }
+
+        val finished = try {
+            latch.await(45, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            false
+        }
+        if (!finished) {
+            mainHandler.post {
+                try { transformer?.cancel() } catch (_: Exception) {}
+            }
+            return false
+        }
+        return succeeded.get()
     }
 }

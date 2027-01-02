@@ -551,7 +551,7 @@
     }
   } catch (e) {}
 
-  // 5. Propagate SourceMeta across ArrayBuffer.slice, Blob.arrayBuffer, and new Blob(parts)
+  // 5. Propagate SourceMeta across ArrayBuffer.slice, Uint8Array.{set,slice}, Blob.arrayBuffer, and new Blob(parts)
   try {
     const origSlice = ArrayBuffer.prototype.slice;
     if (typeof origSlice === "function") {
@@ -563,6 +563,38 @@
         } catch (e) {}
         return sliced;
       };
+    }
+  } catch (e) {}
+
+  try {
+    if (typeof Uint8Array !== "undefined" && Uint8Array.prototype) {
+      const origU8Set = Uint8Array.prototype.set;
+      if (typeof origU8Set === "function") {
+        Uint8Array.prototype.set = function (src) {
+          try {
+            if (src && typeof src === "object" && this.buffer) {
+              const meta = bufferToMeta.get(src) || (src.buffer ? bufferToMeta.get(src.buffer) : null);
+              if (meta && !bufferToMeta.has(this.buffer)) {
+                bufferToMeta.set(this.buffer, meta);
+              }
+            }
+          } catch (e) {}
+          return origU8Set.apply(this, arguments);
+        };
+      }
+      const origU8Slice = Uint8Array.prototype.slice;
+      if (typeof origU8Slice === "function") {
+        Uint8Array.prototype.slice = function () {
+          const sliced = origU8Slice.apply(this, arguments);
+          try {
+            const meta = this.buffer ? bufferToMeta.get(this.buffer) : null;
+            if (meta && sliced && sliced.buffer) {
+              bufferToMeta.set(sliced.buffer, meta);
+            }
+          } catch (e) {}
+          return sliced;
+        };
+      }
     }
   } catch (e) {}
 
@@ -799,12 +831,20 @@
       }
     }
 
-    // Case 2: Single progressive container file (1 cleanUrl containing media payload, not an init/chunk segment)
+    // Case 2: Single progressive/complete container file (1 cleanUrl, or the latest non-segment container
+    // appended onto a recycled MediaSource without Range headers — common for short HTTP 200 audio tracks).
     if (cleanOrder.length === 1) {
       const only = cleanOrder[0];
-      if (!only.explicitSegmentName && (only.anyContainerMedia || !only.onlyInitOrSegmentKinds)) {
+      if (!only.explicitSegmentName && (only.anyContainerMedia || !only.onlyInitOrSegmentKinds || entries.length === 1)) {
         result.directUrl = only.cleanUrl;
         result.rawDirectUrl = only.latestRawUrl;
+        return result;
+      }
+    } else {
+      const latestGrp = cleanOrder[cleanOrder.length - 1];
+      if (latestGrp && !latestGrp.explicitSegmentName && latestGrp.anyContainerMedia) {
+        result.directUrl = latestGrp.cleanUrl;
+        result.rawDirectUrl = latestGrp.latestRawUrl;
         return result;
       }
     }
@@ -826,6 +866,85 @@
       }
     }
     return result;
+  }
+
+  function resolveAudioFromMediaElement(audioEl) {
+    const out = { directUrl: "", segmentUrls: [] };
+    if (!audioEl) return out;
+    try {
+      const aSrc = audioEl.currentSrc || audioEl.src || "";
+      if (aSrc.startsWith("http://") || aSrc.startsWith("https://")) {
+        out.directUrl = stripRangeParams(aSrc);
+        return out;
+      }
+      if (aSrc.startsWith("blob:") && blobUrlToMeta.has(aSrc)) {
+        const meta = blobUrlToMeta.get(aSrc);
+        if (meta && meta.cleanUrl && !isExplicitMultiFileSegmentUrl(meta.cleanUrl)) {
+          out.directUrl = meta.cleanUrl;
+          return out;
+        }
+      }
+      const ams =
+        (aSrc.startsWith("blob:") ? blobUrlToMediaSource.get(aSrc) : null) ||
+        (typeof MediaSource !== "undefined" && audioEl.srcObject instanceof MediaSource ? audioEl.srcObject : null);
+      if (ams) {
+        const sbs = msToSourceBuffers.get(ams);
+        const aEntries = [];
+        if (sbs) {
+          sbs.forEach((sb) => {
+            const st = sbToState.get(sb);
+            if (!st || !st.entries.length) return;
+            for (let i = 0; i < st.entries.length; i++) {
+              aEntries.push(st.entries[i]);
+            }
+          });
+        }
+        const aAnalysis = analyzeTrackEntries(aEntries);
+        out.directUrl = aAnalysis.directUrl;
+        out.segmentUrls = aAnalysis.segmentUrls;
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  function findSyncedAudioElementForVideo(video) {
+    try {
+      const audios = document.querySelectorAll("audio");
+      if (!audios || !audios.length) return null;
+      const vDur = (typeof video.duration === "number" && isFinite(video.duration) && video.duration > 0) ? video.duration : 0;
+      const vPlaying = !video.paused && !video.ended;
+      let best = null;
+      let bestScore = -1;
+      for (let i = 0; i < audios.length; i++) {
+        const a = audios[i];
+        const aSrc = a.currentSrc || a.src || "";
+        if (!aSrc && !(a.srcObject instanceof MediaSource)) continue;
+        let score = 0;
+        // Check shared ancestor within 5 levels (same feed card/player container)
+        let p = video.parentElement;
+        for (let depth = 0; depth < 5 && p && p !== document.body; depth++) {
+          if (p.contains(a)) {
+            score += 500 - depth * 40;
+            break;
+          }
+          p = p.parentElement;
+        }
+        if (vPlaying && !a.paused && !a.ended) score += 200;
+        if (vDur > 0 && typeof a.duration === "number" && isFinite(a.duration) && a.duration > 0) {
+          const diff = Math.abs(a.duration - vDur);
+          if (diff <= 1.5) score += 250;
+          else if (diff <= 3.0) score += 100;
+          else score -= 200;
+        }
+        if (score > bestScore && score >= 150) {
+          bestScore = score;
+          best = a;
+        }
+      }
+      return best;
+    } catch (e) {
+      return null;
+    }
   }
 
   // 8. Synchronous query bridge from content.js via CustomEvent on the exact <video> element
@@ -890,6 +1009,20 @@
         const hlsUrl = hlsInst && (hlsInst.url || (hlsInst.config && hlsInst.config.url));
         if (typeof hlsUrl === "string" && hlsUrl.startsWith("http")) {
           directVideoUrl = hlsUrl;
+        }
+      }
+
+      // Case D: Separate synced <audio> element paired with this <video>
+      if (!directAudioUrl && audioSegmentUrls.length === 0) {
+        const syncedAudio = findSyncedAudioElementForVideo(video);
+        if (syncedAudio) {
+          const resolvedA = resolveAudioFromMediaElement(syncedAudio);
+          if (resolvedA.directUrl && resolvedA.directUrl !== directVideoUrl) {
+            directAudioUrl = resolvedA.directUrl;
+          }
+          if (resolvedA.segmentUrls && resolvedA.segmentUrls.length > 0) {
+            audioSegmentUrls = resolvedA.segmentUrls;
+          }
         }
       }
 
