@@ -24,18 +24,25 @@ import com.brow.browser.data.UpdateInfo
 import com.brow.browser.data.VpnStatus
 import com.brow.browser.data.VpnUiState
 import com.brow.browser.download.HlsVariant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
 import java.io.File
 import java.util.UUID
 
+@OptIn(FlowPreview::class)
 class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as BrowApp
@@ -48,7 +55,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val otaUpdater = app.otaUpdater
 
     val sitesWithLinks: StateFlow<List<SiteWithLinks>> = repo.sitesWithLinks
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val vpnState: StateFlow<VpnUiState> = vpnManager.state
     val safeBrowsingState = safeBrowsingManager.state
@@ -78,7 +85,9 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     val allowedPopupOrigins: StateFlow<Set<String>> = adBlockRuleStore.allowedPopupOrigins
     val blockedPopups: StateFlow<List<BlockedPopupEvent>> = adBlockRuleStore.blockedPopups
 
-    private val _adBlockEnabled = MutableStateFlow(true)
+    private val browserPrefs = app.getSharedPreferences("brow_browser_prefs", Context.MODE_PRIVATE)
+
+    private val _adBlockEnabled = MutableStateFlow(browserPrefs.getBoolean("ad_block_enabled", true))
     val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
 
     private val _tabs = MutableStateFlow<List<TabItem>>(emptyList())
@@ -157,8 +166,6 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _videoCompatPrompt = MutableStateFlow<com.brow.browser.data.VideoCompatGateEvent?>(null)
     val videoCompatPrompt: StateFlow<com.brow.browser.data.VideoCompatGateEvent?> = _videoCompatPrompt.asStateFlow()
-
-    private val browserPrefs = app.getSharedPreferences("brow_browser_prefs", Context.MODE_PRIVATE)
 
     private val _allowBackgroundVideo = MutableStateFlow(browserPrefs.getBoolean("allow_background_video", false))
     val allowBackgroundVideo: StateFlow<Boolean> = _allowBackgroundVideo.asStateFlow()
@@ -290,44 +297,54 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         restorePersistedTabs()
 
         // Auto-persist open tabs & active tab state so tabs survive restarts and OTA upgrades
+        // Project only persisted fields, deduplicate, debounce, and serialize off the main thread.
         viewModelScope.launch {
             combine(_tabs, _activeTabId, _showDashboard) { tabList, activeId, dashboard ->
-                Triple(tabList, activeId, dashboard)
-            }.collect { (tabList, activeId, dashboard) ->
-                persistTabsState(tabList, activeId, dashboard)
+                val persisted = tabList.map { t -> listOf(t.id, t.url, t.initialUrl, t.title, t.siteDomain) }
+                Triple(persisted, activeId, dashboard)
             }
+                .distinctUntilChanged()
+                .debounce(250L)
+                .collect { (_, activeId, dashboard) ->
+                    val snapshot = _tabs.value
+                    withContext(Dispatchers.IO) {
+                        persistTabsState(snapshot, activeId, dashboard)
+                    }
+                }
         }
 
-        // Sync VPN & AdBlock state to the GeckoView built-in WebExtension
+        // Sync VPN & AdBlock state to the GeckoView built-in WebExtension only when connectivity or kill-switch changes
         viewModelScope.launch {
             var wasVpnUp = false
-            vpnState.collect { vpn ->
-                val isUp = vpn.status == VpnStatus.CONNECTED
-                geckoEngine.updateExtensionConfig(
-                    adBlock = _adBlockEnabled.value,
-                    killSwitch = vpn.killSwitchEnabled,
-                    vpnUp = isUp
-                )
-                if (isUp && !wasVpnUp) {
-                    val waiting = _pendingBlockedUrl.value
-                    if (waiting != null) {
-                        _pendingBlockedUrl.value = null
-                        openUrlInActiveOrNewTab(waiting)
-                    } else if (!_showDashboard.value) {
-                        val active = getActiveTab()
-                        if (active != null && active.url.isNotBlank()) {
-                            val session = ensureSession(active.id, initialUrl = active.url)
-                            val revived = geckoEngine.recoverSessionIfNeeded(active.id, active.url)
-                            if (!revived) {
-                                geckoEngine.bumpSurfaceReset()
-                                session.stop()
-                                session.loadUri(active.url)
+            vpnState
+                .map { (it.status == VpnStatus.CONNECTED) to it.killSwitchEnabled }
+                .distinctUntilChanged()
+                .collect { (isUp, killSwitchEnabled) ->
+                    geckoEngine.updateExtensionConfig(
+                        adBlock = _adBlockEnabled.value,
+                        killSwitch = killSwitchEnabled,
+                        vpnUp = isUp
+                    )
+                    if (isUp && !wasVpnUp) {
+                        val waiting = _pendingBlockedUrl.value
+                        if (waiting != null) {
+                            _pendingBlockedUrl.value = null
+                            openUrlInActiveOrNewTab(waiting)
+                        } else if (!_showDashboard.value) {
+                            val active = getActiveTab()
+                            if (active != null && active.url.isNotBlank()) {
+                                val session = ensureSession(active.id, initialUrl = active.url)
+                                val revived = geckoEngine.recoverSessionIfNeeded(active.id, active.url)
+                                if (!revived) {
+                                    geckoEngine.bumpSurfaceReset()
+                                    session.stop()
+                                    session.loadUri(active.url)
+                                }
                             }
                         }
                     }
+                    wasVpnUp = isUp
                 }
-                wasVpnUp = isUp
-            }
         }
 
         viewModelScope.launch {
@@ -339,6 +356,10 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         // Auto-inspect newly detected HLS playlists so all resolutions appear automatically
         viewModelScope.launch {
             detectedMedia.collect { list ->
+                if (autoInspectedHlsIds.size > 200) {
+                    val liveIds = list.mapTo(mutableSetOf()) { it.id }
+                    autoInspectedHlsIds.retainAll(liveIds)
+                }
                 list.filter { it.kind == MediaKind.HLS && it.id !in autoInspectedHlsIds }
                     .forEach { hlsMedia ->
                         autoInspectedHlsIds.add(hlsMedia.id)
@@ -505,29 +526,31 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (media.kind == MediaKind.HLS) {
                     Toast.makeText(app, "Checking resolutions for $title...", Toast.LENGTH_SHORT).show()
-                    val variants = downloadManager.inspectHlsVariants(media, fallbackPageUrl = pageUrl)
-                        .getOrDefault(emptyList())
-                    if (variants.size > 1) {
-                        _directDownloadPicker.value = DirectDownloadPickerState(
-                            media = media,
-                            title = title,
-                            variants = variants
-                        )
-                    } else {
-                        val chosenVariant = variants.firstOrNull()
-                        val chosenUrl = chosenVariant?.url ?: media.url
-                        val qLabel = chosenVariant?.shortQuality ?: chosenVariant?.resolution ?: media.resolvedQualityLabel
-                        val name = if (!qLabel.isNullOrBlank()) "${title}_$qLabel" else title
-                        downloadManager.startHlsDownload(
-                            media = media,
-                            variantUrl = chosenUrl,
-                            customName = name,
-                            qualityLabel = qLabel,
-                            fallbackPageUrl = pageUrl,
-                            audioPlaylistUrl = chosenVariant?.audioUrl
-                        )
-                        val qSuffix = if (!qLabel.isNullOrBlank()) " ($qLabel)" else ""
-                        Toast.makeText(app, "Downloading$qSuffix · $title", Toast.LENGTH_SHORT).show()
+                    launch {
+                        val variants = downloadManager.inspectHlsVariants(media, fallbackPageUrl = pageUrl)
+                            .getOrDefault(emptyList())
+                        if (variants.size > 1) {
+                            _directDownloadPicker.value = DirectDownloadPickerState(
+                                media = media,
+                                title = title,
+                                variants = variants
+                            )
+                        } else {
+                            val chosenVariant = variants.firstOrNull()
+                            val chosenUrl = chosenVariant?.url ?: media.url
+                            val qLabel = chosenVariant?.shortQuality ?: chosenVariant?.resolution ?: media.resolvedQualityLabel
+                            val name = if (!qLabel.isNullOrBlank()) "${title}_$qLabel" else title
+                            downloadManager.startHlsDownload(
+                                media = media,
+                                variantUrl = chosenUrl,
+                                customName = name,
+                                qualityLabel = qLabel,
+                                fallbackPageUrl = pageUrl,
+                                audioPlaylistUrl = chosenVariant?.audioUrl
+                            )
+                            val qSuffix = if (!qLabel.isNullOrBlank()) " ($qLabel)" else ""
+                            Toast.makeText(app, "Downloading$qSuffix · $title", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 } else {
                     downloadManager.startDirectDownload(
@@ -606,28 +629,30 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
                 val active = getActiveTab()
                 val title = event.title.ifBlank { active?.title?.ifBlank { "video" } ?: "video" }
                 val pageUrl = media.pageUrl.ifBlank { active?.url ?: "" }
-                val variants = if (media.kind == MediaKind.HLS) {
-                    downloadManager.inspectHlsVariants(media, fallbackPageUrl = pageUrl).getOrDefault(emptyList())
-                } else {
-                    emptyList()
+                launch {
+                    val variants = if (media.kind == MediaKind.HLS) {
+                        downloadManager.inspectHlsVariants(media, fallbackPageUrl = pageUrl).getOrDefault(emptyList())
+                    } else {
+                        emptyList()
+                    }
+                    val sticky = _stickyDownloadMetadata.value
+                    val (initStart, initEnd) = if (sticky.pinned) {
+                        clampStickyTrim(sticky.trimStartMs, sticky.trimEndMs, event.durationMs)
+                    } else {
+                        0L to 0L
+                    }
+                    _playlistDownloadPicker.value = PlaylistDownloadPickerState(
+                        media = media,
+                        title = title,
+                        pageUrl = pageUrl,
+                        variants = variants,
+                        durationMs = event.durationMs,
+                        initialMuteInExport = if (sticky.pinned) sticky.muteInExport else false,
+                        initialTrimStartMs = initStart,
+                        initialTrimEndMs = initEnd,
+                        initialRotationDegrees = if (sticky.pinned) sticky.rotationDegrees else 0
+                    )
                 }
-                val sticky = _stickyDownloadMetadata.value
-                val (initStart, initEnd) = if (sticky.pinned) {
-                    clampStickyTrim(sticky.trimStartMs, sticky.trimEndMs, event.durationMs)
-                } else {
-                    0L to 0L
-                }
-                _playlistDownloadPicker.value = PlaylistDownloadPickerState(
-                    media = media,
-                    title = title,
-                    pageUrl = pageUrl,
-                    variants = variants,
-                    durationMs = event.durationMs,
-                    initialMuteInExport = if (sticky.pinned) sticky.muteInExport else false,
-                    initialTrimStartMs = initStart,
-                    initialTrimEndMs = initEnd,
-                    initialRotationDegrees = if (sticky.pinned) sticky.rotationDegrees else 0
-                )
             }
         }
 
@@ -651,14 +676,19 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         val pageUrl = media.pageUrl.ifBlank { active?.url ?: "" }
         val cachedVariants = _hlsVariantsMap.value[media.id] ?: emptyList()
         val sticky = _stickyDownloadMetadata.value
+        val (initStart, initEnd) = if (sticky.pinned) {
+            clampStickyTrim(sticky.trimStartMs, sticky.trimEndMs, 0L)
+        } else {
+            0L to 0L
+        }
         _playlistDownloadPicker.value = PlaylistDownloadPickerState(
             media = media,
             title = title,
             pageUrl = pageUrl,
             variants = cachedVariants,
             initialMuteInExport = if (sticky.pinned) sticky.muteInExport else false,
-            initialTrimStartMs = if (sticky.pinned) sticky.trimStartMs else 0L,
-            initialTrimEndMs = if (sticky.pinned) sticky.trimEndMs else 0L,
+            initialTrimStartMs = initStart,
+            initialTrimEndMs = initEnd,
             initialRotationDegrees = if (sticky.pinned) sticky.rotationDegrees else 0
         )
         if (media.kind == MediaKind.HLS && cachedVariants.isEmpty()) {
@@ -1174,7 +1204,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         if (active != null && !_showDashboard.value && !vpnManager.isBlockingTraffic()) {
             val activeNorm = normalizeDesktopDomain(active.siteDomain)
             if (activeNorm == norm || activeNorm.endsWith(".$norm")) {
-                getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                reloadActiveTabAfterExtensionConfigSync()
             }
         }
         Toast.makeText(app, "Removed $norm from Chrome-mode sites", Toast.LENGTH_SHORT).show()
@@ -1185,7 +1215,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         _chromeSiteDomains.value = emptySet()
         geckoEngine.setChromeDomains(emptySet())
         if (!_showDashboard.value && !vpnManager.isBlockingTraffic()) {
-            getActiveSession()?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+            reloadActiveTabAfterExtensionConfigSync()
         }
         Toast.makeText(app, "Reset remembered Chrome-mode sites", Toast.LENGTH_SHORT).show()
     }
@@ -1402,6 +1432,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAdBlock(enabled: Boolean) {
         _adBlockEnabled.value = enabled
+        browserPrefs.edit().putBoolean("ad_block_enabled", enabled).apply()
         val vpn = vpnState.value
         geckoEngine.updateExtensionConfig(
             adBlock = enabled,
@@ -1647,28 +1678,41 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             if (remaining.isEmpty()) {
                 _activeTabId.value = null
                 _showDashboard.value = true
-            } else if (parentId != null && remaining.any { it.id == parentId }) {
-                _activeTabId.value = parentId
             } else {
-                _activeTabId.value = remaining.last().id
+                val nextId = if (parentId != null && remaining.any { it.id == parentId }) {
+                    parentId
+                } else {
+                    remaining.last().id
+                }
+                if (_showDashboard.value) {
+                    _activeTabId.value = nextId
+                } else {
+                    selectTab(nextId)
+                }
             }
         }
     }
 
     fun closeAllTabsForSite(domain: String) {
-        val toClose = _tabs.value.filter { it.siteDomain == domain }.map { it.id }
+        val toClose = _tabs.value.filter { it.siteDomain == domain }.map { it.id }.toSet()
         if (_activeTabId.value in toClose && _isFullscreen.value) {
             clearFullscreenState()
         }
-        toClose.forEach { geckoEngine.closeSession(it) }
+        toClose.forEach {
+            tabParentMap.remove(it)
+            geckoEngine.closeSession(it)
+        }
+        tabParentMap.entries.removeAll { it.value in toClose }
         _tabs.update { list -> list.filterNot { it.siteDomain == domain } }
         if (_activeTabId.value in toClose) {
             val remaining = _tabs.value
             if (remaining.isEmpty()) {
                 _activeTabId.value = null
                 _showDashboard.value = true
-            } else {
+            } else if (_showDashboard.value) {
                 _activeTabId.value = remaining.last().id
+            } else {
+                selectTab(remaining.last().id)
             }
         }
     }
@@ -1690,7 +1734,7 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
         // If this tab was opened from another tab, return to the parent tab cleanly
         val parentId = tabParentMap.remove(active.id)
         if (parentId != null && _tabs.value.any { it.id == parentId }) {
-            _activeTabId.value = parentId
+            selectTab(parentId)
             return true
         }
         _showDashboard.value = true
@@ -1700,6 +1744,33 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
     fun goForward() {
         getActiveSession()?.goForward()
     }
+
+    fun stopLoading() {
+        getActiveSession()?.stop()
+        val activeId = _activeTabId.value ?: return
+        _tabs.update { list ->
+            list.map { if (it.id == activeId) it.copy(isLoading = false, progress = 100) else it }
+        }
+    }
+
+    fun disconnectVpn() {
+        vpnManager.disconnect()
+    }
+
+    fun setSafeBrowsingEnabled(enabled: Boolean) {
+        safeBrowsingManager.setEnabled(enabled)
+    }
+
+    fun selectSafeBrowsingDevice(device: com.brow.browser.safebrowsing.PairedBtDevice) {
+        safeBrowsingManager.selectTargetDevice(device)
+    }
+
+    fun refreshSafeBrowsingState() {
+        safeBrowsingManager.refreshConnectionState()
+    }
+
+    fun isVideoFileOrStreamUrl(url: String): Boolean =
+        geckoEngine.isVideoFileOrStreamUrl(url)
 
     fun reload() {
         val active = getActiveTab() ?: return
@@ -2363,6 +2434,11 @@ class BrowViewModel(application: Application) : AndroidViewModel(application) {
             if (remoteTabs.isNotEmpty()) add("${remoteTabs.size} remote tabs")
         }
         return if (parts.isEmpty()) "Everything up to date" else "Synced: ${parts.joinToString(", ")}"
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        com.brow.browser.media.MediaPlaybackController.geckoControl = null
     }
 
     companion object {

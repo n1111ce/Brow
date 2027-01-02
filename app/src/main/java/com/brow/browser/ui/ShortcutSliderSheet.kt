@@ -6,15 +6,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,73 +23,87 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.WebAsset
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
-import coil.compose.AsyncImage
 import com.brow.browser.data.SavedLinkEntity
 import com.brow.browser.data.SavedSiteEntity
 import com.brow.browser.data.ShortcutListEntity
 import com.brow.browser.data.SiteWithLinks
 import com.brow.browser.data.TabItem
+import com.brow.browser.ui.components.BrowAlertDialog
+import com.brow.browser.ui.components.BrowBottomSheet
+import com.brow.browser.ui.components.BrowConfirmDialog
+import com.brow.browser.ui.components.BrowEmptyCard
+import com.brow.browser.ui.components.BrowPillChip
+import com.brow.browser.ui.components.BrowPrimaryButton
+import com.brow.browser.ui.components.BrowSecondaryButton
+import com.brow.browser.ui.components.BrowSheetCloseButton
+import com.brow.browser.ui.components.BrowTextField
+import com.brow.browser.ui.components.MediaThumbnail
+import com.brow.browser.ui.components.SiteFavicon
+import com.brow.browser.ui.components.TabRowCard
+import com.brow.browser.ui.components.formatDisplayUrl
+import com.brow.browser.ui.dashboard.EditShortcutDialog
+import com.brow.browser.ui.theme.AccentGold
 import com.brow.browser.ui.theme.AccentGreen
 import com.brow.browser.ui.theme.AccentPrimary
 import com.brow.browser.ui.theme.AccentRed
 import com.brow.browser.ui.theme.BgObsidian
+import com.brow.browser.ui.theme.BrowRadius
+import com.brow.browser.ui.theme.PillShape
 import com.brow.browser.ui.theme.SurfaceBorder
 import com.brow.browser.ui.theme.SurfaceElevated
+import com.brow.browser.ui.theme.SurfaceHover
 import com.brow.browser.ui.theme.SurfaceSlate
 import com.brow.browser.ui.theme.TextPrimary
 import com.brow.browser.ui.theme.TextSecondary
 import com.brow.browser.ui.theme.TextTertiary
 
-private const val OPEN_TABS_LIST_ID = -1001L
+private sealed interface SliderSection {
+    data object OpenTabs : SliderSection
+    data class ListTab(val listId: Long) : SliderSection
+    data object AllLinks : SliderSection
+}
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+/**
+ * Shortcut Slider Sheet:
+ * - Replaces magic -1001L sentinel with typed SliderSection
+ * - Fixes horizontal scroll vs drag-reorder conflict (clean horizontal scroll + reorder arrows in Edit List)
+ * - Explicit "Open Site" button so users never have to guess "tap outside"
+ * - Shares TabRowCard & EditShortcutDialog, adds confirmation before destructive deletes
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ShortcutSliderSheet(
     siteWithLinks: SiteWithLinks,
@@ -113,806 +128,534 @@ fun ShortcutSliderSheet(
     val site = siteWithLinks.site
     val lists = siteWithLinks.lists
     val allLinks = siteWithLinks.links
-    val firstListId = lists.firstOrNull()?.id
     val hasPlayingAudio = openTabs.any { it.isPlayingAudio }
 
-    var selectedListId by remember(site.id) {
-        mutableStateOf(
-            if (openTabs.isNotEmpty()) OPEN_TABS_LIST_ID else firstListId
+    var activeSection by remember(site.id) {
+        mutableStateOf<SliderSection>(
+            when {
+                openTabs.isNotEmpty() -> SliderSection.OpenTabs
+                lists.isNotEmpty() -> SliderSection.ListTab(lists.first().id)
+                else -> SliderSection.AllLinks
+            }
         )
     }
     var editingShortcut by remember { mutableStateOf<SavedSiteEntity?>(null) }
     var editingLink by remember { mutableStateOf<SavedLinkEntity?>(null) }
+    var linkToDelete by remember { mutableStateOf<SavedLinkEntity?>(null) }
     var showCreateList by remember { mutableStateOf(false) }
     var editingList by remember { mutableStateOf<ShortcutListEntity?>(null) }
 
+    // Keep activeSection valid when tabs close or lists change
     LaunchedEffect(site.id, lists, openTabs.size) {
-        if (selectedListId == OPEN_TABS_LIST_ID) {
-            if (openTabs.isEmpty()) selectedListId = lists.firstOrNull()?.id
-        } else if (lists.isNotEmpty() && lists.none { it.id == selectedListId }) {
-            selectedListId = lists.first().id
-        } else if (lists.isEmpty() && openTabs.isEmpty()) {
-            selectedListId = null
+        when (val cur = activeSection) {
+            SliderSection.OpenTabs -> {
+                if (openTabs.isEmpty()) {
+                    activeSection = lists.firstOrNull()?.let { SliderSection.ListTab(it.id) } ?: SliderSection.AllLinks
+                }
+            }
+            is SliderSection.ListTab -> {
+                if (lists.none { it.id == cur.listId }) {
+                    activeSection = lists.firstOrNull()?.let { SliderSection.ListTab(it.id) } ?: SliderSection.AllLinks
+                }
+            }
+            SliderSection.AllLinks -> Unit
         }
     }
 
-    val activeListId = selectedListId ?: if (openTabs.isNotEmpty()) OPEN_TABS_LIST_ID else firstListId
-    val activeListLinks = remember(allLinks, activeListId, firstListId) {
-        if (activeListId == null || activeListId == OPEN_TABS_LIST_ID) {
-            emptyList()
-        } else {
-            allLinks.filter { link ->
-                link.listId == activeListId || (link.listId == null && activeListId == firstListId)
+    val visibleLinks = remember(allLinks, lists, activeSection) {
+        when (val cur = activeSection) {
+            SliderSection.OpenTabs -> emptyList()
+            SliderSection.AllLinks -> allLinks
+            is SliderSection.ListTab -> {
+                val firstId = lists.firstOrNull()?.id
+                allLinks.filter { link ->
+                    link.listId == cur.listId || (link.listId == null && cur.listId == firstId)
+                }
             }
         }
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val openTabsListState = rememberLazyListState()
-    val linksListState = rememberLazyListState()
-    val lockSheetHeight = remember(site.id) { openTabs.size > 3 || allLinks.size > 3 }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = SurfaceSlate
-    ) {
+    BrowBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (lockSheetHeight) Modifier.fillMaxHeight(0.76f) else Modifier)
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 28.dp)
+                .fillMaxHeight(0.76f)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header: Shortcut icon, name, optional Set Default pill, and Edit button
+            // Header: Site Favicon + Title + Open Home / Set Default / Edit / Close
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(SurfaceElevated)
-                        .border(1.dp, SurfaceBorder, RoundedCornerShape(11.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AsyncImage(
-                        model = site.iconUrl,
-                        contentDescription = site.displayName,
-                        modifier = Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)),
-                        contentScale = ContentScale.Crop
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
+                SiteFavicon(
+                    label = site.displayName.ifBlank { site.domain },
+                    iconUrl = site.iconUrl,
+                    size = 40.dp,
+                    cornerRadius = BrowRadius.md
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = site.displayName,
+                        text = site.displayName.ifBlank { site.domain },
+                        style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.3).sp,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = buildString {
-                            append(site.domain)
-                            if (openTabs.isNotEmpty()) {
-                                append(" · ${openTabs.size} open")
-                            }
-                            append(" · ${allLinks.size} saved")
-                        },
-                        color = TextSecondary,
-                        fontSize = 12.sp
+                        text = formatDisplayUrl(site.homepageUrl),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                if (canSetCurrentAsDefault) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(AccentGreen.copy(alpha = 0.14f))
-                            .border(1.dp, AccentGreen.copy(alpha = 0.4f), CircleShape)
-                            .clickable { onSetCurrentAsDefault(site) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Set Default",
-                            color = AccentGreen,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                } else if (isCurrentPageDefault) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(AccentGreen.copy(alpha = 0.12f))
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Default",
-                            color = AccentGreen,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(SurfaceElevated)
+                        .border(1.dp, SurfaceBorder, CircleShape)
+                        .clickable { editingShortcut = site },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "Edit shortcut", tint = TextSecondary, modifier = Modifier.size(16.dp))
                 }
 
-                IconButton(onClick = { editingShortcut = site }) {
-                    Icon(
-                        Icons.Default.Edit,
-                        contentDescription = "Edit Shortcut",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(18.dp)
+                BrowSheetCloseButton(onClick = onDismiss)
+            }
+
+            // Quick Site Actions Row: Open Default Page + optional Set Current Page as Default
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BrowPrimaryButton(
+                    text = "Open Homepage",
+                    icon = Icons.Default.Home,
+                    onClick = {
+                        onOpenLink(site.homepageUrl)
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                )
+                if (canSetCurrentAsDefault) {
+                    BrowSecondaryButton(
+                        text = if (isCurrentPageDefault) "Default Page" else "Set as Default",
+                        icon = Icons.Default.Star,
+                        contentColor = if (isCurrentPageDefault) AccentGold else TextPrimary,
+                        onClick = { onSetCurrentAsDefault(site) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Open Tabs Pill + Draggable Saved List Tabs
-            val density = LocalDensity.current
-            val swapThresholdPx = with(density) { 56.dp.toPx() }
+            // Smooth horizontally-scrollable section & list pill strip (no gesture conflict!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (openTabs.isNotEmpty()) {
-                    val isOpenSelected = activeListId == OPEN_TABS_LIST_ID
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                when {
-                                    isOpenSelected -> TextPrimary
-                                    hasPlayingAudio -> AccentGreen.copy(alpha = 0.14f)
-                                    else -> SurfaceElevated
-                                }
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = when {
-                                    isOpenSelected -> TextPrimary
-                                    hasPlayingAudio -> AccentGreen.copy(alpha = 0.55f)
-                                    else -> SurfaceBorder
-                                },
-                                shape = RoundedCornerShape(999.dp)
-                            )
-                            .clickable { selectedListId = OPEN_TABS_LIST_ID }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (hasPlayingAudio) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.WebAsset,
-                                contentDescription = "Open tabs",
-                                tint = when {
-                                    isOpenSelected -> BgObsidian
-                                    hasPlayingAudio -> AccentGreen
-                                    else -> TextSecondary
-                                },
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "Open",
-                                color = when {
-                                    isOpenSelected -> BgObsidian
-                                    hasPlayingAudio -> AccentGreen
-                                    else -> TextPrimary
-                                },
-                                fontWeight = if (isOpenSelected || hasPlayingAudio) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = 13.sp,
-                                maxLines = 1
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "${openTabs.size}",
-                                color = when {
-                                    isOpenSelected -> BgObsidian.copy(alpha = 0.65f)
-                                    hasPlayingAudio -> AccentGreen.copy(alpha = 0.85f)
-                                    else -> TextTertiary
-                                },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
+                    BrowPillChip(
+                        label = "Tabs (${openTabs.size})",
+                        selected = activeSection == SliderSection.OpenTabs,
+                        leadingIcon = if (hasPlayingAudio) Icons.AutoMirrored.Filled.VolumeUp else null,
+                        selectedContainerColor = if (hasPlayingAudio) AccentGreen else TextPrimary,
+                        selectedContentColor = BgObsidian,
+                        onClick = { activeSection = SliderSection.OpenTabs }
+                    )
                 }
 
-                lists.forEachIndexed { index, listItem ->
-                    val isSelected = listItem.id == activeListId
-                    val count = allLinks.count { link ->
-                        link.listId == listItem.id || (link.listId == null && listItem.id == firstListId)
-                    }
-                    var dragOffsetX by remember(listItem.id, lists.size) { mutableFloatStateOf(0f) }
-
-                    Box(
-                        modifier = Modifier
-                            .zIndex(if (dragOffsetX != 0f) 5f else 0f)
-                            .graphicsLayer { translationX = dragOffsetX }
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (isSelected) TextPrimary else SurfaceElevated)
-                            .border(
-                                width = 1.dp,
-                                color = when {
-                                    dragOffsetX != 0f -> AccentPrimary
-                                    isSelected -> TextPrimary
-                                    else -> SurfaceBorder
-                                },
-                                shape = RoundedCornerShape(999.dp)
-                            )
-                            .combinedClickable(
-                                onClick = { selectedListId = listItem.id },
-                                onLongClick = { editingList = listItem }
-                            )
-                            .pointerInput(listItem.id, index, lists) {
-                                if (lists.size <= 1) return@pointerInput
-                                detectHorizontalDragGestures(
-                                    onDragEnd = { dragOffsetX = 0f },
-                                    onDragCancel = { dragOffsetX = 0f },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        change.consume()
-                                        dragOffsetX += dragAmount
-                                        if (dragOffsetX > swapThresholdPx && index < lists.lastIndex) {
-                                            val mutable = lists.toMutableList()
-                                            val moved = mutable.removeAt(index)
-                                            mutable.add(index + 1, moved)
-                                            dragOffsetX = 0f
-                                            onReorderLists(mutable)
-                                        } else if (dragOffsetX < -swapThresholdPx && index > 0) {
-                                            val mutable = lists.toMutableList()
-                                            val moved = mutable.removeAt(index)
-                                            mutable.add(index - 1, moved)
-                                            dragOffsetX = 0f
-                                            onReorderLists(mutable)
-                                        }
-                                    }
+                if (lists.isEmpty()) {
+                    BrowPillChip(
+                        label = "Saved (${allLinks.size})",
+                        selected = activeSection == SliderSection.AllLinks,
+                        onClick = { activeSection = SliderSection.AllLinks }
+                    )
+                } else {
+                    lists.forEachIndexed { idx, list ->
+                        val isSelected = activeSection == SliderSection.ListTab(list.id)
+                        val count = allLinks.count {
+                            it.listId == list.id || (it.listId == null && idx == 0)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(PillShape)
+                                .background(if (isSelected) TextPrimary else SurfaceElevated)
+                                .border(
+                                    1.dp,
+                                    if (isSelected) BgObsidian else SurfaceBorder,
+                                    PillShape
                                 )
-                            }
-                            .padding(horizontal = 13.dp, vertical = 7.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                .combinedClickable(
+                                    onClick = { activeSection = SliderSection.ListTab(list.id) },
+                                    onLongClick = { editingList = list }
+                                )
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
                             Text(
-                                text = listItem.name,
-                                color = if (isSelected) BgObsidian else TextPrimary,
+                                text = "${list.name} ($count)",
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = 13.sp,
+                                color = if (isSelected) BgObsidian else TextSecondary,
                                 maxLines = 1
                             )
-                            if (count > 0) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "$count",
-                                    color = if (isSelected) BgObsidian.copy(alpha = 0.65f) else TextTertiary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
                         }
                     }
                 }
 
-                // + New List pill
-                Box(
+                // "+ List" pill
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(PillShape)
                         .background(SurfaceElevated)
-                        .border(1.dp, SurfaceBorder, RoundedCornerShape(999.dp))
+                        .border(1.dp, SurfaceBorder, PillShape)
                         .clickable { showCreateList = true }
-                        .padding(horizontal = 11.dp, vertical = 7.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "New List",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("List", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
+                    Icon(Icons.Default.Add, contentDescription = null, tint = AccentPrimary, modifier = Modifier.size(14.dp))
+                    Text("List", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (activeListId == OPEN_TABS_LIST_ID) {
-                val sortedOpenTabs = remember(openTabs) {
-                    openTabs.sortedByDescending { it.isPlayingAudio }
-                }
-                LazyColumn(
-                    state = openTabsListState,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (lockSheetHeight) Modifier.weight(1f) else Modifier)
-                ) {
-                    items(sortedOpenTabs, key = { it.id }) { tab ->
-                        val isAudio = tab.isPlayingAudio
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isAudio) AccentGreen.copy(alpha = 0.11f) else SurfaceElevated
-                            ),
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isAudio) AccentGreen.copy(alpha = 0.55f) else SurfaceBorder
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onSelectOpenTab(tab.id) }
+            // Content Area
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (activeSection) {
+                    SliderSection.OpenTabs -> {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 16.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            items(openTabs, key = { it.id }) { tab ->
+                                TabRowCard(
+                                    tab = tab,
+                                    isActive = false,
+                                    onSelect = {
+                                        onSelectOpenTab(tab.id)
+                                        onDismiss()
+                                    },
+                                    onClose = { onCloseOpenTab(tab.id) }
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        if (visibleLinks.isEmpty()) {
+                            BrowEmptyCard(
+                                icon = Icons.Default.BookmarkBorder,
+                                title = "No saved links in this list yet",
+                                subtitle = "Tap the star icon while browsing ${site.displayName} to save pages here, or tap Open Homepage above."
+                            )
+                        } else {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(bottom = 16.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(if (isAudio) AccentGreen.copy(alpha = 0.18f) else SurfaceSlate)
-                                        .border(
-                                            0.5.dp,
-                                            if (isAudio) AccentGreen.copy(alpha = 0.45f) else SurfaceBorder,
-                                            RoundedCornerShape(9.dp)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isAudio) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.WebAsset,
-                                        contentDescription = if (isAudio) "Playing audio" else "Open tab",
-                                        tint = if (isAudio) AccentGreen else TextSecondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = tab.title.ifBlank { tab.url },
-                                            color = TextPrimary,
-                                            fontWeight = if (isAudio) FontWeight.SemiBold else FontWeight.Medium,
-                                            fontSize = 13.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (isAudio) {
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(AccentGreen.copy(alpha = 0.2f))
-                                                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Playing",
-                                                    color = AccentGreen,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = tab.url.removePrefix("https://").removePrefix("http://").removePrefix("www."),
-                                        color = TextTertiary,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onCloseOpenTab(tab.id) },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Close tab",
-                                        tint = TextTertiary,
-                                        modifier = Modifier.size(15.dp)
+                                items(visibleLinks, key = { it.id }) { link ->
+                                    SavedLinkRowCard(
+                                        link = link,
+                                        siteIconUrl = site.iconUrl,
+                                        siteName = site.displayName,
+                                        onOpen = {
+                                            onOpenLink(link.url)
+                                            onDismiss()
+                                        },
+                                        onEdit = { editingLink = link },
+                                        onDelete = { linkToDelete = link }
                                     )
                                 }
                             }
                         }
-                    }
-                }
-            } else if (activeListLinks.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "Nothing saved in this list",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 14.sp
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Tap ★ while browsing to save pages here, or tap outside to view the default page.",
-                        color = TextSecondary,
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            } else {
-                LazyColumn(
-                    state = linksListState,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (lockSheetHeight) Modifier.weight(1f) else Modifier)
-                ) {
-                    items(activeListLinks, key = { it.id }) { link ->
-                        SavedLinkThumbnailCard(
-                            link = link,
-                            fallbackIconUrl = site.iconUrl,
-                            onClick = { onOpenLink(link.url) },
-                            onLongClick = { editingLink = link },
-                            onDelete = { onDeleteLink(link) }
-                        )
                     }
                 }
             }
         }
     }
 
-    // Edit Shortcut Dialog
-    if (editingShortcut != null) {
-        val target = editingShortcut!!
-        var nameInput by remember(target.id) { mutableStateOf(target.displayName) }
-        var urlInput by remember(target.id) { mutableStateOf(target.homepageUrl) }
-        AlertDialog(
-            onDismissRequest = { editingShortcut = null },
-            containerColor = SurfaceSlate,
-            title = { Text("Edit Shortcut", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("Name") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = { Text("Default link") },
-                        singleLine = true
-                    )
-                }
+    // Shared Edit Shortcut dialog
+    editingShortcut?.let { s ->
+        EditShortcutDialog(
+            site = s,
+            onSave = { newName, newUrl -> onUpdateShortcut(s, newName, newUrl) },
+            onDelete = {
+                onDeleteSite(s)
+                onDismiss()
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onUpdateShortcut(target, nameInput, urlInput)
-                        editingShortcut = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian)
-                ) { Text("Save", fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = {
-                        onDeleteSite(target)
-                        editingShortcut = null
-                        onDismiss()
-                    }) {
-                        Text("Delete", color = AccentRed)
-                    }
-                    TextButton(onClick = { editingShortcut = null }) { Text("Cancel", color = TextSecondary) }
-                }
-            }
+            onDismiss = { editingShortcut = null }
         )
     }
 
-    // Create New List Dialog
+    // Create List dialog
     if (showCreateList) {
-        var listName by remember { mutableStateOf("") }
-        AlertDialog(
+        var newListName by remember { mutableStateOf("") }
+        val trimmed = newListName.trim()
+        BrowAlertDialog(
             onDismissRequest = { showCreateList = false },
-            containerColor = SurfaceSlate,
-            title = { Text("New List", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
-            text = {
-                OutlinedTextField(
-                    value = listName,
-                    onValueChange = { listName = it },
-                    label = { Text("List name") },
-                    placeholder = { Text("Watch Later", color = TextTertiary) },
-                    singleLine = true
+            title = "New List",
+            confirmButton = {
+                BrowPrimaryButton(
+                    text = "Create",
+                    enabled = trimmed.isNotEmpty(),
+                    onClick = {
+                        onCreateList(site.id, trimmed)
+                        showCreateList = false
+                    }
                 )
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onCreateList(site.id, listName)
-                        showCreateList = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian)
-                ) { Text("Create", fontWeight = FontWeight.SemiBold) }
-            },
             dismissButton = {
-                TextButton(onClick = { showCreateList = false }) { Text("Cancel", color = TextSecondary) }
+                TextButton(onClick = { showCreateList = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
             }
-        )
+        ) {
+            BrowTextField(
+                value = newListName,
+                onValueChange = { newListName = it },
+                label = "List name",
+                placeholder = "e.g. Watch Later, Channels, Best"
+            )
+        }
     }
 
-    // Long-Press Edit List Dialog
-    if (editingList != null) {
-        val targetList = editingList!!
-        val currentIdx = lists.indexOfFirst { it.id == targetList.id }
-        var nameInput by remember(targetList.id) { mutableStateOf(targetList.name) }
-        AlertDialog(
+    // Edit / Reorder / Delete List dialog
+    editingList?.let { list ->
+        var name by remember(list.id) { mutableStateOf(list.name) }
+        var confirmDeleteList by remember { mutableStateOf(false) }
+        val idx = lists.indexOfFirst { it.id == list.id }
+        val trimmed = name.trim()
+
+        BrowAlertDialog(
             onDismissRequest = { editingList = null },
-            containerColor = SurfaceSlate,
-            title = { Text("Edit List", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("Name") },
-                        singleLine = true
-                    )
-                    if (lists.size > 1 && currentIdx >= 0) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            FilledTonalButton(
-                                onClick = {
-                                    if (currentIdx > 0) {
-                                        val m = lists.toMutableList()
-                                        val item = m.removeAt(currentIdx)
-                                        m.add(currentIdx - 1, item)
-                                        onReorderLists(m)
-                                    }
-                                },
-                                enabled = currentIdx > 0,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Move Left", fontSize = 12.sp) }
-                            FilledTonalButton(
-                                onClick = {
-                                    if (currentIdx < lists.lastIndex) {
-                                        val m = lists.toMutableList()
-                                        val item = m.removeAt(currentIdx)
-                                        m.add(currentIdx + 1, item)
-                                        onReorderLists(m)
-                                    }
-                                },
-                                enabled = currentIdx < lists.lastIndex,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Move Right", fontSize = 12.sp) }
-                        }
-                    }
-                }
-            },
+            title = "Edit List",
             confirmButton = {
-                Button(
+                BrowPrimaryButton(
+                    text = "Save",
+                    enabled = trimmed.isNotEmpty(),
                     onClick = {
-                        onRenameList(targetList, nameInput)
+                        onRenameList(list, trimmed)
                         editingList = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian)
-                ) { Text("Save", fontWeight = FontWeight.SemiBold) }
+                    }
+                )
             },
             dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (lists.size > 1) {
-                        TextButton(onClick = {
-                            onDeleteList(targetList)
-                            editingList = null
-                        }) {
-                            Text("Delete", color = AccentRed)
-                        }
-                    }
-                    TextButton(onClick = { editingList = null }) { Text("Cancel", color = TextSecondary) }
+                TextButton(onClick = { confirmDeleteList = true }) {
+                    Text("Delete", color = AccentRed)
                 }
             }
-        )
+        ) {
+            BrowTextField(value = name, onValueChange = { name = it }, label = "List name")
+            if (lists.size > 1 && idx >= 0) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BrowSecondaryButton(
+                        text = "Move Left",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        enabled = idx > 0,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val mutable = lists.toMutableList()
+                            val moved = mutable.removeAt(idx)
+                            mutable.add(idx - 1, moved)
+                            onReorderLists(mutable)
+                        }
+                    )
+                    BrowSecondaryButton(
+                        text = "Move Right",
+                        icon = Icons.AutoMirrored.Filled.ArrowForward,
+                        enabled = idx < lists.lastIndex,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val mutable = lists.toMutableList()
+                            val moved = mutable.removeAt(idx)
+                            mutable.add(idx + 1, moved)
+                            onReorderLists(mutable)
+                        }
+                    )
+                }
+            }
+        }
+
+        if (confirmDeleteList) {
+            BrowConfirmDialog(
+                title = "Delete list \"${list.name}\"?",
+                message = "Saved links in this list will remain under your shortcut.",
+                confirmLabel = "Delete",
+                onConfirm = {
+                    onDeleteList(list)
+                    confirmDeleteList = false
+                    editingList = null
+                },
+                onDismiss = { confirmDeleteList = false }
+            )
+        }
     }
 
-    // Long-Press Edit / Move Link Dialog
-    if (editingLink != null) {
-        val targetLink = editingLink!!
-        var titleInput by remember(targetLink.id) { mutableStateOf(targetLink.title) }
-        var chosenListId by remember(targetLink.id) { mutableStateOf(targetLink.listId ?: lists.firstOrNull()?.id) }
-        AlertDialog(
+    // Edit / Move Saved Link dialog
+    editingLink?.let { link ->
+        var title by remember(link.id) { mutableStateOf(link.title) }
+        var chosenListId by remember(link.id) { mutableStateOf(link.listId ?: lists.firstOrNull()?.id) }
+        val trimmed = title.trim()
+
+        BrowAlertDialog(
             onDismissRequest = { editingLink = null },
-            containerColor = SurfaceSlate,
-            title = { Text("Edit Link", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = titleInput,
-                        onValueChange = { titleInput = it },
-                        label = { Text("Title") },
-                        singleLine = true
-                    )
-                    if (lists.size > 1) {
-                        Text("List", color = TextSecondary, fontSize = 12.sp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            lists.forEach { listOption ->
-                                val selected = listOption.id == chosenListId
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (selected) TextPrimary else SurfaceElevated)
-                                        .border(1.dp, if (selected) TextPrimary else SurfaceBorder, RoundedCornerShape(999.dp))
-                                        .clickable { chosenListId = listOption.id }
-                                        .padding(horizontal = 11.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = listOption.name,
-                                        color = if (selected) BgObsidian else TextPrimary,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (!targetLink.thumbnailUrl.isNullOrBlank()) {
-                        FilledTonalButton(
-                            onClick = {
-                                onClearLinkThumbnail(targetLink)
-                                editingLink = null
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Refresh Thumbnail on Next Visit", fontSize = 12.sp)
-                        }
-                    }
-                }
-            },
+            title = "Edit Saved Link",
             confirmButton = {
-                Button(
+                BrowPrimaryButton(
+                    text = "Save",
+                    enabled = trimmed.isNotEmpty(),
                     onClick = {
-                        onUpdateLink(targetLink, titleInput, chosenListId)
+                        onUpdateLink(link, trimmed, chosenListId)
                         editingLink = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgObsidian)
-                ) { Text("Save", fontWeight = FontWeight.SemiBold) }
+                    }
+                )
             },
             dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = {
-                        onDeleteLink(targetLink)
-                        editingLink = null
-                    }) {
-                        Text("Delete", color = AccentRed)
-                    }
-                    TextButton(onClick = { editingLink = null }) { Text("Cancel", color = TextSecondary) }
+                TextButton(onClick = { editingLink = null }) {
+                    Text("Cancel", color = TextSecondary)
                 }
             }
+        ) {
+            BrowTextField(value = title, onValueChange = { title = it }, label = "Title")
+            if (lists.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Text("List", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    lists.forEach { list ->
+                        BrowPillChip(
+                            label = list.name,
+                            selected = chosenListId == list.id,
+                            onClick = { chosenListId = list.id }
+                        )
+                    }
+                }
+            }
+            if (!link.thumbnailUrl.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                TextButton(onClick = {
+                    onClearLinkThumbnail(link)
+                    editingLink = null
+                }) {
+                    Text("Clear thumbnail preview", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+
+    // Confirmation before removing a saved link
+    linkToDelete?.let { link ->
+        BrowConfirmDialog(
+            title = "Remove saved link?",
+            message = "\"${link.title.ifBlank { formatDisplayUrl(link.url) }}\" will be removed from this shortcut.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                onDeleteLink(link)
+                linkToDelete = null
+            },
+            onDismiss = { linkToDelete = null }
         )
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SavedLinkThumbnailCard(
+private fun SavedLinkRowCard(
     link: SavedLinkEntity,
-    fallbackIconUrl: String,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    siteIconUrl: String?,
+    siteName: String,
+    onOpen: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val shape = RoundedCornerShape(BrowRadius.md)
     Card(
-        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-        border = BorderStroke(1.dp, SurfaceBorder),
-        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
+            .clip(shape)
+            .combinedClickable(onClick = onOpen, onLongClick = onEdit),
+        shape = shape,
+        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+        border = BorderStroke(1.dp, SurfaceBorder)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .width(108.dp)
-                    .height(62.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(BgObsidian)
-                    .border(0.5.dp, SurfaceBorder, RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!link.thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = link.thumbnailUrl,
-                        contentDescription = link.title,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(4.dp)
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.72f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                } else {
-                    AsyncImage(
-                        model = fallbackIconUrl,
-                        contentDescription = link.title,
-                        modifier = Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)),
-                        contentScale = ContentScale.Crop
-                    )
-                }
+            if (!link.thumbnailUrl.isNullOrBlank()) {
+                MediaThumbnail(
+                    savedUri = null,
+                    fallbackPosterUrl = link.thumbnailUrl,
+                    cornerRadius = BrowRadius.sm,
+                    modifier = Modifier.size(width = 96.dp, height = 56.dp)
+                )
+            } else {
+                SiteFavicon(
+                    label = link.title.ifBlank { siteName },
+                    iconUrl = siteIconUrl,
+                    size = 42.dp,
+                    cornerRadius = BrowRadius.sm
+                )
             }
-
-            Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = link.title,
+                    text = link.title.ifBlank { formatDisplayUrl(link.url) },
+                    style = MaterialTheme.typography.titleSmall,
                     color = TextPrimary,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.5.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = link.url.removePrefix("https://").removePrefix("http://").removePrefix("www."),
+                    text = formatDisplayUrl(link.url),
+                    style = MaterialTheme.typography.bodySmall,
                     color = TextTertiary,
-                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.size(30.dp)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDelete),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Remove",
-                    tint = TextTertiary,
-                    modifier = Modifier.size(15.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(SurfaceSlate),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Remove saved link",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
     }

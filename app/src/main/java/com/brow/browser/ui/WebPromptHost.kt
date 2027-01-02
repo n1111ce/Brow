@@ -2,43 +2,37 @@ package com.brow.browser.ui
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckBox
-import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -53,18 +47,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.brow.browser.engine.WebPromptRequest
-import com.brow.browser.ui.theme.AccentGreen
+import com.brow.browser.ui.components.BrowAlertDialog
+import com.brow.browser.ui.components.BrowBottomSheet
+import com.brow.browser.ui.components.BrowDivider
+import com.brow.browser.ui.components.BrowPrimaryButton
+import com.brow.browser.ui.components.BrowSheetHeader
+import com.brow.browser.ui.components.BrowTextField
 import com.brow.browser.ui.theme.AccentPrimary
+import com.brow.browser.ui.theme.BrowRadius
 import com.brow.browser.ui.theme.SurfaceBorder
 import com.brow.browser.ui.theme.SurfaceElevated
-import com.brow.browser.ui.theme.SurfaceSlate
+import com.brow.browser.ui.theme.SurfaceHover
 import com.brow.browser.ui.theme.TextPrimary
 import com.brow.browser.ui.theme.TextSecondary
 import com.brow.browser.ui.theme.TextTertiary
 import org.mozilla.geckoview.GeckoSession
 import java.util.Calendar
+import java.util.Locale
 
 private data class FlatChoiceRow(
     val id: String,
@@ -76,159 +76,192 @@ private data class FlatChoiceRow(
     val indent: Boolean = false
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val PRESET_HEX_COLORS = listOf(
+    "#FFFFFF", "#09090B", "#EF4444", "#F97316", "#F59E0B", "#10B981",
+    "#22D3EE", "#4F8CFF", "#6366F1", "#A855F7", "#EC4899", "#9CA3AF"
+)
+
 @Composable
 fun WebPromptHost(request: WebPromptRequest) {
     when (request) {
         is WebPromptRequest.Choice -> ChoicePromptSheet(request)
-        is WebPromptRequest.Alert -> {
-            AlertDialog(
-                onDismissRequest = { request.dismiss() },
-                containerColor = SurfaceSlate,
-                title = {
-                    Text(
-                        text = request.prompt.title?.takeIf { it.isNotBlank() } ?: "Page Notice",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                },
-                text = {
-                    Text(
-                        text = request.prompt.message ?: "",
-                        color = TextSecondary,
-                        fontSize = 14.sp
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = { request.dismiss() },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary, contentColor = Color.White),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("OK", fontWeight = FontWeight.Bold)
-                    }
-                }
-            )
-        }
-        is WebPromptRequest.Confirm -> {
-            AlertDialog(
-                onDismissRequest = { request.dismiss() },
-                containerColor = SurfaceSlate,
-                title = {
-                    Text(
-                        text = request.prompt.title?.takeIf { it.isNotBlank() } ?: "Confirm",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                },
-                text = {
-                    Text(
-                        text = request.prompt.message ?: "",
-                        color = TextSecondary,
-                        fontSize = 14.sp
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = { request.confirm(true) },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary, contentColor = Color.White),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("OK", fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { request.confirm(false) }) {
-                        Text("Cancel", color = TextSecondary)
-                    }
-                }
-            )
-        }
-        is WebPromptRequest.TextInput -> {
-            var inputText by remember(request.id) { mutableStateOf(request.prompt.defaultValue ?: "") }
-            AlertDialog(
-                onDismissRequest = { request.dismiss() },
-                containerColor = SurfaceSlate,
-                title = {
-                    Text(
-                        text = request.prompt.title?.takeIf { it.isNotBlank() } ?: "Input Required",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val msg = request.prompt.message
-                        if (!msg.isNullOrBlank()) {
-                            Text(text = msg, color = TextSecondary, fontSize = 13.5.sp)
-                        }
-                        OutlinedTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = { request.confirm(inputText) },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary, contentColor = Color.White),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("OK", fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { request.dismiss() }) {
-                        Text("Cancel", color = TextSecondary)
-                    }
-                }
-            )
-        }
+        is WebPromptRequest.Alert -> WebAlertDialog(request)
+        is WebPromptRequest.Confirm -> WebConfirmDialog(request)
+        is WebPromptRequest.TextInput -> WebTextInputDialog(request)
+        is WebPromptRequest.ColorPicker -> WebColorPickerDialog(request)
         is WebPromptRequest.DateTime -> DateTimePromptHost(request)
-        is WebPromptRequest.ColorPicker -> {
-            var hex by remember(request.id) { mutableStateOf(request.prompt.defaultValue ?: "#4F8CFF") }
-            AlertDialog(
-                onDismissRequest = { request.dismiss() },
-                containerColor = SurfaceSlate,
-                title = {
-                    Text(
-                        text = request.prompt.title?.takeIf { it.isNotBlank() } ?: "Choose Color",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                },
-                text = {
-                    OutlinedTextField(
-                        value = hex,
-                        onValueChange = { hex = it },
-                        label = { Text("Hex color (e.g. #4F8CFF)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = { request.confirm(hex.trim()) },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary, contentColor = Color.White),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Apply", fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { request.dismiss() }) {
-                        Text("Cancel", color = TextSecondary)
-                    }
-                }
-            )
-        }
     }
+}
+
+@Composable
+private fun WebAlertDialog(request: WebPromptRequest.Alert) {
+    BrowAlertDialog(
+        onDismissRequest = { request.dismiss() },
+        title = request.prompt.title?.takeIf { it.isNotBlank() } ?: "Page Notice",
+        confirmButton = {
+            BrowPrimaryButton(text = "OK", onClick = { request.dismiss() })
+        }
+    ) {
+        Text(
+            text = request.prompt.message ?: "",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary
+        )
+    }
+}
+
+@Composable
+private fun WebConfirmDialog(request: WebPromptRequest.Confirm) {
+    BrowAlertDialog(
+        onDismissRequest = { request.dismiss() },
+        title = request.prompt.title?.takeIf { it.isNotBlank() } ?: "Confirm",
+        confirmButton = {
+            BrowPrimaryButton(text = "OK", onClick = { request.confirm(true) })
+        },
+        dismissButton = {
+            TextButton(onClick = { request.confirm(false) }) {
+                Text("Cancel", color = TextSecondary)
+            }
+        }
+    ) {
+        Text(
+            text = request.prompt.message ?: "",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary
+        )
+    }
+}
+
+@Composable
+private fun WebTextInputDialog(request: WebPromptRequest.TextInput) {
+    var value by remember(request.id) { mutableStateOf(request.prompt.defaultValue ?: "") }
+    BrowAlertDialog(
+        onDismissRequest = { request.dismiss() },
+        title = request.prompt.title?.takeIf { it.isNotBlank() } ?: "Input Required",
+        confirmButton = {
+            BrowPrimaryButton(text = "OK", onClick = { request.confirm(value) })
+        },
+        dismissButton = {
+            TextButton(onClick = { request.dismiss() }) {
+                Text("Cancel", color = TextSecondary)
+            }
+        }
+    ) {
+        if (!request.prompt.message.isNullOrBlank()) {
+            Text(
+                text = request.prompt.message!!,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+        BrowTextField(
+            value = value,
+            onValueChange = { value = it },
+            placeholder = "Enter value"
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WebColorPickerDialog(request: WebPromptRequest.ColorPicker) {
+    var hex by remember(request.id) {
+        mutableStateOf(request.prompt.defaultValue?.takeIf { it.isNotBlank() } ?: "#4F8CFF")
+    }
+    val parsedColor = remember(hex) { parseHexColorOrNull(hex) }
+    val isValid = parsedColor != null
+
+    BrowAlertDialog(
+        onDismissRequest = { request.dismiss() },
+        title = request.prompt.title?.takeIf { it.isNotBlank() } ?: "Choose Color",
+        confirmButton = {
+            BrowPrimaryButton(
+                text = "Apply",
+                enabled = isValid,
+                onClick = { if (isValid) request.confirm(hex.trim()) }
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = { request.dismiss() }) {
+                Text("Cancel", color = TextSecondary)
+            }
+        }
+    ) {
+        // Live color swatch preview
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(BrowRadius.md))
+                .background(SurfaceElevated)
+                .border(1.dp, SurfaceBorder, RoundedCornerShape(BrowRadius.md))
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(BrowRadius.sm))
+                    .background(parsedColor ?: SurfaceHover)
+                    .border(1.dp, SurfaceBorder, RoundedCornerShape(BrowRadius.sm))
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isValid) hex.trim().uppercase(Locale.US) else "Invalid hex color",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Pick a swatch below or enter #RRGGBB",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextTertiary
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Curated quick swatches
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            PRESET_HEX_COLORS.forEach { preset ->
+                val c = parseHexColorOrNull(preset) ?: Color.White
+                val isSelected = hex.equals(preset, ignoreCase = true)
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(c)
+                        .border(
+                            width = if (isSelected) 2.5.dp else 1.dp,
+                            color = if (isSelected) AccentPrimary else SurfaceBorder,
+                            shape = CircleShape
+                        )
+                        .clickable { hex = preset }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        BrowTextField(
+            value = hex,
+            onValueChange = { hex = it.take(7) },
+            label = "Hex Color",
+            placeholder = "#RRGGBB",
+            isError = !isValid
+        )
+    }
+}
+
+private fun parseHexColorOrNull(raw: String): Color? {
+    val clean = raw.trim()
+    if (!clean.matches(Regex("^#[0-9a-fA-F]{6}$"))) return null
+    return runCatching { Color(android.graphics.Color.parseColor(clean)) }.getOrNull()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -237,204 +270,170 @@ private fun ChoicePromptSheet(request: WebPromptRequest.Choice) {
     val prompt = request.prompt
     val isMultiple = prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE
 
-    val flatRows = remember(request.id) {
-        val out = mutableListOf<FlatChoiceRow>()
-        fun appendChoices(arr: Array<GeckoSession.PromptDelegate.ChoicePrompt.Choice>?, indent: Boolean) {
-            if (arr == null) return
-            for (c in arr) {
-                val children = c.items
-                if (c.separator) {
-                    out.add(FlatChoiceRow(id = "sep_${out.size}", label = "", isSeparator = true))
+    val allRows = remember(request.id) {
+        buildList {
+            prompt.choices.forEach { choice ->
+                val children = choice.items
+                if (choice.separator) {
+                    add(FlatChoiceRow(id = choice.id, label = "", isSeparator = true))
                 } else if (children != null && children.isNotEmpty()) {
-                    out.add(
-                        FlatChoiceRow(
-                            id = "grp_${c.id}_${out.size}",
-                            label = c.label,
-                            isHeader = true,
-                            disabled = c.disabled
-                        )
-                    )
-                    appendChoices(children, indent = true)
+                    add(FlatChoiceRow(id = choice.id, label = choice.label, isHeader = true, disabled = choice.disabled))
+                    children.forEach { child ->
+                        if (child.separator) {
+                            add(FlatChoiceRow(id = child.id, label = "", isSeparator = true))
+                        } else {
+                            add(
+                                FlatChoiceRow(
+                                    id = child.id,
+                                    label = child.label,
+                                    disabled = child.disabled || choice.disabled,
+                                    selected = child.selected,
+                                    indent = true
+                                )
+                            )
+                        }
+                    }
                 } else {
-                    out.add(
+                    add(
                         FlatChoiceRow(
-                            id = c.id,
-                            label = c.label,
-                            disabled = c.disabled,
-                            selected = c.selected,
-                            indent = indent
+                            id = choice.id,
+                            label = choice.label,
+                            disabled = choice.disabled,
+                            selected = choice.selected
                         )
                     )
                 }
             }
         }
-        appendChoices(prompt.choices, indent = false)
-        out
     }
 
-    val selectableCount = remember(flatRows) { flatRows.count { !it.isHeader && !it.isSeparator } }
-    var searchQuery by remember(request.id) { mutableStateOf("") }
     var selectedIds by remember(request.id) {
-        mutableStateOf(flatRows.filter { !it.isHeader && !it.isSeparator && it.selected }.map { it.id }.toSet())
+        mutableStateOf(allRows.filter { !it.isHeader && !it.isSeparator && it.selected }.map { it.id }.toSet())
+    }
+    var searchQuery by remember(request.id) { mutableStateOf("") }
+    val showSearch = allRows.count { !it.isHeader && !it.isSeparator } >= 10
+    val filteredRows = remember(allRows, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) allRows else allRows.filter { !it.isSeparator && !it.isHeader && it.label.lowercase().contains(q) }
     }
 
-    val filteredRows = remember(flatRows, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) flatRows
-        else flatRows.filter { !it.isHeader && !it.isSeparator && it.label.contains(q, ignoreCase = true) }
-    }
-
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
-        onDismissRequest = { request.dismiss() },
-        sheetState = sheetState,
-        containerColor = SurfaceSlate,
-        scrimColor = Color.Black.copy(alpha = 0.6f)
-    ) {
+    BrowBottomSheet(onDismissRequest = { request.dismiss() }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 14.dp),
+                .fillMaxHeight(if (showSearch) 0.72f else 0.56f)
+                .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = prompt.title?.takeIf { it.isNotBlank() }
-                        ?: prompt.message?.takeIf { it.isNotBlank() }
-                        ?: if (isMultiple) "Select Options" else "Choose an Option",
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(SurfaceElevated)
-                        .clickable { request.dismiss() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.Close, "Close", tint = TextSecondary, modifier = Modifier.size(16.dp))
-                }
-            }
+            BrowSheetHeader(
+                title = prompt.title?.takeIf { it.isNotBlank() } ?: "Select Option",
+                subtitle = prompt.message?.takeIf { it.isNotBlank() },
+                onClose = { request.dismiss() }
+            )
 
-            // Show instant search box automatically for long lists (e.g. Country pickers!)
-            if (selectableCount > 8) {
-                OutlinedTextField(
+            if (showSearch) {
+                BrowTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search ($selectableCount options)...", color = TextTertiary, fontSize = 13.sp) },
+                    placeholder = "Search options...",
                     leadingIcon = {
-                        Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
-                    },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Clear search",
-                                tint = TextSecondary,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable { searchQuery = "" }
-                            )
-                        }
-                    } else null,
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                        Icon(Icons.Default.Search, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(18.dp))
+                    }
                 )
             }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                items(filteredRows, key = { "${it.id}_${it.isHeader}_${it.isSeparator}" }) { row ->
-                    when {
-                        row.isSeparator -> {
-                            HorizontalDivider(
-                                color = SurfaceBorder,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
-                        }
-                        row.isHeader -> {
-                            Text(
-                                text = row.label,
-                                color = TextTertiary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp)
-                            )
-                        }
-                        else -> {
-                            val isSel = row.id in selectedIds
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSel) AccentGreen.copy(alpha = 0.14f) else SurfaceElevated)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isSel) AccentGreen.copy(alpha = 0.6f) else Color.Transparent,
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable(enabled = !row.disabled) {
-                                        if (isMultiple) {
-                                            selectedIds = if (isSel) selectedIds - row.id else selectedIds + row.id
-                                        } else {
-                                            request.confirmSingle(row.id)
-                                        }
-                                    }
-                                    .padding(
-                                        start = if (row.indent) 20.dp else 12.dp,
-                                        end = 12.dp,
-                                        top = 12.dp,
-                                        bottom = 12.dp
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+            if (filteredRows.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No matching options",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextTertiary
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    // Index-safe keys prevent LazyColumn duplicate-key crash on blank/duplicate HTML option ids
+                    itemsIndexed(filteredRows, key = { idx, row -> "${idx}_${row.id}" }) { _, row ->
+                        when {
+                            row.isSeparator -> BrowDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            row.isHeader -> {
                                 Text(
-                                    text = row.label,
-                                    color = when {
-                                        row.disabled -> TextTertiary
-                                        isSel -> AccentGreen
-                                        else -> TextPrimary
-                                    },
-                                    fontSize = 14.sp,
-                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
+                                    text = row.label.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextTertiary,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp)
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                if (isMultiple) {
-                                    Icon(
-                                        imageVector = if (isSel) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
-                                        contentDescription = null,
-                                        tint = if (isSel) AccentGreen else TextSecondary,
-                                        modifier = Modifier.size(20.dp)
+                            }
+                            else -> {
+                                val isChecked = row.id in selectedIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(BrowRadius.md))
+                                        .background(if (isChecked) AccentPrimary.copy(alpha = 0.14f) else SurfaceElevated)
+                                        .border(
+                                            1.dp,
+                                            if (isChecked) AccentPrimary.copy(alpha = 0.55f) else SurfaceBorder,
+                                            RoundedCornerShape(BrowRadius.md)
+                                        )
+                                        .clickable(enabled = !row.disabled) {
+                                            if (isMultiple) {
+                                                selectedIds = if (isChecked) selectedIds - row.id else selectedIds + row.id
+                                            } else {
+                                                request.confirmSingle(row.id)
+                                            }
+                                        }
+                                        .padding(
+                                            start = if (row.indent) 20.dp else 12.dp,
+                                            end = 12.dp,
+                                            top = 10.dp,
+                                            bottom = 10.dp
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (isMultiple) {
+                                        Checkbox(
+                                            checked = isChecked,
+                                            onCheckedChange = null,
+                                            colors = CheckboxDefaults.colors(
+                                                checkedColor = AccentPrimary,
+                                                uncheckedColor = TextTertiary
+                                            )
+                                        )
+                                    }
+                                    Text(
+                                        text = row.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = when {
+                                            row.disabled -> TextTertiary
+                                            isChecked -> TextPrimary
+                                            else -> TextPrimary
+                                        },
+                                        fontWeight = if (isChecked) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                } else if (isSel) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = "Selected",
-                                        tint = AccentGreen,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    if (!isMultiple && isChecked) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = AccentPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -443,16 +442,13 @@ private fun ChoicePromptSheet(request: WebPromptRequest.Choice) {
             }
 
             if (isMultiple) {
-                Button(
+                BrowPrimaryButton(
+                    text = "Done (${selectedIds.size})",
                     onClick = { request.confirmMultiple(selectedIds.toTypedArray()) },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = Color.White),
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                ) {
-                    Text("Done (${selectedIds.size} selected)", fontWeight = FontWeight.Bold)
-                }
+                        .padding(bottom = 10.dp)
+                )
             }
         }
     }
@@ -464,120 +460,94 @@ private fun DateTimePromptHost(request: WebPromptRequest.DateTime) {
     val prompt = request.prompt
     val type = prompt.type
 
-    if (type == GeckoSession.PromptDelegate.DateTimePrompt.Type.DATE) {
-        DisposableEffect(request.id) {
-            val cal = Calendar.getInstance()
-            val parts = (prompt.defaultValue ?: "").split("-")
-            if (parts.size == 3) {
-                parts[0].toIntOrNull()?.let { cal.set(Calendar.YEAR, it) }
-                parts[1].toIntOrNull()?.let { cal.set(Calendar.MONTH, (it - 1).coerceIn(0, 11)) }
-                parts[2].toIntOrNull()?.let { cal.set(Calendar.DAY_OF_MONTH, it.coerceIn(1, 31)) }
-            }
-            var handled = false
-            val dialog = DatePickerDialog(
-                context,
-                { _, year, month, day ->
-                    handled = true
-                    request.confirm(String.format("%04d-%02d-%02d", year, month + 1, day))
-                },
-                cal.get(Calendar.YEAR),
-                cal.get(Calendar.MONTH),
-                cal.get(Calendar.DAY_OF_MONTH)
-            )
-            dialog.setOnCancelListener {
-                if (!handled) {
-                    handled = true
-                    request.dismiss()
+    when (type) {
+        GeckoSession.PromptDelegate.DateTimePrompt.Type.DATE -> {
+            DisposableEffect(request.id) {
+                val cal = Calendar.getInstance()
+                val parts = prompt.defaultValue?.split("-")
+                if (parts != null && parts.size >= 3) {
+                    parts[0].toIntOrNull()?.let { cal.set(Calendar.YEAR, it) }
+                    parts[1].toIntOrNull()?.let { cal.set(Calendar.MONTH, (it - 1).coerceIn(0, 11)) }
+                    parts[2].take(2).toIntOrNull()?.let { cal.set(Calendar.DAY_OF_MONTH, it) }
                 }
-            }
-            dialog.setOnDismissListener {
-                if (!handled) {
-                    handled = true
-                    request.dismiss()
-                }
-            }
-            dialog.show()
-            onDispose {
-                if (dialog.isShowing) dialog.dismiss()
-            }
-        }
-    } else if (type == GeckoSession.PromptDelegate.DateTimePrompt.Type.TIME) {
-        DisposableEffect(request.id) {
-            val cal = Calendar.getInstance()
-            val parts = (prompt.defaultValue ?: "").split(":")
-            if (parts.size >= 2) {
-                parts[0].toIntOrNull()?.let { cal.set(Calendar.HOUR_OF_DAY, it.coerceIn(0, 23)) }
-                parts[1].toIntOrNull()?.let { cal.set(Calendar.MINUTE, it.coerceIn(0, 59)) }
-            }
-            var handled = false
-            val dialog = TimePickerDialog(
-                context,
-                { _, hour, minute ->
-                    handled = true
-                    request.confirm(String.format("%02d:%02d", hour, minute))
-                },
-                cal.get(Calendar.HOUR_OF_DAY),
-                cal.get(Calendar.MINUTE),
-                true
-            )
-            dialog.setOnCancelListener {
-                if (!handled) {
-                    handled = true
-                    request.dismiss()
-                }
-            }
-            dialog.setOnDismissListener {
-                if (!handled) {
-                    handled = true
-                    request.dismiss()
-                }
-            }
-            dialog.show()
-            onDispose {
-                if (dialog.isShowing) dialog.dismiss()
-            }
-        }
-    } else {
-        var value by remember(request.id) { mutableStateOf(prompt.defaultValue ?: "") }
-        val hint = when (type) {
-            GeckoSession.PromptDelegate.DateTimePrompt.Type.MONTH -> "YYYY-MM"
-            GeckoSession.PromptDelegate.DateTimePrompt.Type.WEEK -> "YYYY-Www"
-            else -> "YYYY-MM-DDTHH:mm"
-        }
-        AlertDialog(
-            onDismissRequest = { request.dismiss() },
-            containerColor = SurfaceSlate,
-            title = {
-                Text(
-                    text = prompt.title?.takeIf { it.isNotBlank() } ?: "Select Date / Time",
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
+                var handled = false
+                val dialog = DatePickerDialog(
+                    context,
+                    android.R.style.Theme_DeviceDefault_Dialog_Alert,
+                    { _, year, month, day ->
+                        handled = true
+                        request.confirm(String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day))
+                    },
+                    cal.get(Calendar.YEAR),
+                    cal.get(Calendar.MONTH),
+                    cal.get(Calendar.DAY_OF_MONTH)
                 )
-            },
-            text = {
-                OutlinedTextField(
+                dialog.setOnCancelListener { if (!handled) request.dismiss() }
+                dialog.setOnDismissListener { if (!handled) request.dismiss() }
+                dialog.show()
+                onDispose { if (dialog.isShowing) dialog.dismiss() }
+            }
+        }
+
+        GeckoSession.PromptDelegate.DateTimePrompt.Type.TIME -> {
+            DisposableEffect(request.id) {
+                val cal = Calendar.getInstance()
+                val parts = prompt.defaultValue?.split(":")
+                if (parts != null && parts.size >= 2) {
+                    parts[0].toIntOrNull()?.let { cal.set(Calendar.HOUR_OF_DAY, it) }
+                    parts[1].take(2).toIntOrNull()?.let { cal.set(Calendar.MINUTE, it) }
+                }
+                var handled = false
+                val is24Hour = DateFormat.is24HourFormat(context)
+                val dialog = TimePickerDialog(
+                    context,
+                    android.R.style.Theme_DeviceDefault_Dialog_Alert,
+                    { _, hour, minute ->
+                        handled = true
+                        request.confirm(String.format(Locale.US, "%02d:%02d", hour, minute))
+                    },
+                    cal.get(Calendar.HOUR_OF_DAY),
+                    cal.get(Calendar.MINUTE),
+                    is24Hour
+                )
+                dialog.setOnCancelListener { if (!handled) request.dismiss() }
+                dialog.setOnDismissListener { if (!handled) request.dismiss() }
+                dialog.show()
+                onDispose { if (dialog.isShowing) dialog.dismiss() }
+            }
+        }
+
+        else -> {
+            var value by remember(request.id) { mutableStateOf(prompt.defaultValue ?: "") }
+            val trimmed = value.trim()
+            val hint = when (type) {
+                GeckoSession.PromptDelegate.DateTimePrompt.Type.MONTH -> "YYYY-MM"
+                GeckoSession.PromptDelegate.DateTimePrompt.Type.WEEK -> "YYYY-Www"
+                else -> "YYYY-MM-DDTHH:MM"
+            }
+            BrowAlertDialog(
+                onDismissRequest = { request.dismiss() },
+                title = prompt.title?.takeIf { it.isNotBlank() } ?: "Enter Date / Time",
+                confirmButton = {
+                    BrowPrimaryButton(
+                        text = "Set",
+                        enabled = trimmed.isNotEmpty(),
+                        onClick = { if (trimmed.isNotEmpty()) request.confirm(trimmed) }
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = { request.dismiss() }) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                }
+            ) {
+                BrowTextField(
                     value = value,
                     onValueChange = { value = it },
-                    label = { Text(hint) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = hint,
+                    placeholder = hint
                 )
-            },
-            confirmButton = {
-                Button(
-                    onClick = { request.confirm(value.trim()) },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary, contentColor = Color.White),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Set", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { request.dismiss() }) {
-                    Text("Cancel", color = TextSecondary)
-                }
             }
-        )
+        }
     }
 }

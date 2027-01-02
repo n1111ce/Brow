@@ -177,7 +177,7 @@ data class DownloadTask(
     companion object {
         fun formatTrimSeconds(ms: Long): String {
             val sec = ms.coerceAtLeast(0L) / 1000.0
-            return if (sec % 1.0 == 0.0) "${sec.toLong()}s" else String.format("%.1fs", sec)
+            return if (sec % 1.0 == 0.0) "${sec.toLong()}s" else String.format(java.util.Locale.US, "%.1fs", sec)
         }
 
         fun normalizeRotationDegrees(degrees: Int): Int {

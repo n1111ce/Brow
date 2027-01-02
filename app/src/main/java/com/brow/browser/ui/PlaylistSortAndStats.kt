@@ -99,8 +99,10 @@ fun parseQualityRank(label: String?): Int {
 }
 
 fun approxAspectRatioValue(task: DownloadTask): Double {
-    if (task.videoWidth <= 0 || task.videoHeight <= 0) return -1.0
-    return task.videoWidth.toDouble() / task.videoHeight.toDouble()
+    val w = task.effectiveVideoWidth
+    val h = task.effectiveVideoHeight
+    if (w <= 0 || h <= 0) return -1.0
+    return w.toDouble() / h.toDouble()
 }
 
 fun approxAspectRatioLabel(width: Int, height: Int): String? {
@@ -117,15 +119,8 @@ fun approxAspectRatioLabel(width: Int, height: Int): String? {
     return presets.minByOrNull { abs(it.second - r) }?.first
 }
 
-fun formatBytesCompact(bytes: Long): String {
-    if (bytes <= 0L) return "0 MB"
-    val gb = bytes / (1024.0 * 1024.0 * 1024.0)
-    if (gb >= 1.0) return String.format("%.2f GB", gb)
-    val mb = bytes / (1024.0 * 1024.0)
-    if (mb >= 1.0) return String.format("%.1f MB", mb)
-    val kb = bytes / 1024.0
-    return String.format("%.0f KB", kb)
-}
+fun formatBytesCompact(bytes: Long): String =
+    com.brow.browser.ui.components.formatBytesCompact(bytes)
 
 fun sortPlaylistTasks(
     tasks: List<DownloadTask>,
@@ -227,8 +222,8 @@ private fun pairSimilarityScore(a: DownloadTask, b: DownloadTask): Double {
     }
 
     // Same approximate aspect ratio bonus
-    val arA = approxAspectRatioLabel(a.videoWidth, a.videoHeight)
-    val arB = approxAspectRatioLabel(b.videoWidth, b.videoHeight)
+    val arA = approxAspectRatioLabel(a.effectiveVideoWidth, a.effectiveVideoHeight)
+    val arB = approxAspectRatioLabel(b.effectiveVideoWidth, b.effectiveVideoHeight)
     if (arA != null && arA == arB) {
         score += 0.10
     }
